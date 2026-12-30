@@ -18,6 +18,8 @@ export interface CapturedComponent {
 	accordion?: import('./accordion-components.js').AccordionEvidence;
 	/** Activation turns `selector` between two resting transforms, showing content that faced away. */
 	transformToggle?: import('./transform-toggles.js').TransformToggleEvidence;
+	/** Activating `selector` shows and focuses a text field that is already in the page. */
+	fieldReveal?: import('./field-reveal.js').FieldReveal;
 	function?: 'slideshow';
 	slideshow?: Slideshow;
 	collection?: import('./collection-capture.js').CollectionEvidence;
@@ -244,18 +246,22 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 		recorded[index] = component;
 	}
 	const owned = [skip, options.neighbourSkip, baseline.skip, ...components.map(component => component.selector)].filter(Boolean).join(',');
-	const attempted = new Set<string>();
-	// Each profile costs a relayout, so a page without a button skips them all.
-	const pressable = await page.evaluate(() => document.querySelector('button') !== null).catch(orElse(false)) === true;
-	for (const viewport of pressable ? candidates : []) {
-		if (Date.now() >= deadline) break;
-		const size = page.viewportSize();
-		if (size?.width !== viewport.width || size?.height !== viewport.height) await page.setViewportSize({ width: viewport.width, height: viewport.height });
-		const canContinue = await exploreNeighbourDisclosures(page, viewport, owned, deadline, component => {
-			components.push(component);
-			recorded.push(component);
-		}, attempted).catch(orElse(false));
-		if (!canContinue) break;
+	// Each profile costs a relayout, so a page without such a button skips them all.
+	// Collapsed buttons come last with their own budget: a long list of questions,
+	// or one that does not close again, must not cost an undeclared button its probe.
+	for (const [kind, selector] of [['undeclared', 'button:not([aria-expanded])'], ['collapsed', 'button[aria-expanded="false"]:not([aria-controls],[aria-haspopup])']] as const) {
+		const attempted = new Set<string>();
+		const pressable = await page.evaluate(selector => document.querySelector(selector) !== null, selector).catch(orElse(false)) === true;
+		for (const viewport of pressable ? candidates : []) {
+			if (Date.now() >= deadline) break;
+			const size = page.viewportSize();
+			if (size?.width !== viewport.width || size?.height !== viewport.height) await page.setViewportSize({ width: viewport.width, height: viewport.height });
+			const canContinue = await exploreNeighbourDisclosures(page, viewport, owned, deadline, component => {
+				components.push(component);
+				recorded.push(component);
+			}, attempted, kind).catch(orElse(false));
+			if (!canContinue) break;
+		}
 	}
 	return components;
 	} finally {
@@ -388,6 +394,15 @@ export function popupComponents(states: CapturedDialogInteraction[], initial: Ca
 	const result = [...initial];
 	for (const state of states) {
 		if (state.kind && state.kind !== 'dialog') continue;
+		if (state.fieldReveal) {
+			const selector = state.trigger.selector;
+			if (!result.some(component => component.selector === selector && component.fieldReveal)) result.push({
+				selector, kind: 'disclosure', initial: 'closed', fieldReveal: state.fieldReveal, status: 'captured',
+				states: [{ id: 'closed', html: '' }, { id: 'open', html: '' }],
+				transitions: [{ from: 'closed', to: 'open', trigger: { selector, action: 'click' } }],
+			});
+			continue;
+		}
 		if (state.status === 'no-dialog' && !state.dialog) {
 			// A classified popup whose trigger opened nothing holds only its resting state.
 			const unopened = result.find(component => ['menu', 'dialog', 'listbox'].includes(component.kind) && component.status === 'captured' && !component.transitions.length &&

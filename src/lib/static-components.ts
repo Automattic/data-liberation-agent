@@ -149,6 +149,21 @@ trigger.addEventListener('click',function(event){var control=event.target.closes
 trigger.addEventListener('keydown',function(event){if(event.target!==trigger||trigger.matches('button')||event.key!=='Enter'&&event.key!==' ')return;event.preventDefault();if(!event.repeat)toggle();});
 });}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();})();`;
 
+/**
+ * Shows and focuses a field that rests clipped in the page, through the classes
+ * the source gave the elements around it, until focus or a press goes elsewhere.
+ */
+const FIELD_REVEAL_RUNTIME = `(function(){function ready(){document.querySelectorAll('[data-blocks-engine-capture-field-reveal-trigger]').forEach(function(trigger){
+var rows=[];for(var node=trigger.parentElement;node;node=node.parentElement){var value=node.getAttribute('data-blocks-engine-capture-field-reveal');if(value!==null)try{rows.push([node,JSON.parse(value)]);}catch(_){}}
+if(!rows.length)return;
+var scope=rows[0][0],field=scope.querySelector('input[type="search"],input[type="text"],input:not([type]),textarea'),open=false;
+if(!field)return;
+function set(next){if(open===next)return;open=next;rows.forEach(function(row){var list=row[0].classList;list.remove.apply(list,row[1][open?'remove':'add']);list.add.apply(list,row[1][open?'add':'remove']);});}
+trigger.addEventListener('click',function(){set(true);field.focus();});
+scope.addEventListener('focusout',function(event){if(event.relatedTarget&&!scope.contains(event.relatedTarget))set(false);});
+document.addEventListener('pointerdown',function(event){if(!scope.contains(event.target))set(false);});
+});}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();})();`;
+
 /** A clipped panel is the only element its trigger controls within their nearest shared ancestor; ids repeat between copies. */
 const CLIPPED_DISCLOSURE_RUNTIME = `(function(){
 var marker='data-blocks-engine-capture-component-disclosure',groups=__GROUPS__,rested=new WeakMap();
@@ -261,12 +276,38 @@ function localDisclosureAddress($: cheerio.CheerioAPI, selector: string) {
 	return $(scoped !== selector && $(documents).length ? scoped : selector);
 }
 
+/**
+ * An assembled page can hold one copy of a collapsed section per device, at
+ * another address. Such a copy is recognized by what was observed: a collapsed
+ * button with the same name, beside the one panel that says the same.
+ */
+function collapsedCopies($: cheerio.CheerioAPI, component: CapturedComponent) {
+	const closed = cheerio.load(safeStateHtml(component.states.find(state => state.id === 'closed')?.html ?? ''));
+	const [button, panel] = closed('body').children().toArray() as Element[];
+	const said = (root: cheerio.CheerioAPI, node: Element) => {
+		const copy = root(node).clone();
+		copy.find('script,style,template,noscript').remove();
+		return copy.text().replace(/\s+/g, ' ').trim();
+	};
+	if (!button || !panel || !closed(button).is('button[aria-expanded="false"]') || !said(closed, panel)) return [];
+	return ($('button[aria-expanded="false"]:not([aria-controls],[aria-haspopup])').toArray() as Element[]).flatMap(node => {
+		const trigger = $(node);
+		if (trigger.attr('aria-label') !== button.attribs['aria-label'] || said($, node) !== said(closed, button)) return [];
+		for (const beside of [trigger.siblings(), trigger.parent().siblings()]) {
+			const neighbour = beside.filter((_i, sibling) => (sibling as Element).tagName === panel.tagName && said($, sibling as Element) === said(closed, panel));
+			if (neighbour.length) return neighbour.length === 1 ? [{ trigger, neighbour }] : [];
+		}
+		return [];
+	});
+}
+
 /** Materialize only classified states and collections with observed membership changes. */
 export function wireCapturedComponents(html: string, components: CapturedComponent[] = []): string {
 	const $ = cheerio.load(html);
 	let wired = false;
 	let accordions = false;
 	let cards = false;
+	let fields = false;
 	const tabPanels = new Set<string>();
 	let collections = false;
 	const carousels: Array<{ selector: string; initial: string; states: Record<string, string>; transitions: CapturedComponent['transitions'] }> = [];
@@ -300,6 +341,19 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 			if (component.status === 'captured') { wireAccordion($, component, component.accordion); accordions = true; }
 			continue;
 		}
+		if (component.fieldReveal) {
+			const trigger = $(component.selector).first();
+			const parents = trigger.parents();
+			const rows = component.fieldReveal.ancestors.map(({ depth, add, remove }) => ({ node: parents.eq(depth - 1), add, remove }));
+			const value = ({ add, remove }: { add: string[]; remove: string[] }) => JSON.stringify({ add, remove });
+			// The document must still rest as observed, and one element replays one change.
+			if (!rows.length || !rows.every(row => row.node.length && !row.node.is('body,html') && row.remove.every(name => row.node.hasClass(name)) && !row.add.some(name => row.node.hasClass(name))
+				&& [undefined, value(row)].includes(row.node.attr('data-blocks-engine-capture-field-reveal')))) continue;
+			for (const row of rows) row.node.attr('data-blocks-engine-capture-field-reveal', value(row));
+			trigger.attr('data-blocks-engine-capture-field-reveal-trigger', '');
+			fields = true;
+			continue;
+		}
 		if (component.transformToggle) {
 			const { depth, poses } = component.transformToggle;
 			const card = $(component.selector).first();
@@ -316,49 +370,52 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 			const control = component.control;
 			const local = !control && component.panel && !component.states.some(state => state.evidence);
 			const trigger = control ? resolveDisclosureControl($, control) : local ? localDisclosureAddress($, component.selector).filter('button:not([aria-controls])') : $(component.selector).first();
-			if (trigger.length !== 1 || trigger.is('details') || trigger.is('[data-blocks-engine-capture-component-disclosure]')) continue;
-			let panelId = control ? control.panel : trigger.attr('aria-controls');
 			// Bind the observed neighbour in its existing slot. Fail closed if
 			// responsive assembly doesn't leave a unique local pair.
 			const neighbour = local ? localDisclosureAddress($, component.panel!).filter((_i, node) => {
 				const parent = $(node).parent().get(0);
 				return parent === trigger.parent().get(0) || parent === trigger.parent().parent().get(0);
 			}) : undefined;
-			if (neighbour) {
-				if (neighbour.length !== 1 || neighbour.get(0) === trigger.get(0) || trigger.parents().toArray().some(parent => parent === neighbour.get(0))) continue;
-				panelId = neighbour.attr('id');
-				if (!panelId || $('[id]').filter((_i, node) => $(node).attr('id') === panelId).length !== 1) {
-					let index = disclosures.length;
-					do { panelId = `disclosure-panel-${index++}`; } while ($(`#${panelId}`).length);
-				}
-			}
-			if (!panelId) continue;
-			const states: Record<string, { trigger: string; panel: string }> = {};
-			const labels: Record<string, string> = {};
-			for (const state of component.states) {
-				const parsed = cheerio.load(safeStateHtml(state.html));
-				const panel = neighbour ? parsed('body').children().eq(1) : parsed('[id]').filter((_i, node) => parsed(node).attr('id') === panelId).first();
-				const observed = neighbour ? parsed('body').children().first() : parsed('[aria-controls]').filter((_i, node) => parsed(node).attr('aria-controls') === panelId).first();
-				if (!panel.length || !observed.length) continue;
+			const pairs = [{ trigger, neighbour }, ...(local ? collapsedCopies($, component).filter(copy => copy.trigger.get(0) !== trigger.get(0)) : [])];
+			for (const { trigger, neighbour } of pairs) {
+				if (trigger.length !== 1 || trigger.is('details') || trigger.is('[data-blocks-engine-capture-component-disclosure]')) continue;
+				let panelId = control ? control.panel : trigger.attr('aria-controls');
 				if (neighbour) {
-					if (!observed.is('button') || panel.prop('tagName') !== neighbour.prop('tagName')) continue;
-					if (state.id === 'closed' && (observed.attr('aria-label') !== trigger.attr('aria-label') || observed.text().trim() !== trigger.text().trim())) continue;
-					panel.attr('id', panelId);
-					if (state.id === 'closed') panel.attr('hidden', '').attr('style', `${panel.attr('style') ?? ''};display:none!important`);
-					observed.attr('aria-controls', panelId).attr('aria-expanded', String(state.id === 'open'));
+					if (neighbour.length !== 1 || neighbour.get(0) === trigger.get(0) || trigger.parents().toArray().some(parent => parent === neighbour.get(0))) continue;
+					panelId = neighbour.attr('id');
+					if (!panelId || $('[id]').filter((_i, node) => $(node).attr('id') === panelId).length !== 1) {
+						let index = disclosures.length;
+						do { panelId = `disclosure-panel-${index++}`; } while ($(`#${panelId}`).length);
+					}
 				}
-				states[state.id] = { trigger: observed.toString(), panel: panel.toString() };
-				labels[state.id] = withoutCaptureAttributes(observed.html() ?? '');
-			}
-			if (states.open && states.closed) {
-				if (neighbour) {
-					neighbour.attr('id', panelId);
-					trigger.attr('aria-controls', panelId).attr('aria-expanded', 'false');
+				if (!panelId) continue;
+				const states: Record<string, { trigger: string; panel: string }> = {};
+				const labels: Record<string, string> = {};
+				for (const state of component.states) {
+					const parsed = cheerio.load(safeStateHtml(state.html));
+					const panel = neighbour ? parsed('body').children().eq(1) : parsed('[id]').filter((_i, node) => parsed(node).attr('id') === panelId).first();
+					const observed = neighbour ? parsed('body').children().first() : parsed('[aria-controls]').filter((_i, node) => parsed(node).attr('aria-controls') === panelId).first();
+					if (!panel.length || !observed.length) continue;
+					if (neighbour) {
+						if (!observed.is('button') || panel.prop('tagName') !== neighbour.prop('tagName')) continue;
+						if (state.id === 'closed' && (observed.attr('aria-label') !== trigger.attr('aria-label') || observed.text().trim() !== trigger.text().trim())) continue;
+						panel.attr('id', panelId);
+						if (state.id === 'closed') panel.attr('hidden', '').attr('style', `${panel.attr('style') ?? ''};display:none!important`);
+						observed.attr('aria-controls', panelId).attr('aria-expanded', String(state.id === 'open'));
+					}
+					states[state.id] = { trigger: observed.toString(), panel: panel.toString() };
+					labels[state.id] = withoutCaptureAttributes(observed.html() ?? '');
 				}
-				trigger.attr('data-blocks-engine-capture-component-disclosure', String(disclosures.length));
-				// The marked trigger toggles by itself; its address in the captured
-				// document could match an unrelated element of the assembled one.
-				disclosures.push({ trigger: component.selector, panel: panelId, initial: component.initial, ...(neighbour && component.container ? { container: component.container } : {}), ...(labels.open !== labels.closed ? { relabels: true as const } : {}), states, transitions: local ? [] : control ? component.transitions.filter(edge => edge.trigger.selector !== control.selector) : component.transitions });
+				if (states.open && states.closed) {
+					if (neighbour) {
+						neighbour.attr('id', panelId);
+						trigger.attr('aria-controls', panelId).attr('aria-expanded', 'false');
+					}
+					trigger.attr('data-blocks-engine-capture-component-disclosure', String(disclosures.length));
+					// The marked trigger toggles by itself; its address in the captured
+					// document could match an unrelated element of the assembled one.
+					disclosures.push({ trigger: component.selector, panel: panelId, initial: component.initial, ...(neighbour && component.container ? { container: component.container } : {}), ...(labels.open !== labels.closed ? { relabels: true as const } : {}), states, transitions: local ? [] : control ? component.transitions.filter(edge => edge.trigger.selector !== control.selector) : component.transitions });
+				}
 			}
 		}
 
@@ -468,6 +525,7 @@ document.addEventListener('keydown',function(event){
 	}
 	if (wired) $('head').append(`<script data-blocks-engine-capture-component-runtime>(function(){function ready(){document.querySelectorAll('[data-blocks-engine-capture-tabs]').forEach(function(root){var tabs=Array.from(root.querySelectorAll('[role="tab"]'));tabs.forEach(function(tab){tab.addEventListener('click',function(event){var link=event.target.closest('a[href]');if(link&&link.getAttribute('href').charAt(0)!=='#')event.preventDefault();tabs.forEach(function(other){var selected=other===tab;other.setAttribute('aria-selected',String(selected));other.tabIndex=selected?0:-1;var panel=document.getElementById(other.getAttribute('aria-controls'));if(panel)panel.hidden=!selected;});});});});}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();})();</script>`);
 	if (cards) $('head').append(`<script data-blocks-engine-capture-transform-toggle-runtime>${TRANSFORM_TOGGLE_RUNTIME}</script>`);
+	if (fields) $('head').append(`<script data-blocks-engine-capture-field-reveal-runtime>${FIELD_REVEAL_RUNTIME}</script>`);
 	const clipped = wireClippedDisclosures($, components);
-	return clipped || wired || accordions || cards || collections || disclosures.length || carousels.length ? $.html() : html;
+	return clipped || wired || accordions || cards || fields || collections || disclosures.length || carousels.length ? $.html() : html;
 }

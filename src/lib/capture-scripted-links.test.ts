@@ -1,12 +1,14 @@
 import { createServer } from 'node:http';
-import { observeWindowOpens, suppressProbeWindows } from './screenshot/probe-guards.js';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { installReadOnlyProbeGuard, observeWindowOpens, suppressProbeWindows, withReadOnlyProbes } from './screenshot/probe-guards.js';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as cheerio from 'cheerio';
 import { expect, it, vi } from 'vitest';
 import { captureWebsite } from '../index.js';
+import { exportWebsiteCapture } from './capture-export.js';
 import { readResolvedPage } from './site-includes.js';
 import { it as browserTest } from '../../test/browser.js';
+import { useShippedSettleWindows } from '../../test/settle-windows.js';
 import { lowerScriptedLinks, probeScriptedLinks, stampScriptedLinkCandidates } from './screenshot/scripted-links.js';
 
 // A client-routed site whose links are scripted click targets (#1465): the
@@ -22,7 +24,8 @@ function render() {
 	app.innerHTML = '<h1>Page ' + current + '</h1>' +
 		'<div role="link" tabindex="0" id="push" class="card">Work</div>' +
 		'<div role="link" tabindex="0" id="assign" class="card" aria-label="About me"><span>About</span></div>' +
-		'<div role="link" tabindex="0" id="control" class="card">Nothing</div>';
+		'<div role="link" tabindex="0" id="control" class="card">Nothing</div>' +
+		'<button type="button" id="inert">Static button</button>';
 	app.querySelector('#push').onclick = () => setTimeout(() => { current = '/work'; history.pushState({}, '', '/work'); render(); }, 150);
 	app.querySelector('#assign').onclick = () => location.assign('/about');
 	app.querySelector('#control').onclick = () => { document.body.dataset.clicked = 'yes'; };
@@ -33,6 +36,8 @@ render();
 	<button id="share-one" aria-label="Share via One"><svg width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6"/></svg></button>
 	<button id="share-two" aria-label="Share via Two"><svg width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6"/></svg></button>
 	<button id="share-three" aria-label="Share via Three"><svg width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6"/></svg></button>
+	<button id="page-address" aria-label="Copy page address" onclick="navigator.clipboard.writeText(location.href)"></button>
+	<button id="print-page" aria-label="Print page" onclick="window.print()"></button>
 </div><script>
 document.addEventListener('click', event => {
 	const button = event.target.closest('.shares button');
@@ -92,7 +97,13 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'exports scripted role=l
 			} );
 			expect( link.find( 'svg' ).length ).toBe( 1 );
 		}
-		expect( home?.profiles.desktop ).toMatchObject( { candidates: 6, resolved: 5, unresolved: 1 } );
+		expect( $( 'button#inert' ).attr( 'data-blocks-engine-capture-inert-control' ) ).toBe( 'true' );
+		const action = 'data-blocks-engine-capture-action';
+		expect( $( 'button#page-address' ).attr( action ) ).toBe( 'copy-page-address' );
+		expect( $( 'button#print-page' ).attr( action ) ).toBe( 'print' );
+		expect( home?.profiles.desktop ).toMatchObject( {
+			candidates: 9, resolved: 7, unresolved: 2, actions: { 'copy-page-address': 1, print: 1 },
+		} );
 	} finally {
 		await new Promise< void >( resolve => server.close( () => resolve() ) );
 		rmSync( root, { recursive: true, force: true } );
@@ -184,6 +195,7 @@ browserTest( 'reads the address when the source froze window.open before the pro
 }, 20_000 );
 
 browserTest( 'judges each button on its own press, on a page an earlier popup left out of the tab order', async ( { newPage, serve } ) => {
+	useShippedSettleWindows();
 	const { origin } = await serve( ( _request, response ) => {
 		response.setHeader( 'Content-Type', 'text/html' );
 		// The first button is gone at probe time; the second leaves an effect that ends during the next press.
@@ -201,8 +213,182 @@ browserTest( 'judges each button on its own press, on a page an earlier popup le
 	} );
 	const evidence = await probeScriptedLinks( page, signatures );
 	expect( evidence.links ).toEqual( { 2: `${ origin }/external` } );
-	expect( evidence.reasons ).toMatchObject( { missing: 1, 'no-navigation': 1, 'page-effect': 1 } );
+	expect( evidence.reasons ).toMatchObject( { missing: 1, 'page-effect': 2 } );
+	expect( evidence.inertControls ).toBeUndefined();
 }, 20_000 );
+
+browserTest( 'records clipboard text, the normalized page address and print without replacing the buttons', async ( { newPage, serve } ) => {
+	const { origin } = await serve( ( _request, response ) => {
+		response.setHeader( 'Content-Type', 'text/html' );
+		response.end( `<!doctype html><main>
+			<button id="address" onclick="navigator.clipboard.writeText(decodeURI(location.href).replace('/?', '?') + '#section')">Address</button>
+			<button id="query" onclick="navigator.clipboard.writeText(location.origin + location.pathname + '?view=other')">Another address</button>
+			<button id="item" onclick="navigator.clipboard.write([new ClipboardItem({'text/plain': new Blob(['Useful &quot;text&quot; &amp; more'], {type:'text/plain'})})])">Copy item</button>
+			<input id="field" value="Field value"><button id="field-copy" onclick="document.getElementById('field').focus(); document.execCommand('copy'); document.getElementById('field').blur()">Copy field</button>
+			<span id="text">Selected text</span><button id="selection" onclick="getSelection().selectAllChildren(document.getElementById('text')); document.execCommand('copy')">Copy selection</button>
+			<button id="print" onclick="window.print()">Print</button>
+			<button id="confirm" onclick="document.querySelector('output').textContent = 'Copied'; queueMicrotask(() => navigator.clipboard.writeText(location.href))">Copy with confirmation</button><output></output>
+			<button id="navigate" onclick="navigator.clipboard.writeText(location.href); setTimeout(() => location.assign('/elsewhere'), 30)">Copy and navigate</button>
+		</main>` );
+	} );
+	const page = await newPage();
+	await page.goto( `${ origin }/caf%C3%A9/?view=full` );
+	const signatures = await stampScriptedLinkCandidates( page );
+	const html = await page.content();
+	const evidence = await probeScriptedLinks( page, signatures );
+	expect( evidence ).toMatchObject( { resolved: 7, unresolved: 1, links: {}, reasons: { 'page-effect': 1 } } );
+	const $ = cheerio.load( lowerScriptedLinks( html, evidence ) );
+	const action = 'data-blocks-engine-capture-action';
+	for ( const id of [ 'address', 'confirm' ] ) expect( $( `button#${ id }` ).attr( action ) ).toBe( 'copy-page-address' );
+	expect( $( 'button#print' ).attr( action ) ).toBe( 'print' );
+	for ( const [ id, text ] of Object.entries( { query: `${ origin }/caf%C3%A9/?view=other`, item: 'Useful "text" & more', 'field-copy': 'Field value', selection: 'Selected text' } ) ) {
+		expect( $( `button#${ id }` ).attr( 'data-clipboard-text' ) ).toBe( text );
+	}
+	expect( $( 'button#navigate' ).attr( action ) ).toBeUndefined();
+	expect( $( 'button#navigate' ).attr( 'data-clipboard-text' ) ).toBeUndefined();
+	expect( await page.locator( 'output' ).textContent() ).toBe( 'Copied' );
+}, 20_000 );
+
+browserTest( 'leaves ambiguous or mixed button effects unresolved', async ( { newPage, serve } ) => {
+	const { origin } = await serve( ( _request, response ) => {
+		response.setHeader( 'Content-Type', 'text/html' );
+		response.end( `<!doctype html><main><form></form><dialog>Dialog</dialog>
+			<button onclick="navigator.clipboard.writeText('one'); navigator.clipboard.writeText('two')">Two writes</button>
+			<button onclick="navigator.clipboard.writeText('')">Empty text</button>
+			<button onclick="print(); print()">Two prints</button>
+			<button onclick="navigator.clipboard.writeText('one'); document.querySelector('form').requestSubmit()">Copy and act</button>
+			<button onclick="print(); document.querySelector('dialog').show()">Print and dialog</button>
+		</main>` );
+	} );
+	const page = await newPage();
+	await page.goto( origin );
+	const signatures = await stampScriptedLinkCandidates( page );
+	const evidence = await probeScriptedLinks( page, signatures );
+	expect( evidence ).toMatchObject( { resolved: 0, unresolved: 5, reasons: { 'page-effect': 5 } } );
+	expect( evidence.actions ).toBeUndefined();
+	expect( page.url() ).toBe( `${ origin }/` );
+}, 12_000 );
+
+browserTest( 'marks only individually observed inert buttons, retrying after an unrelated entrance', async ( { newPage, serve } ) => {
+	const { origin } = await serve( ( _request, response ) => {
+		response.setHeader( 'Content-Type', 'text/html' );
+		response.end( `<!doctype html><main>
+			<button id="animated" type="button">Details</button><div id="entrance"></div>
+			<button type="button">More</button><button type="button">More</button>
+			<button id="blocked" onclick="event.preventDefault()">Blocked</button>
+			<button id="refused" onclick="window.unsafePressed = true">Delete</button>
+			<button id="disabled" disabled>Disabled</button><button id="hidden" hidden>Hidden</button>
+			<button id="recorded" data-clipboard-text="already captured">Copy</button>
+			<script>
+				window.presses = 0;
+				document.querySelectorAll('button')[1].onclick = () => window.presses++;
+				document.querySelectorAll('button')[2].onclick = () => document.body.dataset.changed = 'true';
+				window.detailsPresses = 0;
+				document.querySelector('#animated').onclick = () => window.detailsPresses++;
+			</script></main>` );
+	} );
+	const page = await newPage();
+	await page.goto( origin );
+	const signatures = await stampScriptedLinkCandidates( page );
+	const html = await page.content();
+	await page.locator( '#entrance' ).evaluate( entrance => {
+		entrance.animate( [ { opacity: 0 }, { opacity: 1 } ], 330 ).onfinish = () => {
+			( entrance as HTMLElement ).dataset.done = 'true';
+		};
+	} );
+	const evidence = await probeScriptedLinks( page, signatures );
+	const $ = cheerio.load( lowerScriptedLinks( html, evidence ) );
+	const inert = 'data-blocks-engine-capture-inert-control';
+	expect( $( 'button' ).eq( 1 ).attr( inert ) ).toBe( 'true' );
+	expect( $( 'button' ).eq( 2 ).attr( inert ) ).toBeUndefined();
+	expect( $( '#animated' ).attr( inert ) ).toBe( 'true' );
+	expect( $( `[${ inert }]` ).length ).toBe( 2 );
+	expect( await page.evaluate( () => [ Reflect.get( window, 'presses' ), Reflect.get( window, 'detailsPresses' ), Reflect.get( window, 'unsafePressed' ) ] ) ).toEqual( [ 2, 3, undefined ] );
+	expect( await page.locator( '#entrance' ).getAttribute( 'data-done' ) ).toBe( 'true' );
+	expect( ( await probeScriptedLinks( page, signatures, 100 ) ).inertControls ).toBeUndefined();
+}, 20_000 );
+
+browserTest( 'does not mark buttons with observable effects, even when a request is blocked', async ( { newPage, serve } ) => {
+	const effects = [
+		"history.pushState({}, '', '/account')", "window.open('/popup')", "navigator.clipboard.writeText('hello')", 'print()',
+		"fetch('/account', {method:'POST'})", "alert('Sign in first')", "document.querySelector('dialog').showModal()", 'window.scrollTo(0, 100)',
+		"document.querySelector('#scroller').scrollTop = 20", "document.querySelector('input').focus()", "document.querySelector('input').checked = true",
+		"this.setAttribute('aria-pressed', 'true')", "setTimeout(() => document.querySelector('output').textContent = 'changed', 25)",
+		"const video = document.querySelector('video'); video.srcObject = document.querySelector('canvas').captureStream(); video.play()",
+	];
+	const { origin } = await serve( ( _request, response ) => {
+		response.setHeader( 'Content-Type', 'text/html' );
+		response.end( `<!doctype html><main style="height:200vh">
+			<input type="checkbox"><dialog>Account needed</dialog><output></output><video muted></video><canvas></canvas>
+			<div id="scroller" style="overflow:auto;height:20px"><div style="height:500px"></div></div>
+		</main>` );
+	} );
+	const page = await newPage();
+	const blocked = vi.fn();
+	await installReadOnlyProbeGuard( page, blocked );
+	// Two groups keep the probe's production button cap in force.
+	for ( let offset = 0; offset < effects.length; offset += 7 ) {
+		await page.goto( origin );
+		await page.evaluate( handlers => handlers.forEach( ( code, index ) => {
+			const button = document.createElement( 'button' );
+			button.type = 'button';
+			button.textContent = `Option ${ index }`;
+			button.onclick = new Function( `window.effects = (window.effects || 0) + 1; ${ code }` ) as GlobalEventHandlers['onclick'];
+			document.querySelector( 'main' )!.append( button );
+		} ), effects.slice( offset, offset + 7 ) );
+		const signatures = await stampScriptedLinkCandidates( page );
+		const html = await page.content();
+		const evidence = await withReadOnlyProbes( page, () => probeScriptedLinks( page, signatures ) );
+		expect( evidence.inertControls ).toBeUndefined();
+		expect( lowerScriptedLinks( html, evidence ) ).not.toContain( 'data-blocks-engine-capture-inert-control' );
+		expect( await page.evaluate( () => Reflect.get( window, 'effects' ) ) ).toBe( 7 );
+	}
+	expect( blocked ).toHaveBeenCalledWith( expect.objectContaining( { code: 'interaction_request_blocked' } ) );
+}, 30_000 );
+
+it( 'applies observed button actions to their matching device documents', () => {
+	const parent = join( process.cwd(), '.tmp-test' );
+	mkdirSync( parent, { recursive: true } );
+	const outputDir = mkdtempSync( join( parent, 'scripted-action-devices-' ) );
+	const sourceUrl = 'https://example.test/';
+	try {
+		mkdirSync( join( outputDir, 'screenshots' ) );
+		const profiles = [ 'desktop', 'mobile', 'tablet' ];
+		const documents = Object.fromEntries( profiles.map( profile => [ profile, { html: `${ profile }.html` } ] ) );
+		for ( const profile of profiles ) {
+			writeFileSync( join( outputDir, `${ profile }.html` ), `<!doctype html><meta name="viewport" content="width=device-width"><main><h1>${ profile }</h1><button id="${ profile }-copy" data-blocks-engine-capture-scripted-link="0">Copy</button></main>` );
+		}
+		const scriptedLinks = Object.fromEntries( profiles.map( profile => [ profile, {
+			candidates: 1, resolved: 1, unresolved: 0, links: {}, actions: { 0: { kind: profile === 'tablet' ? 'print' : 'copy-page-address' } },
+		} ] ) );
+		writeFileSync( join( outputDir, 'screenshots', 'manifest.json' ), JSON.stringify( { version: 1, entries: {
+			[ sourceUrl ]: { slug: 'index', html: documents.desktop.html, mobileHtml: documents.mobile.html, profiles: documents, scriptedLinks },
+		} } ) );
+		exportWebsiteCapture( {
+			outputDir, sourceUrl, platform: 'generic', summary: {}, failures: [],
+			resolveDocumentSelection: () => ( { kind: 'device', id: 'fixture', defaultDocument: 'desktop', documents: profiles,
+				rules: [ { userAgent: 'Mobile', document: 'mobile' }, { userAgent: 'Tablet', document: 'tablet' } ], evidence: 'Fixture device identities' } ),
+		} );
+		const website = join( outputDir, 'website' );
+		const $ = cheerio.load( readResolvedPage( website, join( website, 'index.html' ) ) );
+		for ( const profile of profiles ) {
+			expect( $( `button#${ profile }-copy` ).attr( 'data-blocks-engine-capture-action' ) ).toBe( profile === 'tablet' ? 'print' : 'copy-page-address' );
+		}
+	} finally {
+		rmSync( outputDir, { recursive: true, force: true } );
+	}
+} );
+
+browserTest( 'reserves the bounded button slots for a share row after unrelated buttons', async ( { newPage } ) => {
+	const page = await newPage();
+	const unrelated = Array.from( { length: 12 }, ( _, i ) => `<button aria-label="Unrelated ${ i }"></button>` ).join( '' );
+	const row = Array.from( { length: 5 }, ( _, i ) => `<button id="tool-${ i }"><svg aria-hidden="true"></svg></button>` ).join( '' );
+	for ( const label of [ 'aria-label="Share this page"', '' ] ) {
+		await page.setContent( `${ unrelated }<article><div role="group" ${ label }>${ row }</div></article>` );
+		expect( await stampScriptedLinkCandidates( page ) ).toHaveLength( 8 );
+		expect( await page.locator( '[role="group"] button[data-blocks-engine-capture-scripted-link]' ).count() ).toBe( 5 );
+	}
+} );
 
 browserTest( 'only stamps a bounded number of distinct plain buttons', async ( { newPage } ) => {
 	const page = await newPage();

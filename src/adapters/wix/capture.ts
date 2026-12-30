@@ -17,7 +17,7 @@ import { preserveWixCollections } from './collections.js';
 import { markMemberLoginControls, MEMBER_LOGIN_ATTRIBUTE, MEMBER_LOGIN_CLASS_PREFIX } from '../../lib/member-login.js';
 import { emptyEngagementStats } from '../../lib/engagement-stats.js';
 import { portWixRuntimeEmbeds, WIX_AI_ASSISTANT_LAYER, WIX_CHAT_LAUNCHER_LAYER } from './embeds.js';
-import { portWixVideoPlayers, portWixBackgroundVideos } from './video.js';
+import { portWixVideoPlayers, portWixBackgroundVideos, portWixPlayableVideos } from './video.js';
 import { frameWixFillRenditions, loadWixPlaceholderImages, normalizeWixImageGeometry, normalizeWixImageSources, ORIGINAL_SRC_ATTRIBUTE, restoreWixBlurredImageSources, revealWixLoadedImages } from './image-geometry.js';
 import { normalizeWixGalleryStrips } from './gallery-strip-geometry.js';
 import { staticWixRepeaters } from './repeater-grid.js';
@@ -1410,6 +1410,9 @@ export const capture: LiberationHooks = {
 		// `<video>`'s rendition is re-pointed at one a portable website can
 		// carry (see video.ts).
 		await portWixBackgroundVideos( page ).catch( () => 0 );
+		// The Playable player publishes no rendition list; a file too large to
+		// export steps down to a quality that is not (see video.ts).
+		await portWixPlayableVideos( page ).catch( () => 0 );
 		// Revealing a slideshow scrolls, so the chrome is settled after it.
 		await settleScrollReactiveChrome( page );
 		// Horizontal gallery strips re-lay out too late for the sweep to learn

@@ -15,6 +15,31 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.66.4] - 2026-12-30
+
+### Fixed
+- mark buttons inert after two quiet presses
+
+## [0.66.3] - 2026-12-30
+
+### Fixed
+- preserve copy and print button actions
+
+## [0.66.2] - 2026-12-30
+
+### Changed
+- skip the scroll sweep when nothing hidden could be a floating control
+
+## [0.66.1] - 2026-12-30
+
+### Fixed
+- record a collapse button that names no panel
+
+## [0.66.0] - 2026-12-30
+
+### Added
+- record what a wait for captured text was missing
+
 ## [0.65.0] - 2026-12-30
 
 ### Added

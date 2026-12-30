@@ -8,8 +8,12 @@ export const SETTLE_WINDOWS = {
 	lateNavigationMs: 1_000,
 	/** Total of those further waits one route probe spends on controls that never navigate. */
 	lateNavigationTotalMs: 5_000,
+	/** Observe a scripted link or button through delayed effects and page transitions. */
+	scriptedPressMs: 1_200,
 	/** Wait for a neighbouring disclosure panel to answer a press. */
 	neighbourDisclosureMs: 500,
+	/** Unchanged markup needed before an opened neighbouring panel counts as at rest. */
+	neighbourQuietMs: 100,
 	/** A debounced resize handler's quiet period before a box-tree width is read. */
 	resizeQuietMs: 400,
 	/** Unchanged root classes needed before a width counts as observed. */

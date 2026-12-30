@@ -1708,6 +1708,31 @@ it.skipIf( skipBrowserTests )( 'opens the share menu of every card in a listing'
 	}
 }, 60_000 );
 
+// Blog themes print one share menu above and below a post, both with the same ids.
+it.skipIf( skipBrowserTests )( 'opens each of two menus whose buttons and panels repeat their ids', async ({ newPage }) => {
+
+	const page = await newPage( { viewport: { width: 390, height: 800 } } );
+	try {
+		await page.setContent( `<!doctype html><style>ul{display:none}ul.open{display:block}</style><main></main><script>
+			for (const place of ['top', 'bottom']) {
+				const share = document.createElement('div');
+				share.innerHTML = '<button id="share-7" aria-haspopup="true" aria-expanded="false" aria-controls="menu-7">Share</button><ul id="menu-7" role="menu"><li><a href="/' + place + '">Copy link</a></li></ul>';
+				const button = share.querySelector('button'), menu = share.querySelector('ul');
+				const toggle = open => { button.setAttribute('aria-expanded', open); menu.classList.toggle('open', open); if (open) document.body.append(menu); };
+				button.addEventListener('click', () => toggle(button.getAttribute('aria-expanded') !== 'true'));
+				addEventListener('keydown', event => { if (event.key === 'Escape') toggle(false); });
+				document.querySelector('main').append(share);
+			}</script>` );
+		const { states } = await captureTriggeredDialogs( page, 'https://example.test/' );
+		expect( states.map( state => [ state.status, state.trigger.selector, state.dialog?.html.match( /href="([^"]+)/ )?.[ 1 ] ] ) ).toEqual( [
+			[ 'captured', 'body > main > div:nth-of-type(1) > button', '/top' ],
+			[ 'captured', 'body > main > div:nth-of-type(2) > button', '/bottom' ],
+		] );
+	} finally {
+		await page.close();
+	}
+}, 60_000 );
+
 it.skipIf( skipBrowserTests )( 'reports a load-more listing as unsupported without observing replay evidence for it', async ({ newPage }) => {
 
 	const page = await newPage( { viewport: { width: 1440, height: 900 } } );
@@ -1891,6 +1916,41 @@ it.skipIf( skipBrowserTests )( 'records a popup whose handler or form arrives la
 		[ late!.trigger.selector, 'captured', late!.dialog!.html, 'verified' ], [ '#second', 'captured', late!.dialog!.html, undefined ],
 		[ '#other', 'click-failed', undefined, undefined ], [ '#flag', 'click-failed', undefined, undefined ],
 	] );
+}, 60_000 );
+
+// A listing repeats one share menu per entry, and the probe budget can end before each is pressed.
+it.skipIf( skipBrowserTests )( 'opens the menus a hurried probe never pressed as an observed copy opened, and names the others', async ( { newPage } ) => {
+	const page = await newPage( { viewport: { width: 1200, height: 800 } } );
+	const card = ( id: string, items = '', button = 'Share' ) => `<article><button id="b-${ id }" aria-haspopup="true" aria-expanded="false" aria-controls="m-${ id }">${ button }</button>
+		<ul id="m-${ id }" class="menu" role="menu" aria-hidden="true"><li><a href="/post-${ id }">Copy link</a></li>${ items }</ul></article>`;
+	await page.setContent( `<!doctype html><style>article{position:relative}.menu{display:none;position:absolute}.menu.open{display:block}</style><main>
+		${ card( 'one' ) }${ card( 'two' ) }${ card( 'three' ) }${ card( 'longer', '<li><a href="/print">Print</a></li>' ) }${ card( 'other', '', 'Rate' ) }</main><script>
+		const toggle = ( button, open ) => { const menu = document.getElementById( button.getAttribute( 'aria-controls' ) ); button.setAttribute( 'aria-expanded', open ); menu.setAttribute( 'aria-hidden', ! open ); menu.classList.toggle( 'open', open ); };
+		const buttons = [ ...document.querySelectorAll( 'button' ) ];
+		for ( const button of buttons ) button.onclick = () => toggle( button, button.getAttribute( 'aria-expanded' ) !== 'true' );
+		onkeydown = event => { if ( event.key === 'Escape' ) for ( const button of buttons ) toggle( button, false ); };</script>` );
+	const state = createPostBaselineState();
+	const { states } = await captureTriggeredDialogs( page, 'https://example.com/', { popupTriggers: state.popupTriggers } );
+	expect( states.map( item => item.status ) ).toEqual( Array( 5 ).fill( 'captured' ) );
+	const unreached = ( observed: CapturedDialogInteraction[] ) => {
+		const partial = { ...state, dialogStates: structuredClone( observed ) };
+		postBaselineSteps.find( step => step.id === 'dialogs' && step.guard )!.partial!( { url: 'https://example.com/', viewport: { width: 1200, height: 800 }, state: partial } as unknown as Parameters< typeof retainPartialPostBaseline >[ 0 ] );
+		return partial.dialogStates.slice( observed.length );
+	};
+	const rest = unreached( states.slice( 0, 1 ) );
+	expect( rest.map( item => [ item.trigger.id, item.status ] ) ).toEqual( [ [ 'b-two', 'captured' ], [ 'b-three', 'captured' ], [ 'b-longer', 'click-failed' ], [ 'b-other', 'click-failed' ] ] );
+	// What is filled in is what pressing it records.
+	for ( const index of [ 0, 1 ] ) {
+		const { dialog } = rest[ index ]!, pressed = states[ index + 1 ]!.dialog!;
+		expect( dialog ).toMatchObject( { selector: pressed.selector, id: pressed.id, html: pressed.html, htmlBytes: pressed.htmlBytes, presentation: pressed.presentation, ancestorState: pressed.ancestorState } );
+	}
+	expect( JSON.stringify( state.popupTriggers ) ).toContain( 'closedMenu' );
+	expect( JSON.stringify( rest ) ).not.toContain( 'closedMenu' );
+	// A press that rewrites the menu, or that recorded no menu, is evidence for no other.
+	const [ first ] = states;
+	const rewritten = { ...first!, dialog: { ...first!.dialog!, html: first!.dialog!.html.replace( 'Copy link', 'Copied' ) } };
+	const enclosing = { ...first!, dialog: { ...first!.dialog!, ancestorState: { ...first!.dialog!.ancestorState!, ancestors: [ { selector: 'main', tag: 'main', depth: 2, closed: { class: null }, opened: { class: 'dimmed' } } ] } } };
+	for ( const observed of [ rewritten, enclosing, { ...first!, status: 'no-dialog' as const, dialog: undefined } ] ) expect( unreached( [ observed ] ).map( item => item.status ) ).toEqual( Array( 4 ).fill( 'click-failed' ) );
 }, 60_000 );
 
 // Five popups that each take seconds to load outlast one phase's usual tenth of the route deadline.

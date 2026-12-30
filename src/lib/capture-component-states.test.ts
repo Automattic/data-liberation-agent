@@ -209,3 +209,91 @@ it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('replays what a container cla
 	expect(await link.isVisible()).toBe(false);
 	expect(await page.locator('.bar').getAttribute('class')).toBe('bar rest');
 });
+
+const collapse = (label: string, text: string) => `<li><button type="button" aria-expanded="false" class="toggle"><h2>${label}</h2><i>+</i></button><div style="height:0;overflow:hidden" aria-hidden="true" class="fold"><div style="display:none"><p>${text}</p></div></div></li>`;
+/** Page-side: a collapse library that animates the panel's height and only then lets it size itself. */
+const runCollapses = () => {
+	for (const button of document.querySelectorAll<HTMLElement>('.toggle')) button.onclick = () => {
+		const fold = button.nextElementSibling as HTMLElement;
+		const content = fold.firstElementChild as HTMLElement;
+		const open = button.getAttribute('aria-expanded') === 'false';
+		button.setAttribute('aria-expanded', String(open));
+		button.querySelector('i')!.textContent = open ? '-' : '+';
+		fold.setAttribute('aria-hidden', String(!open));
+		content.style.display = '';
+		fold.style.transition = 'height 700ms';
+		if (!open) fold.style.height = `${content.offsetHeight}px`;
+		fold.getBoundingClientRect();
+		fold.style.height = open ? `${content.offsetHeight}px` : '0px';
+		fold.ontransitionend = () => {
+			fold.style.transition = '';
+			if (open) { fold.style.height = 'auto'; fold.style.overflow = 'visible'; } else { fold.style.overflow = 'hidden'; content.style.display = 'none'; }
+		};
+	};
+};
+
+it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('records a collapse button that declares its state but names no panel, once the panel has settled', async ({ newPage }) => {
+	const phone = { id: 'mobile', width: 390, height: 844 };
+	const page = await newPage({ viewport: phone });
+	const html = `<!doctype html><main><p>Intro</p><ul>${collapse('Delivery', 'Ships in two days.')}</ul></main>`;
+	await page.setContent(html);
+	await page.evaluate(runCollapses);
+	const components = await exploreComponents(page, await snapshotComponents(page), undefined, [phone]);
+	expect(components).toMatchObject([{ kind: 'disclosure', status: 'captured', initial: 'closed' }]);
+	const open = components[0].states.find(state => state.id === 'open')!.html;
+	expect(open).toContain('Ships in two days.');
+	expect(open).toContain('height: auto');
+	expect(await page.locator('.toggle').getAttribute('aria-expanded')).toBe('false');
+	expect(await page.locator('.toggle').getAttribute('aria-controls')).toBeNull();
+
+	await page.setContent(wireCapturedComponents(html, components));
+	const trigger = page.getByRole('button', { name: 'Delivery' });
+	const answer = page.getByText('Ships in two days.');
+	expect(await answer.isVisible()).toBe(false);
+	await trigger.click();
+	expect(await answer.isVisible()).toBe(true);
+	expect(await trigger.getAttribute('aria-expanded')).toBe('true');
+	await trigger.click();
+	expect(await answer.isVisible()).toBe(false);
+	expect(await trigger.getAttribute('aria-expanded')).toBe('false');
+});
+
+it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('leaves navigation submenus alone and keeps the probes of undeclared buttons', async ({ newPage }) => {
+	const phone = { id: 'mobile', width: 390, height: 844 };
+	const page = await newPage({ viewport: phone });
+	await page.setContent(`<!doctype html><style>.actions{display:none}.bar.open .actions{display:flex}</style>
+		<nav><ul><li><a href="/shop">Shop</a><button type="button" aria-expanded="false" aria-label="Shop submenu">v</button><ul hidden><li><a href="/shop/new">New</a></li></ul></li></ul></nav>
+		<main><ul>${Array.from({ length: 6 }, (_, index) => collapse(`Question ${index}`, `Answer ${index}`)).join('')}</ul>
+		<div><div class="bar"><button aria-label="Quick actions">+</button><div class="actions"><a href="tel:+100">Phone</a></div></div></div></main>`);
+	await page.evaluate(runCollapses);
+	await page.evaluate(() => {
+		document.querySelector<HTMLElement>('nav button')!.onclick = () => document.body.setAttribute('data-unexpected-press', '');
+		document.querySelector<HTMLElement>('.bar button')!.onclick = () => document.querySelector('.bar')!.classList.toggle('open');
+	});
+	const components = await exploreComponents(page, await snapshotComponents(page), undefined, [phone]);
+	expect(await page.locator('body').getAttribute('data-unexpected-press')).toBeNull();
+	expect(components.map(component => component.status)).toEqual(Array(5).fill('captured'));
+	expect(components[0].states[0].html).toContain('Quick actions');
+	expect(components[4].states[1].html).toContain('Answer 3');
+}, 60_000);
+
+it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('replays a collapse button in every device copy of an assembled page', async ({ newPage }) => {
+	const phone = { id: 'mobile', width: 390, height: 844 };
+	const page = await newPage({ viewport: phone });
+	const section = `<main><ul>${collapse('Delivery', 'Ships in two days.')}</ul></main>`;
+	await page.setContent(`<!doctype html>${section}`);
+	await page.evaluate(runCollapses);
+	const components = await exploreComponents(page, await snapshotComponents(page), undefined, [phone]);
+	const other = `<main><ul>${collapse('Delivery', 'Collected in store.')}</ul></main>`;
+	await page.setContent(wireCapturedComponents(`<!doctype html><div data-copy="phone">${section}</div><div data-copy="wide"><div>${section}</div></div><div data-copy="other">${other}</div>`, components));
+	for (const copy of ['phone', 'wide']) {
+		const answer = page.locator(`[data-copy="${copy}"] p`);
+		expect(await answer.isVisible()).toBe(false);
+		await page.locator(`[data-copy="${copy}"] button`).click();
+		expect(await answer.isVisible()).toBe(true);
+	}
+	// A panel with other content was never observed.
+	expect(await page.locator('[data-copy="other"] button').getAttribute('aria-controls')).toBeNull();
+	const ids = await page.locator('[id]').evaluateAll(nodes => nodes.map(node => node.id));
+	expect(new Set(ids).size).toBe(ids.length);
+});

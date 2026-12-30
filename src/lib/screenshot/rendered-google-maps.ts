@@ -5,10 +5,16 @@ export function isGoogleMapHost(element: Element): boolean {
   ) && element.querySelectorAll('.gm-style').length === 1;
 }
 
-/** Maps owns its style root and the contents of a verified host. */
+/**
+ * Maps owns its style root and the contents of a verified host. Probes ask this
+ * of every element after every press, so it starts from the maps the document
+ * holds (usually none): a host is always its map's grandparent.
+ */
 export function isGoogleMapRuntimeOwned(element: Element, isHost: (element: Element) => boolean): boolean {
-  for (let root: Element | null = element; root; root = root.parentElement) {
-    if (root.matches('.gm-style') || isHost(root)) return true;
+  if (element.closest('.gm-style')) return true;
+  for (const map of (element.getRootNode() as ParentNode).querySelectorAll('.gm-style')) {
+    const host = map.parentElement?.parentElement;
+    if (host?.contains(element) && isHost(host)) return true;
   }
   return false;
 }
