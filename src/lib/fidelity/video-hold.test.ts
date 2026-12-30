@@ -127,6 +127,11 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 
 		await page.evaluate( () => { document.body.innerHTML = '<video autoplay muted src="/never.webm" width="80" height="60"></video>'; } );
 		expect( await startAutoplayVideos( page, 500 ) ).toEqual( [ 'http://video.test/never.webm' ] );
+		// A player that attaches its stream only on play is waiting, not loading.
+		await page.evaluate( () => {
+			const idle = document.body.appendChild( document.createElement( 'video' ) );
+			idle.src = URL.createObjectURL( new MediaSource() );
+		} );
 		expect( await holdVideoFrames( page ) ).toEqual( [ 'http://video.test/never.webm' ] );
 	}, 30_000 );
 

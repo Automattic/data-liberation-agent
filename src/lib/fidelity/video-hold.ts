@@ -88,7 +88,9 @@ export async function holdVideoFrames( page: Page ): Promise<string[]> {
 			};
 			// Missing/failed media must not stall an entire reference cell.
 			const timer = setTimeout( () => {
-				const arriving = video.networkState === HTMLMediaElement.NETWORK_LOADING && video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA;
+				// A stream the page has yet to fill counts as loading for as long as nobody plays it.
+				const idle = ! video.autoplay && video.currentSrc.startsWith( 'blob:' );
+				const arriving = ! idle && video.networkState === HTMLMediaElement.NETWORK_LOADING && video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA;
 				if ( ( arriving || video.seeking ) && video.getClientRects().length ) late.push( video.currentSrc );
 				finish();
 			}, loading ? 5_000 : 2_000 );
