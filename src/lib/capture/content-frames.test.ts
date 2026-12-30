@@ -4,6 +4,7 @@ import { load } from 'cheerio';
 import { PNG } from 'pngjs';
 import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
+import { bindBoxTreeEvidence } from '../screenshot/box-tree.js';
 import { captureContentFrames, inlineContentFrames } from '../screenshot/content-frames.js';
 import { captureWebsite } from '../../index.js';
 import type { CapturedResourceStore } from '../screenshot/resource-capture.js';
@@ -71,6 +72,18 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'inlines an adapter-decl
 		expect( desktop( 'iframe[title="Other embed"]' ).attr( 'src' ) ).toBe( '/other' );
 		expect( desktop( 'iframe[data-owned]' ) ).toHaveLength( 0 );
 		expect( $( 'body' ).text() ).not.toContain( 'Unrelated embed' );
+		// The frame is a leaf of the page's box tree, which keeps the evidence of
+		// everything around it. An element of the page itself still needs an id.
+		for ( const [ document, tree ] of [ [ 'html/homepage.html', 'box-tree/homepage.json' ], [ 'html-mobile/homepage.html', 'box-tree/homepage.mobile.json' ] ] ) {
+			const saved = readFileSync( join( outputDir, document ), 'utf8' );
+			const evidence = JSON.parse( readFileSync( join( outputDir, tree ), 'utf8' ) );
+			const frame = load( saved )( '[class*="data-blocks-engine-capture-content-frame-"]' );
+			expect( frame ).toHaveLength( 1 );
+			expect( evidence.nodes[ frame.attr( 'data-blocks-engine-node-id' )! ].children ).toEqual( [] );
+			expect( bindBoxTreeEvidence( saved, evidence ) ).toHaveProperty( 'tree' );
+			expect( bindBoxTreeEvidence( saved.replace( '</h1>', '<b>new</b></h1>' ), evidence ) ).toMatchObject( { mismatch: { kind: 'unstamped' } } );
+		}
+		expect( existsSync( join( website, 'box-tree', 'index.json' ) ) ).toBe( true );
 		// The style scope is a class on the wrapper, so destinations that keep
 		// `class` (block className) but drop data attributes still match it.
 		const wrapper = $( '[class*="data-blocks-engine-capture-content-frame-"]' ).filter( ( _, element ) => $( element ).text().includes( 'Desktop frame heading' ) ).first();
