@@ -72,6 +72,34 @@ it( 'exports the same site from routes collected in worker threads as from inlin
 	expect( tree( parallel ) ).toEqual( expected );
 }, 120_000 );
 
+it( 'reuses source slideshow media when a second export stages the same worker routes', async () => {
+	const outputDir = capture();
+	const manifestPath = join( outputDir, 'screenshots', 'manifest.json' );
+	const manifest = JSON.parse( readFileSync( manifestPath, 'utf8' ) );
+	const image = 'https://neutral.test/photos/a.png';
+	manifest.entries[ 'https://neutral.test/page-1' ].interactions.components = [ {
+		kind: 'carousel', selector: '#slides', status: 'captured', initial: 'slide-0', states: [], transitions: [],
+		slideshow: { initial: 0, active: 0, slots: [ '#slide' ], navigation: [], views: [],
+			frames: [ { id: 'slide-0', html: `<img src="${ image }">`, media: [ { asset: image } ] } ] },
+	} ];
+	writeFileSync( manifestPath, JSON.stringify( manifest ) );
+	const options = { outputDir, sourceUrl: 'https://neutral.test/', platform: 'neutral', summary: { routesCaptured: ROUTES, routesFailed: 0 }, failures: [] };
+	const precollected = await precollectCapturedRoutes( options );
+	try {
+		const build = () => {
+			exportWebsiteCapture( { ...options, precollectedRoutes: precollected!.routes } );
+			return {
+				interactions: readFileSync( join( outputDir, 'interaction-states.json' ), 'utf8' ),
+				assets: readFileSync( join( outputDir, 'asset-evidence.json' ), 'utf8' ),
+			};
+		};
+		const first = build();
+		expect( build() ).toEqual( first );
+	} finally {
+		precollected!.release();
+	}
+}, 120_000 );
+
 it( 'finds the built route worker from the bundle, the tsc build and the source', () => {
 	const root = mkdtempSync( join( tmpdir(), 'liberation-route-worker-' ) );
 	roots.push( root );
