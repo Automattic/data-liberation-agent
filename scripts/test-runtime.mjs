@@ -133,7 +133,8 @@ async function verifyRuntime() {
       assert.ok(materialization.scores.some((score) => score.stage === 'materialization' && !score.pass));
       assert.equal(originRequests, requestsBeforeReplay);
       await writeFile(artifactPath, artifact.replaceAll(ownerText.trim(), ''));
-      const staleCapture = await runtime.checkFidelity({ directory: outputDir, candidateUrl: `http://127.0.0.1:${candidate.address().port}`, settleMs: 100 });
+      const staleCapture = await runtime.runWithTrustedOrigins([url, candidateUrl], () =>
+        runtime.checkFidelity({ directory: outputDir, candidateUrl, settleMs: 100 }));
       assert.equal(staleCapture.status, 'unproven');
       assert.equal(staleCapture.pass, false);
       assert.ok(staleCapture.pending.every((item) => item.stage === 'materialization' && /digest mismatch/.test(item.reason)));

@@ -18,7 +18,7 @@ export default defineConfig({
   test: {
     maxWorkers: 6,
     globalSetup: ['./vitest.global-setup.ts'],
-    setupFiles: ['./test/localtest.mjs', './test/settle-windows.ts'],
+    setupFiles: ['./test/localtest.mjs', './test/settle-windows.ts', './test/source-address.ts'],
     include: ['**/*.test.ts'],
     exclude: [...configDefaults.exclude, '**/worktrees/**', '**/.claude/**', 'test/canary/**'],
     testTimeout: 15_000,

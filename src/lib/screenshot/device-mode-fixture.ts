@@ -3,7 +3,6 @@ import { createServer, type Server } from 'node:http';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { captureScreenshots } from './screenshotter.js';
-import { runWithTrustedOrigins } from '../source-address.js';
 import type { ManifestEntry } from './manifest-queue.js';
 
 /**
@@ -223,8 +222,8 @@ export function serveDeviceModeFixtures() {
 		const outputDir = mkdtempSync( join( parent, `device-mode-${ fixture }-` ) );
 		directories.push( outputDir );
 		const urls = [ `${ origin }/${ fixture }/`, ...( options.routes ?? [] ).map( route => `${ origin }/${ fixture }/${ route }` ) ];
-		const result = await runWithTrustedOrigins( [ origin ], () => captureScreenshots( { urls, primaryUrl: urls[ 0 ], outputDir, concurrency: 1, settleMs: 50, learnFluid: false, force: true, deviceMode: 'auto',
-			...( options.deviceDocumentSelection ? { deviceDocumentSelection: true } : {} ) } ) );
+		const result = await captureScreenshots( { urls, primaryUrl: urls[ 0 ], outputDir, concurrency: 1, settleMs: 50, learnFluid: false, force: true, deviceMode: 'auto',
+			...( options.deviceDocumentSelection ? { deviceDocumentSelection: true } : {} ) } );
 		const manifest = JSON.parse( readFileSync( join( outputDir, 'screenshots', 'manifest.json' ), 'utf8' ) ) as { entries: Record< string, ManifestEntry > };
 		return { outputDir, result, entries: manifest.entries };
 	};

@@ -27,11 +27,26 @@ export function connectionHost(url: URL): string {
   return url.hostname.replace(/^\[|\]$/g, '');
 }
 
+const loopback = new BlockList();
+loopback.addSubnet('127.0.0.0', 8, 'ipv4');
+loopback.addAddress('::1', 'ipv6');
+let fixtureLoopback = false;
+
+/** Used only by the test setup and policy tests. */
+export function allowLoopbackForTests(allow: boolean): void {
+  fixtureLoopback = allow;
+}
+
+function isInternalIpv4(address: string): boolean {
+  return internal.check(address, 'ipv4') && !(fixtureLoopback && loopback.check(address, 'ipv4'));
+}
+
 export function isInternalAddress(address: string): boolean {
   const family = isIP(address);
-  if (family === 4) return internal.check(address, 'ipv4');
+  if (family === 4) return isInternalIpv4(address);
   if (family !== 6) return true;
   const ip = address.split('%')[0];
+  if (fixtureLoopback && loopback.check(ip, 'ipv6')) return false;
   if (internal.check(ip, 'ipv6')) return true;
   // Parse the canonical IPv6 representation into eight 16-bit words.
   const canonical = connectionHost(new URL(`http://[${ip}]`));
@@ -41,9 +56,9 @@ export function isInternalAddress(address: string): boolean {
   const embedded = (words.slice(0, 5).every(word => word === 0) && (words[5] === 0 || words[5] === 0xffff))
     || (words[0] === 0x64 && words[1] === 0xff9b && words.slice(2, 6).every(word => word === 0));
   const offset = words[0] === 0x2002 ? 1 : embedded ? 6 : -1;
-  return offset >= 0 && internal.check([
+  return offset >= 0 && isInternalIpv4([
     words[offset] >> 8, words[offset] & 255, words[offset + 1] >> 8, words[offset + 1] & 255,
-  ].join('.'), 'ipv4');
+  ].join('.'));
 }
 
 const trustedOrigins = new AsyncLocalStorage<ReadonlySet<string>>();
@@ -96,7 +111,7 @@ export function assertPublicHttpUrl(rawUrl: string): URL {
   if (isIP(host)) {
     if (isInternalAddress(host)) throw new SsrfBlockedError(`internal/loopback IP address not allowed: ${host}`); // failure-class: operational
   } else if (host === 'localhost' || host.endsWith('.localhost')) {
-    throw new SsrfBlockedError(`loopback hostname not allowed: ${host}`); // failure-class: operational
+    if (!fixtureLoopback) throw new SsrfBlockedError(`loopback hostname not allowed: ${host}`); // failure-class: operational
   } else if (host.endsWith('.local')) {
     throw new SsrfBlockedError(`mDNS/.local hostname not allowed: ${host}`); // failure-class: operational
   } else if (!host.includes('.')) {

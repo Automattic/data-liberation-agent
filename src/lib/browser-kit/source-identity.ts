@@ -3,7 +3,6 @@ import { attributeSourceDevice, continueSourceRoute, fetchSourceRoute, governSou
 import { SourceBlockedClientError, declaredIdentityRefused, isSourceTransportThrottle, type SourceRequestGovernors } from '../source-request-governor.js';
 import { installProbeIntrinsics } from './probe-intrinsics.js';
 import { checkSourceDocumentAddresses } from './source-document-address.js';
-import { rememberSourceSession } from './source-api-request.js';
 import { SsrfBlockedError } from '../source-address.js';
 
 /** Shared identity for Node-side HTTP requests to source sites (not browser device profiles). */
@@ -164,13 +163,7 @@ export async function installSourceIdentity(context: BrowserContext, options: Br
         return undefined;
       });
       if (!response) return;
-      try {
-        const headers = response.headers();
-        delete headers['content-encoding'];
-        delete headers['content-length'];
-        delete headers['transfer-encoding'];
-        await route.fulfill({ status: response.status(), headers, body: await response.body() });
-      }
+      try { await route.fulfill({ response }); }
       finally { await response.dispose(); }
     } else await continueSourceRoute(route, context, { headers });
   }
@@ -191,7 +184,6 @@ export function closeCrashedPages(context: BrowserContext): void {
 /** Source contexts must use this factory, not just spread identity options. */
 export async function createSourceContext(browser: Browser, options: BrowserContextOptions = {}, traffic?: { governors?: SourceRequestGovernors; sourceUrl: string; sourceTelemetry?: import('../../platform/types.js').Platform['sourceTelemetry'] }): Promise<BrowserContext> {
   const context = await browser.newContext({ ...options, ...SOURCE_CONTEXT_POLICY });
-  rememberSourceSession(context, options);
   closeCrashedPages(context);
   checkSourceDocumentAddresses(context);
   try {

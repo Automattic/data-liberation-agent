@@ -9,7 +9,9 @@ import type { Server } from 'node:net';
 import * as tls from 'node:tls';
 import { completeSourceTlsChain } from './tls-aia.js';
 import { runWithTrustedOrigins, safeFetch, SsrfBlockedError } from './media-fetch/safe-fetch.js';
-import { runWithSourceResolver } from './source-address.js';
+import { allowLoopbackForTests, runWithSourceResolver } from './source-address.js';
+
+allowLoopbackForTests(false);
 
 const supported = typeof tls.setDefaultCACertificates === 'function';
 const listen = ( server: Server ): Promise<number> => new Promise( resolve => server.listen( 0, '127.0.0.1', () => resolve( ( server.address() as { port: number } ).port ) ) );

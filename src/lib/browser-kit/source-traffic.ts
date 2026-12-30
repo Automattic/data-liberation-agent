@@ -1,10 +1,8 @@
-import type { BrowserContext, Page, Request, Route } from 'playwright';
+import type { APIResponse, BrowserContext, Page, Request, Route } from 'playwright';
 import { isSourceTransportThrottle } from '../source-request-governor.js';
 import type { SourceRequestAttribution, SourceReplayOutcome, SourceRequestCategory, SourceRequestGovernors } from '../source-request-governor.js';
 import { platformNavigationHeaders } from '../../platform/registry.js';
-import { requestSourceDocument } from './source-api-request.js';
-
-type SourceResponse = Awaited<ReturnType<typeof requestSourceDocument>>;
+import { checkSourceResponse } from './source-document-address.js';
 
 /** The step that needs a document, and the route it needs it for (default: the document's own URL). */
 interface SourceDocumentPurpose { purpose: string; route?: string }
@@ -330,8 +328,8 @@ function withNavigationFetchMetadata(headers: Record<string, string> = {}): Reco
 }
 
 /** Document-only re-sampling uses the same context identity and origin admission. */
-export async function getSourceResponse(context: BrowserContext, url: string, options: NonNullable<Parameters<BrowserContext['request']['get']>[1]> = {}): Promise<SourceResponse> {
-  const response = await governedResponse(context, url, timeout => requestSourceDocument(context, url, { headers: withNavigationFetchMetadata(options.headers), timeout }), 4, url, 'device-check', options.timeout);
+export async function getSourceResponse(context: BrowserContext, url: string, options: NonNullable<Parameters<BrowserContext['request']['get']>[1]> = {}): Promise<APIResponse> {
+  const response = await governedResponse(context, url, timeout => context.request.get(url, { ...options, headers: withNavigationFetchMetadata(options.headers), timeout }), 4, url, 'device-check', options.timeout);
   if (options.headers && response.ok()) await rememberSourceDocument(context, url, options.headers, {
     url, status: response.status(), headers: response.headers(), body: await response.body(),
   });
@@ -343,15 +341,15 @@ export async function getSourceResponse(context: BrowserContext, url: string, op
  * throttled governor must not queue a document past its navigation budget.
  * The task receives the budget left after admission.
  */
-async function governedResponse(context: BrowserContext, url: string, task: (timeout: number | undefined) => Promise<SourceResponse>, maxAttempts: number, routeUrl: string | undefined = url, category: SourceRequestCategory = traffic.get(context)?.category ?? 'document', timeout?: number, request?: Request): Promise<SourceResponse> {
+async function governedResponse(context: BrowserContext, url: string, task: (timeout: number | undefined) => Promise<APIResponse>, maxAttempts: number, routeUrl: string | undefined = url, category: SourceRequestCategory = traffic.get(context)?.category ?? 'document', timeout?: number, request?: Request): Promise<APIResponse> {
   const governor = sourceGovernorFor(context, url);
-  if (!governor) return task(timeout);
+  if (!governor) return task(timeout).then(response => checkSourceResponse(response, context));
   const requestAttribution = { ...attribution(context, request), url, document: countedDocumentLoad(context, request, url) };
   const bounded = timeout !== undefined && timeout > 0;
   const deadline = bounded ? Date.now() + timeout : undefined;
   const signal = bounded ? AbortSignal.timeout(timeout) : undefined;
   const result = await governor.run(async attempt => {
-    const response = await task(deadline === undefined ? timeout : Math.max(1, deadline - Date.now()));
+    const response = await task(deadline === undefined ? timeout : Math.max(1, deadline - Date.now())).then(response => checkSourceResponse(response, context));
     const status = response.status();
     const headers = new Headers(response.headersArray().map(({ name, value }): [string, string] => [name, value]));
     if ((status === 429 || status === 503) && attempt < maxAttempts) await response.dispose();
@@ -386,17 +384,12 @@ function withNavigationHeaders(request: Request, url: string, headers: Record<st
 }
 
 /** Also used by page-level document interception, which precedes context routing. */
-export async function fetchSourceRoute(route: Route, options: NonNullable<Parameters<Route['fetch']>[0]> = {}, maxAttempts = 4, context = route.request().frame().page().context()): Promise<SourceResponse> {
-  const request = route.request();
-  const url = options.url ?? request.url();
-  const requested = { ...(options.headers ?? await request.allHeaders()) };
-  if (new URL(url).origin !== new URL(request.url()).origin) {
-    for (const name of Object.keys(requested)) {
-      if (['cookie', 'authorization', 'proxy-authorization'].includes(name.toLowerCase())) delete requested[name];
-    }
-  }
-  const headers = withNavigationHeaders(request, url, isTopLevelNavigation(request) ? withNavigationFetchMetadata(requested) : requested);
-  return governedResponse(context, url, timeout => requestSourceDocument(context, url, {
-    headers, timeout, method: options.method ?? request.method(), body: request.postDataBuffer(),
-  }), maxAttempts, owningDocumentUrl(request), request.resourceType() === 'document' ? traffic.get(context)?.category ?? 'document' : 'subresource', options.timeout, request);
+export async function fetchSourceRoute(route: Route, options: NonNullable<Parameters<Route['fetch']>[0]> = {}, maxAttempts = 4, context = route.request().frame().page().context()): Promise<APIResponse> {
+  const state = traffic.get(context);
+  const url = options.url ?? route.request().url();
+  const requested = options.headers ?? route.request().headers();
+  const headers = isTopLevelNavigation(route.request()) ? withNavigationFetchMetadata(requested) : requested;
+  const fetchOptions = { ...options, headers: withNavigationHeaders(route.request(), url, headers) };
+  if (!state || new URL(url).origin !== state.origin) return route.fetch(fetchOptions).then(response => checkSourceResponse(response, context));
+  return governedResponse(context, url, timeout => route.fetch({ ...fetchOptions, timeout, maxRetries: 0, maxRedirects: 0 }), maxAttempts, owningDocumentUrl(route.request()), route.request().resourceType() === 'document' ? state.category ?? 'document' : 'subresource', options.timeout, route.request());
 }

@@ -3,7 +3,8 @@ import { join, resolve } from 'node:path';
 import type { Page } from 'playwright';
 import { findAdapter } from '../../adapters/index.js';
 import { launchChromium } from '../browser-kit/browser-kit.js';
-import { createSourceContext } from '../browser-kit/source-identity.js';
+import { installProbeIntrinsics } from '../browser-kit/probe-intrinsics.js';
+import { SOURCE_CONTEXT_POLICY } from '../browser-kit/source-identity.js';
 import { installSourceDocumentLoader } from '../source-navigation.js';
 import { recordSourceMotion } from '../screenshot/motion-hold.js';
 import { createReferenceCollector, readReferenceArtifact, type ReferenceHandoff, type ReferenceJob } from './reference.js';
@@ -62,8 +63,9 @@ export async function replayReferenceJobs( jobs: readonly ReferenceJob[], observ
 	const browser = await launchChromium();
 	try {
 		for ( const job of jobs ) {
-			const context = await createSourceContext( browser );
+			const context = await browser.newContext( SOURCE_CONTEXT_POLICY );
 			try {
+				await installProbeIntrinsics( context );
 				const page = await context.newPage();
 				if ( job.motion ) recordSourceMotion( page, job.motion );
 				await observe( page, job );

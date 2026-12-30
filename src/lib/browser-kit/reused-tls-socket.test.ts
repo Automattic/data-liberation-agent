@@ -6,8 +6,6 @@ import { createServer as httpsServer, type Server } from 'node:https';
 import { TLSSocket } from 'node:tls';
 import { chromium, type Browser } from 'playwright';
 import { fetchSourceRoute, getSourceResponse } from './source-traffic.js';
-import { createSourceContext } from './source-identity.js';
-import { runWithTrustedOrigins } from '../source-address.js';
 
 const skipBrowser = Boolean(process.env.SKIP_BROWSER_TESTS) || !existsSync(chromium.executablePath());
 
@@ -66,7 +64,7 @@ describe.skipIf(skipBrowser)('a reused TLS socket whose peer has gone', () => {
   }
 
   it('getSourceResponse', async () => {
-    const context = await runWithTrustedOrigins([origin], () => createSourceContext(browser, { ignoreHTTPSErrors: true }));
+    const context = await browser.newContext({ ignoreHTTPSErrors: true });
     try {
       const uncaught = await withPeerGoneAfterFirst(async peerGone => {
         expect((await getSourceResponse(context, `${origin}/first`, { timeout: 5_000 })).status()).toBe(200);
@@ -78,12 +76,9 @@ describe.skipIf(skipBrowser)('a reused TLS socket whose peer has gone', () => {
   });
 
   it('fetchSourceRoute', async () => {
-    const context = await runWithTrustedOrigins([origin], () => createSourceContext(browser, { ignoreHTTPSErrors: true }));
+    const context = await browser.newContext({ ignoreHTTPSErrors: true });
     try {
-      await context.route('**/*', async route => {
-        const response = await fetchSourceRoute(route, { timeout: 5_000 });
-        await route.fulfill({ status: response.status(), headers: response.headers(), body: await response.body() });
-      });
+      await context.route('**/*', async route => route.fulfill({ response: await fetchSourceRoute(route, { timeout: 5_000 }) }));
       const page = await context.newPage();
       const uncaught = await withPeerGoneAfterFirst(async peerGone => {
         expect((await page.goto(`${origin}/first`))?.status()).toBe(200);

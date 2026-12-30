@@ -2,9 +2,10 @@ import { createServer } from 'node:http';
 import { SOURCE_USER_AGENT } from '../browser-kit/source-identity.js';
 import type { AddressInfo } from 'node:net';
 import { describe, it, expect } from 'vitest';
-import { isInternalAddress, runWithSourceResolver, sourceLookup } from '../source-address.js';
+import { allowLoopbackForTests, isInternalAddress, runWithSourceResolver, sourceLookup } from '../source-address.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
 import { fetchSourceHttp } from './source-http.js';
+
 import {
   assertPublicHttpUrl,
   safeFetch,
@@ -13,6 +14,8 @@ import {
   BodyTooLargeError,
   MAX_DOWNLOAD_BYTES,
 } from './safe-fetch.js';
+
+allowLoopbackForTests(false);
 
 /** Minimal Response-shaped mock for safeFetch's injected fetch. */
 function mockResponse(opts: {

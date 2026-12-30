@@ -55,7 +55,7 @@ describe('source response declarations', () => {
 		const requested = 'https://source.test/';
 		const acquire = (html: string) => async (url: string) => ({url,status:200,headers:{'content-type':'text/html'},body:html});
 		expect((await inspectSourceDocument(requested, acquire(body))).boundary).toBeUndefined();
-		await expect(inspectSourceDocument(requested, acquire(`${body}<meta http-equiv="refresh" content="0;url=http://127.0.0.1/private">`), true)).rejects.toThrow(/internal\/loopback/);
+		await expect(inspectSourceDocument(requested, acquire(`${body}<meta http-equiv="refresh" content="0;url=http://10.0.0.1/private">`), true)).rejects.toThrow(/internal\/loopback/);
 		const requests: string[] = [];
 		const same = await inspectSourceDocument(requested, async url => {
 			requests.push(url);

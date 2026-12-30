@@ -1,3 +1,4 @@
+import { preserveProxyBrowserCache, sourceProxyPorts, startSourceProxy } from './source-proxy.js';
 import { createSourceContext } from './source-identity.js';
 import { attributeSourceDocuments } from './source-traffic.js';
 export { createSourceContext, createSourcePage } from './source-identity.js';
@@ -33,18 +34,37 @@ export async function getPlaywright(): Promise<typeof import('playwright')> {
 type PwBrowserRaw = Awaited<ReturnType<(typeof import('playwright'))['chromium']['launch']>>;
 type ChromiumLaunchOptions = NonNullable<Parameters<(typeof import('playwright'))['chromium']['launch']>[0]>;
 
-/**
- * WebRTC can send UDP directly while gathering connection candidates.
- * Capture does not need WebRTC, so Chromium refuses non-proxied UDP.
- */
-const CHROMIUM_ARGS = ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'];
+// Keep capture traffic on the forward proxy, including loopback requests.
+const CHROMIUM_ARGS = [
+  '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+  '--disable-quic',
+  '--proxy-bypass-list=<-loopback>',
+];
+// Keep the proxy pool as wide as the direct connection pool.
+const PROXY_POOL = 'TcpSocketPoolProxyLimit:TcpSocketPoolProxyLimitNormal/256/TcpSocketPoolProxyLimitWebSocket/256';
 
 /** Launch Chromium with the capture browser policy. Every launch goes through here. */
 export async function launchChromium(options: ChromiumLaunchOptions = {}): Promise<PwBrowserRaw> {
   const pw = await getPlaywright();
-  const browser = await pw.chromium.launch({ ...options, args: [...(options.args ?? []), ...CHROMIUM_ARGS] });
-  trackCaptureBrowser(browser);
-  return browser;
+  const proxy = await startSourceProxy();
+  try {
+    const args = options.args ?? [];
+    const features = args.filter(arg => arg.startsWith('--enable-features=')).map(arg => arg.slice('--enable-features='.length));
+    const extraArgs = args.filter(arg => !/^--(?:enable-features=|proxy-|no-proxy-server)/.test(arg));
+    const browser = await pw.chromium.launch({
+      ...options,
+      proxy: proxy.proxy,
+      args: [...extraArgs, ...CHROMIUM_ARGS, `--proxy-server=${proxy.proxy.server}`, `--enable-features=${[...features, PROXY_POOL].join(',')}`],
+    });
+    sourceProxyPorts.set(browser, proxy.port);
+    preserveProxyBrowserCache(browser);
+    browser.once?.('disconnected', proxy.close);
+    trackCaptureBrowser(browser);
+    return browser;
+  } catch (error) {
+    proxy.close();
+    throw error; // failure-class: operational
+  }
 }
 
 export interface ConnectBrowserOpts {

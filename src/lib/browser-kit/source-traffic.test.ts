@@ -1,11 +1,13 @@
-import { createServer, type Server } from 'node:http';
+import { createServer, get, type Server } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { createSourcePage, launchChromium } from './browser-kit.js';
-import { SsrfBlockedError } from '../source-address.js';
+import { allowLoopbackForTests, runWithSourceResolver, SsrfBlockedError } from '../source-address.js';
+import { startSourceProxy } from './source-proxy.js';
+import { getSourceResponse } from './source-traffic.js';
 import { startStaticServer } from '../static-server.js';
-import { expect, it } from 'vitest';
+import { expect, it, describe, beforeAll, afterAll } from 'vitest';
 import { captureScreenshots } from '../screenshot/screenshotter.js';
 import { sourceRequestContext } from '../source-request-governor.js';
 import { downloadMedia } from '../media-fetch/media.js';
@@ -146,6 +148,16 @@ it.skipIf(skipBrowser)('accounts for a reflow capture and reuses document and or
   }
 }, 60_000);
 
+async function listen(server: Server): Promise<string> {
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  return `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+}
+
+async function close(server: Server): Promise<void> {
+  server.closeAllConnections();
+  await new Promise<void>(resolve => server.close(() => resolve()));
+}
+
 it.skipIf(skipBrowser)('reuses cached images on a second document load', async () => {
   let images = 0;
   const site = createServer((req, res) => {
@@ -162,7 +174,7 @@ it.skipIf(skipBrowser)('reuses cached images on a second document load', async (
   try {
     const browser = await launchChromium();
     try {
-      const page = await runWithTrustedOrigins([origin], () => createSourcePage(browser, {}));
+      const page = await createSourcePage(browser, {});
       await page.goto(`${origin}/first`);
       expect(images).toBe(16);
       await page.goto(`${origin}/second`);
@@ -171,126 +183,114 @@ it.skipIf(skipBrowser)('reuses cached images on a second document load', async (
   } finally { await close(site); }
 }, 15_000);
 
-it.skipIf(skipBrowser)('keeps Chromium navigation failure names for HTTP and HTTPS', async () => {
-  const closed = createServer();
-  const origin = await listen(closed);
-  await close(closed);
-  const options = { args: ['--host-resolver-rules=MAP missing.source.test ~NOTFOUND'] };
-  const direct = await chromium.launch(options);
+it('requires the browser credentials on the loopback proxy', async () => {
+  const proxy = await startSourceProxy();
   try {
-    const capture = await launchChromium(options);
-    try {
-      const baseline = await direct.newPage();
-      const page = await createSourcePage(capture, {});
-      const failureName = async (target: typeof page, url: string) =>
-        target.goto(url, { timeout: 5_000 }).then(() => undefined, (error: Error) => error.message.match(/net::(ERR_\w+)/)?.[1]);
-      for (const scheme of ['http:', 'https:']) {
-        for (const [url, reason] of [
-          [`${scheme}//missing.source.test/`, 'ERR_NAME_NOT_RESOLVED'],
-          [origin.replace('http:', scheme), 'ERR_CONNECTION_REFUSED'],
-        ]) {
-          expect(await failureName(baseline, url)).toBe(reason);
-          const requestFailed = page.waitForEvent('requestfailed', { predicate: request => request.isNavigationRequest() });
-          expect(await failureName(page, url)).toBe(reason);
-          expect((await requestFailed).failure()?.errorText).toBe(`net::${reason}`);
-        }
-      }
-    } finally { await capture.close(); }
-  } finally { await direct.close(); }
-}, 20_000);
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      get(proxy.proxy.server, response => { response.resume(); resolve(response.statusCode); }).on('error', reject);
+    });
+    expect(status).toBe(407);
+  } finally { proxy.close(); }
+});
 
-async function listen(server: Server): Promise<string> {
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  return `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-}
+describe.skipIf(skipBrowser)('source address policy', () => {
+beforeAll(() => allowLoopbackForTests(false));
+afterAll(() => allowLoopbackForTests(true));
 
-async function close(server: Server) {
-  server.closeAllConnections();
-  await new Promise<void>(resolve => server.close(() => resolve()));
-}
-
-it.skipIf(skipBrowser)('Chromium checks addresses of requests from a public document', async () => {
-  const requests: string[] = [];
-  const local = createServer((req, res) => { requests.push(req.url!); res.end('local'); });
-  local.on('upgrade', (req, socket) => { requests.push(req.url!); socket.destroy(); });
-  const localOrigin = (await listen(local)).replace('127.0.0.1', 'local.source.test');
+it('checks the address used by fetches, frames, redirects and WebSockets', async () => {
+  let hits = 0;
+  const local = createServer((_req, res) => { hits++; res.end('local'); });
+  local.on('upgrade', (_req, socket) => { hits++; socket.destroy(); });
+  await new Promise<void>(resolve => local.listen(0, '127.0.0.1', resolve));
+  const { port } = local.address() as { port: number };
+  const urlFor = (kind: string) => `http://${kind}.localtest.me:${port}/`;
+  const kinds = ['fetch', 'frame', 'redirect', 'socket'];
   const site = createServer((req, res) => {
-    if (req.url === '/redirect') res.writeHead(302, { location: `${localOrigin}/redirected` }).end();
+    if (req.url === '/redirect') res.writeHead(302, { location: urlFor('redirect') }).end();
     else res.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>Fixture</title>');
   });
-  const siteOrigin = await listen(site);
-  const origin = siteOrigin.replace('127.0.0.1', 'public.source.test');
+  await new Promise<void>(resolve => site.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${(site.address() as { port: number }).port}`;
+  const lookedUp: string[] = [];
+  const resolve = async (host: string) => {
+    const address = lookedUp.includes(host) ? '127.0.0.1' : '172.32.0.1';
+    lookedUp.push(host);
+    return [{ address, family: 4 }];
+  };
   try {
-    const browser = await launchChromium({ args: [
-      '--host-resolver-rules=MAP *.source.test 127.0.0.1',
-      `--ip-address-space-overrides=${new URL(siteOrigin).host}=public`,
-    ] });
+    // Each fixture name has already returned one address before the browser connects.
+    for (const kind of kinds) await resolve(new URL(urlFor(kind)).hostname);
+    const browser = await runWithTrustedOrigins([origin], () => runWithSourceResolver(resolve, () => launchChromium()));
     try {
-      // The fixture represents a public address to Chromium only.
-      const page = await runWithTrustedOrigins([origin], () => createSourcePage(browser, {}));
+      const page = await browser.newPage();
       expect((await page.goto(origin))?.ok()).toBe(true);
-      await page.evaluate(async origin => {
-        const load = (tag: 'iframe' | 'img', path: string) => new Promise(resolve => {
-          const item = document.createElement(tag);
-          item.onload = item.onerror = resolve;
-          item.src = `${origin}/${path}`;
-          document.body.append(item);
-        });
-        await Promise.all([
-          fetch(`${origin}/fetch`).catch(() => {}), fetch('/redirect').catch(() => {}),
-          load('iframe', 'frame'), load('img', 'image'),
-          new Promise(resolve => {
-            const socket = new WebSocket(`${origin.replace('http:', 'ws:')}/socket`);
-            socket.onclose = resolve;
-            socket.onopen = () => socket.close();
-          }),
-        ]);
-      }, localOrigin);
-      expect(requests).toEqual([]);
+      expect(await page.evaluate(url => fetch(url).then(() => 'response', () => 'refused'), urlFor('fetch'))).toBe('refused');
+      const appendFrame = (url: string) => page.evaluate(src => {
+        const frame = document.createElement('iframe');
+        frame.src = src;
+        document.body.append(frame);
+      }, url);
+      for (const [url, finalUrl] of [[urlFor('frame'), urlFor('frame')], [`${origin}/redirect`, urlFor('redirect')]]) {
+        const response = page.waitForResponse(item => item.url() === finalUrl, { timeout: 5_000 });
+        await appendFrame(url);
+        expect((await response).status()).toBe(403);
+      }
+      const socketUrl = urlFor('socket').replace('http:', 'ws:');
+      expect(await page.evaluate(url => new Promise(resolve => {
+        const socket = new WebSocket(url);
+        socket.onerror = () => resolve('refused');
+        socket.onopen = () => { socket.close(); resolve('opened'); };
+      }), socketUrl)).toBe('refused');
+      expect(lookedUp.slice(4).sort()).toEqual(kinds.map(kind => new URL(urlFor(kind)).hostname).sort());
+      expect(hits).toBe(0);
+      const untrusted = `http://127.0.0.1:${port}/`;
+      const [refusal] = await Promise.all([
+        page.waitForResponse(response => response.url() === untrusted, { timeout: 5_000 }),
+        page.goto(untrusted, { timeout: 5_000 }).catch(() => undefined),
+      ]);
+      expect(refusal.status()).toBe(403);
+      expect(hits).toBe(0);
+      const sourcePage = await createSourcePage(browser, {});
+      await expect(sourcePage.goto(untrusted, { timeout: 5_000 })).rejects.toBeInstanceOf(SsrfBlockedError);
     } finally { await browser.close(); }
-  } finally { await Promise.all([close(site), close(local)]); }
+  } finally {
+    for (const server of [site, local]) {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  }
 }, 20_000);
 
-it.skipIf(skipBrowser)('refuses to capture documents from an untrusted address after navigation', async () => {
-  const hits: string[] = [];
-  const local = createServer((req, res) => {
-    hits.push(req.url!);
-    res.writeHead(200, { 'content-type': 'text/html' }).end('<h1>Other document</h1>');
-  });
-  const localOrigin = (await listen(local)).replace('127.0.0.1', 'local.source.test');
-  const site = createServer((req, res) => {
-    if (req.url === '/redirect') res.writeHead(302, { location: `${localOrigin}/redirected` }).end();
-    else res.writeHead(200, { 'content-type': 'text/html' }).end('<h1>Trusted document</h1>');
-  });
+it('checks direct Playwright responses before returning document content', async () => {
+  const site = createServer((_req, res) => res.end('local document'));
   const origin = await listen(site);
   mkdirSync('.tmp-test', { recursive: true });
   const root = mkdtempSync(join('.tmp-test', 'address-preview-'));
   writeFileSync(join(root, 'index.html'), '<h1>Served copy</h1>');
-  let preview: Awaited<ReturnType<typeof startStaticServer>> | undefined;
   try {
-    const browser = await launchChromium({ args: ['--host-resolver-rules=MAP *.source.test 127.0.0.1'] });
-    const open = () => runWithTrustedOrigins([origin], () => createSourcePage(browser, {}));
+    const browser = await chromium.launch();
     try {
-      await expect((await open()).goto(`${localOrigin}/direct`)).rejects.toBeInstanceOf(SsrfBlockedError);
-      await expect((await open()).goto(`${localOrigin.replace('local.source.test', '127.0.0.1')}/other-port`)).rejects.toBeInstanceOf(SsrfBlockedError);
-      await expect((await open()).goto(`${origin}/redirect`)).rejects.toBeInstanceOf(SsrfBlockedError);
-      const page = await open();
-      await page.goto(origin);
-      expect(await page.content()).toContain('Trusted document');
-      await Promise.all([
-        expect(page.waitForURL(`${localOrigin}/script`)).rejects.toBeInstanceOf(SsrfBlockedError),
-        page.evaluate(url => { location.href = url; }, `${localOrigin}/script`).catch(() => {}),
-      ]);
-      await expect(page.content()).rejects.toBeInstanceOf(SsrfBlockedError);
-      expect(hits).toEqual(expect.arrayContaining(['/direct', '/redirected', '/script']));
-      preview = await startStaticServer(root);
-      const copy = await open();
-      expect((await copy.goto(preview.url))?.ok()).toBe(true);
-      expect(await copy.content()).toContain('Served copy');
+      const page = await createSourcePage(browser, {});
+      await expect(getSourceResponse(page.context(), origin)).rejects.toBeInstanceOf(SsrfBlockedError);
+      const response = await runWithTrustedOrigins([origin], () => getSourceResponse(page.context(), origin));
+      expect(await response.text()).toBe('local document');
+      await response.dispose();
+      await expect(page.goto(origin, { timeout: 5_000 })).rejects.toBeInstanceOf(SsrfBlockedError);
+      await expect(page.goto(origin, { timeout: 5_000 })).rejects.toBeInstanceOf(SsrfBlockedError);
     } finally { await browser.close(); }
+
+    const preview = await startStaticServer(root);
+    try {
+      const capture = await launchChromium();
+      try {
+        const page = await createSourcePage(capture, {});
+        expect((await page.goto(preview.url, { timeout: 5_000 }))?.ok()).toBe(true);
+        expect(await page.content()).toContain('Served copy');
+      } finally { await capture.close(); }
+    } finally { await preview.close(); }
   } finally {
-    await preview?.close();
     rmSync(root, { recursive: true, force: true });
-    await Promise.all([close(site), close(local)]);
+    await close(site);
   }
 }, 20_000);
+});

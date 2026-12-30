@@ -141,7 +141,7 @@ Each GitHub Release attaches the package's `npm pack` tarball, **`data-blocks-en
 
 ## Operations and failure behavior
 
-Node source requests filter addresses in the connection's lookup. When a name resolves to both public and internal addresses, Node uses only the public ones. Chromium makes its own connections; capture checks the peer address on each top-level document response, including redirects, before using the document.
+Node source requests filter addresses in the connection’s lookup. When a name resolves to both public and internal addresses, Node uses only the public ones. Chromium sends requests through a local authenticated proxy that applies the same check before opening a connection. Capture also checks the peer address reported by Playwright for document navigations and API responses before using their content.
 
 For a local source you control, pass `trustedOrigins` to `captureWebsite`, or wrap runtime calls in `runWithTrustedOrigins([origin], () => …)`. Trust matches the exact scheme, host, and port. Captured copies served by this process are available on their registered loopback ports while those servers are running.
 

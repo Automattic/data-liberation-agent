@@ -3,7 +3,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { BrowserContext, CDPSession, Page, Request, Response } from 'playwright';
-import { createSourceContext } from '../browser-kit/source-identity.js';
+import { installProbeIntrinsics } from '../browser-kit/probe-intrinsics.js';
+import { SOURCE_CONTEXT_POLICY } from '../browser-kit/source-identity.js';
 import { PNG } from 'pngjs';
 import { load } from 'cheerio';
 import { COMPARED_OVERLAY_KINDS, observePage, routeSourceMap } from './check.js';
@@ -871,11 +872,12 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							// target viewport; session state stays runtime-only, never in entry.
 							const storageState = await sourceContext.storageState();
 							if ( stopped ) return entry;
-							const referenceContext = own( await createSourceContext( browser, { ...identity, viewport: { width: viewport, height: 900 },
-								storageState, ignoreHTTPSErrors: true,
+							const referenceContext = own( await browser.newContext( { ...identity, viewport: { width: viewport, height: 900 },
+								storageState, ignoreHTTPSErrors: true, ...SOURCE_CONTEXT_POLICY,
 							} ) );
 							ownedResource = referenceContext;
 							if ( stopped ) return entry;
+							await installProbeIntrinsics( referenceContext );
 							await shareSourceTraffic( sourceContext, referenceContext );
 							await referenceContext.addInitScript( "if(typeof globalThis.__name==='undefined')globalThis.__name=function(fn){return fn;};" );
 							referencePage = await referenceContext.newPage();
