@@ -50,7 +50,7 @@ export function screenshotPhaseConfig( opts: ScreenshotOpts ): ScreenshotPhaseCo
 	const rawConcurrency = opts.concurrency ?? 6;
 	return {
 		source: {
-			governors: opts.governors ?? new SourceRequestGovernors(),
+			governors: opts.governors ?? new SourceRequestGovernors({ captureDeadline: opts.timeBudget?.abandonAt }),
 			sourceTelemetry: opts.sourceTelemetry,
 			publicUrlsOnly: opts.publicUrlsOnly ?? false,
 			routeScope: opts.routeScope,

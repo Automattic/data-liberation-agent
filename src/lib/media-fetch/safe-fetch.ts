@@ -289,97 +289,104 @@ export async function safeFetch(rawUrl: string, opts: SafeFetchOpts = {}): Promi
   const maxBytes = opts.maxBytes ?? MAX_DOWNLOAD_BYTES;
   const maxRedirects = opts.maxRedirects ?? MAX_REDIRECTS;
   const doFetch = opts.fetchImpl ?? fetch;
+  let currentUrl = assertPublicHttpUrl(rawUrl).toString();
+  const governors = opts.governors === null ? undefined : opts.governors ?? sourceRequestContext.getStore();
+  const initialUrl = currentUrl;
+  const budgetGovernor = governors?.forOrigin(initialUrl);
   const startedAt = Date.now();
   // The body's own limits replace `timeoutMs` once the response is here.
   const bodyWait = opts.body && new AbortController();
   const expire = () => bodyWait!.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
   // Unreferenced, like `AbortSignal.timeout`: one left over after the body ended aborts nothing.
   let waiting = bodyWait && setTimeout(expire, timeoutMs).unref();
-  const timeout = bodyWait?.signal ?? AbortSignal.timeout(timeoutMs);
+  const activeWait = !bodyWait && budgetGovernor?.hasCaptureDeadline ? new AbortController() : undefined;
+  const cancel = activeWait && budgetGovernor!.scheduleTimeout(() => activeWait.abort(new DOMException('Source request timed out', 'TimeoutError')), timeoutMs);
+  const timeout = bodyWait?.signal ?? activeWait?.signal ?? AbortSignal.timeout(timeoutMs);
   const requestSignal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
   const arrived = opts.body && (() => {
     clearTimeout(waiting);
     waiting = setTimeout(expire, Math.max(0, Math.min(opts.body!.idleMs, startedAt + opts.body!.maxMs - Date.now()))).unref();
   });
 
-  let currentUrl = assertPublicHttpUrl(rawUrl).toString();
   // Hosts only: a redirect target's query can carry tokens.
   const redirectHosts = new Set<string>();
 
-  for (let hop = 0; hop <= maxRedirects; hop++) {
-    opts.authorizeUrl?.(currentUrl);
-    const originHeaders = opts.headersForOrigin
-      ? await opts.headersForOrigin(new URL(currentUrl).origin)
-      : undefined;
-    let res: Response;
-    try {
-      // The identity is read per attempt: a governed retry may switch it.
-      const request = () => doFetch(currentUrl, {
-        signal: requestSignal,
-        redirect: 'manual',
-        headers: { 'User-Agent': sourceUserAgent(), ...opts.headers, ...originHeaders },
-      });
-      const governor = (opts.governors === null ? undefined : opts.governors ?? sourceRequestContext.getStore())?.forOrigin(currentUrl);
-      res = governor ? (await governor.run(request, { category: opts.category ?? 'document', signal: requestSignal, attribution: { ...opts.attribution, url: currentUrl } })).response : await request();
-    } catch (error) {
-      const expired = !opts.fetchImpl && error instanceof TypeError && (error.cause as TlsFailureCause | undefined)?.code === 'CERT_HAS_EXPIRED';
-      const failure = withNetworkCause(error, expired ? await otherHostCertificate(currentUrl, requestSignal) : undefined);
-      throw failure; // failure-class: operational
-    }
-
-    // Defensive header accessor — real fetch always supplies `headers`, but
-    // test mocks may omit it. A missing header reads as null.
-    const header = (name: string): string | null => {
+  try {
+    for (let hop = 0; hop <= maxRedirects; hop++) {
+      opts.authorizeUrl?.(currentUrl);
+      const originHeaders = opts.headersForOrigin
+        ? await opts.headersForOrigin(new URL(currentUrl).origin)
+        : undefined;
+      let res: Response;
       try {
-        return res.headers?.get?.(name) ?? null;
-      } catch {
-        return null;
+        // The identity is read per attempt: a governed retry may switch it.
+        const request = () => doFetch(currentUrl, {
+          signal: requestSignal,
+          redirect: 'manual',
+          headers: { 'User-Agent': sourceUserAgent(), ...opts.headers, ...originHeaders },
+        });
+        const governor = currentUrl === initialUrl ? budgetGovernor : governors?.forOrigin(currentUrl);
+        res = governor ? (await governor.run(request, { category: opts.category ?? 'document', signal: requestSignal, attribution: { ...opts.attribution, url: currentUrl } })).response : await request();
+      } catch (error) {
+        const expired = !opts.fetchImpl && error instanceof TypeError && (error.cause as TlsFailureCause | undefined)?.code === 'CERT_HAS_EXPIRED';
+        const failure = withNetworkCause(error, expired ? await otherHostCertificate(currentUrl, requestSignal) : undefined);
+        throw failure; // failure-class: operational
       }
-    };
 
-    // Manual redirect handling: re-validate every Location so a public URL
-    // can't 302 to an internal host.
-    if (res.status >= 300 && res.status < 400) {
-      const location = header('location');
-      // Drain the redirect body so the connection can be reused/closed.
-      try { await res.body?.cancel(); } catch { /* ignore */ }
-      if (!location) {
-        throw new Error(`redirect ${res.status} with no Location header`);
-      }
-      const next = new URL(location, currentUrl).toString();
-      redirectHosts.add(new URL(next).host);
-      if (hop === maxRedirects) {
-        // failure-class: operational
-        throw new Error(`too many redirects (> ${maxRedirects}), to ${[...redirectHosts].join(', ')}`);
-      }
-      currentUrl = assertPublicHttpUrl(next).toString();
-      continue;
-    }
+      // Defensive header accessor — real fetch always supplies `headers`, but
+      // test mocks may omit it. A missing header reads as null.
+      const header = (name: string): string | null => {
+        try {
+          return res.headers?.get?.(name) ?? null;
+        } catch {
+          return null;
+        }
+      };
 
-    // Content-Length pre-check (cheap reject before reading the body).
-    const contentLength = header('content-length');
-    if (contentLength) {
-      const declared = Number(contentLength);
-      if (Number.isFinite(declared) && declared > maxBytes) {
+      // Manual redirect handling: re-validate every Location so a public URL
+      // can't 302 to an internal host.
+      if (res.status >= 300 && res.status < 400) {
+        const location = header('location');
+        // Drain the redirect body so the connection can be reused/closed.
         try { await res.body?.cancel(); } catch { /* ignore */ }
-        throw new BodyTooLargeError(
-          `response body ${declared} bytes exceeds max ${maxBytes} (Content-Length)`,
-        );
+        if (!location) {
+          throw new Error(`redirect ${res.status} with no Location header`);
+        }
+        const next = new URL(location, currentUrl).toString();
+        redirectHosts.add(new URL(next).host);
+        if (hop === maxRedirects) {
+          // failure-class: operational
+          throw new Error(`too many redirects (> ${maxRedirects}), to ${[...redirectHosts].join(', ')}`);
+        }
+        currentUrl = assertPublicHttpUrl(next).toString();
+        continue;
       }
+
+      // Content-Length pre-check (cheap reject before reading the body).
+      const contentLength = header('content-length');
+      if (contentLength) {
+        const declared = Number(contentLength);
+        if (Number.isFinite(declared) && declared > maxBytes) {
+          try { await res.body?.cancel(); } catch { /* ignore */ }
+          throw new BodyTooLargeError(
+            `response body ${declared} bytes exceeds max ${maxBytes} (Content-Length)`,
+          );
+        }
+      }
+
+      let body: Buffer;
+      try {
+        arrived?.();
+        body = await readCapped(res, maxBytes, requestSignal, arrived);
+      } catch (error) {
+        throw withNetworkCause(error);
+      }
+      return { finalUrl: currentUrl, status: res.status, headers: res.headers, body };
     }
 
-    let body: Buffer;
-    try {
-      arrived?.();
-      body = await readCapped(res, maxBytes, requestSignal, arrived);
-    } catch (error) {
-      throw withNetworkCause(error);
-    }
-    return { finalUrl: currentUrl, status: res.status, headers: res.headers, body };
-  }
-
-  // Unreachable: the loop returns or throws on every path.
-  throw new Error(`too many redirects (> ${maxRedirects})`);
+    // Unreachable: the loop returns or throws on every path.
+    throw new Error(`too many redirects (> ${maxRedirects})`);
+  } finally { cancel?.(); }
 }
 
 /** What Node puts on `cause`; `host` and `cert` accompany a hostname mismatch only. */

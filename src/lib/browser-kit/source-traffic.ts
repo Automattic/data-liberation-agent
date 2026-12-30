@@ -265,7 +265,7 @@ export async function continueSourceRoute(route: Route, context: BrowserContext,
   context.once('close', close);
   let pacingStartedAt: number | undefined;
   try {
-    await governor.admitSourceRequest();
+    await governor.admitSourceRequest(abort.signal);
     pacingStartedAt = Date.now();
     await governor.pace(abort.signal, isTopLevelNavigation(request));
   } finally {
@@ -336,25 +336,30 @@ export async function getSourceResponse(context: BrowserContext, url: string, op
 }
 
 /**
- * A caller's `timeout` bounds the whole request, origin admission included: a
- * throttled governor must not queue a document past its navigation budget.
- * The task receives the budget left after admission.
+ * A caller's `timeout` includes ordinary origin admission, but not the shared
+ * throttle cooldown. The task receives the active budget left after admission.
  */
 async function governedResponse(context: BrowserContext, url: string, task: (timeout: number | undefined) => Promise<APIResponse>, maxAttempts: number, routeUrl: string | undefined = url, category: SourceRequestCategory = traffic.get(context)?.category ?? 'document', timeout?: number, request?: Request): Promise<APIResponse> {
   const governor = sourceGovernorFor(context, url);
   if (!governor) return task(timeout);
   const requestAttribution = { ...attribution(context, request), url, document: countedDocumentLoad(context, request, url) };
   const bounded = timeout !== undefined && timeout > 0;
-  const deadline = bounded ? Date.now() + timeout : undefined;
-  const signal = bounded ? AbortSignal.timeout(timeout) : undefined;
-  const result = await governor.run(async attempt => {
-    const response = await task(deadline === undefined ? timeout : Math.max(1, deadline - Date.now()));
-    const status = response.status();
-    const headers = new Headers(response.headersArray().map(({ name, value }): [string, string] => [name, value]));
-    if ((status === 429 || status === 503) && attempt < maxAttempts) await response.dispose();
-    return { status, headers, response };
-  }, { browser: true, maxAttempts, routeUrl, category, signal, attribution: requestAttribution });
-  return result.response.response;
+  const deadline = bounded ? governor.activeTime() + timeout : undefined;
+  const abort = new AbortController();
+  const close = () => abort.abort();
+  context.once('close', close);
+  const cancel = bounded ? governor.scheduleTimeout(() => abort.abort(new DOMException('Source request timed out', 'TimeoutError')), timeout) : undefined;
+  try {
+    const result = await governor.run(async () => {
+      const response = await task(deadline === undefined ? timeout : Math.max(1, deadline - governor.activeTime()));
+      const headers = new Headers(response.headersArray().map(({ name, value }): [string, string] => [name, value]));
+      return { status: response.status(), headers, response, body: { cancel: () => response.dispose() } };
+    }, { browser: true, maxAttempts, routeUrl, category, signal: abort.signal, attribution: requestAttribution });
+    return result.response.response;
+  } finally {
+    cancel?.();
+    context.off('close', close);
+  }
 }
 
 function isTopLevelNavigation(request: Request): boolean {

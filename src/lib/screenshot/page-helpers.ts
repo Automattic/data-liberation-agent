@@ -30,7 +30,7 @@ import { isSourcePromotion } from '../source-cleanup.js';
 import { CONSENT_VENDOR_RE, isConsentNotice } from '../consent-overlay.js';
 import { VIEWPORT_WORK_KEY, type ViewportWork } from './viewport-work.js';
 import { orElse } from '../failure-class.js';
-import { sourceRequestHeld, sourceRequestHeldMs, sourceRequestReleasedAt } from '../browser-kit/source-traffic.js';
+import { sourceGovernorFor, sourceRequestHeld, sourceRequestHeldMs, sourceRequestReleasedAt } from '../browser-kit/source-traffic.js';
 import { watchClosedWorkerRequests, type ClosedWorkerRequests } from './closed-worker-requests.js';
 import { HELD_REQUESTS_KEPT, type HeldRequest } from './phase-ledger.js';
 import { SETTLE_WINDOWS, SOURCE_DEADLINES } from './settle-windows.js';
@@ -703,6 +703,7 @@ interface SettledRequest { request: Request; issued: number; settled: number; un
 
 /** What the page's traffic ledger tracks: what is still outstanding, what last moved. */
 interface PageTrafficLedger {
+  activeTime(): number;
   /** Render-affecting requests seen but not yet finished, with when each started. */
   renderActive: Map< Request, number >;
   /** When a render-affecting request last started or finished. */
@@ -748,6 +749,7 @@ function trafficLedger( page: Page, telemetry?: TelemetryRequest ): PageTrafficL
     try { return telemetry?.( request.url() ) === true; } catch { return false; }
   };
   const ledger: PageTrafficLedger = {
+    activeTime: () => sourceGovernorFor( page.context(), page.url() )?.activeTime() ?? Date.now(),
     renderActive: new Map(), lastRenderActivity: Date.now(), pendingMedia: new Map(), pendingData: new Map(), isTelemetry,
     workerEvidence: request => closedWorkers.evidence( request ),
   };
@@ -795,12 +797,12 @@ function trafficLedger( page: Page, telemetry?: TelemetryRequest ): PageTrafficL
  * waiting on this capture's own origin limiter, not on the source, so that
  * time is not the source's to spend. Bounded by [[LIMITER_HOLD_BOUND_MS]].
  */
-function readinessClock( timeoutMs: number, held: () => boolean = () => false ): { expired(): boolean; remaining(): number } {
-  const started = Date.now();
+function readinessClock( timeoutMs: number, held: () => boolean, activeTime: () => number ): { expired(): boolean; remaining(): number } {
+  const started = activeTime();
   let spent = 0;
   let last = started;
   const tick = () => {
-    const now = Date.now();
+    const now = activeTime();
     if ( ! held() ) spent += now - last;
     last = now;
     return now;
@@ -832,7 +834,7 @@ function ledgerHeldByLimiter( ledger: PageTrafficLedger ): boolean {
  * spend the bound (see [[readinessClock]]).
  */
 async function awaitQuiet( ledger: PageTrafficLedger, quietMs: number, timeoutMs: number ): Promise< 'quiet' | 'deadline' > {
-  const clock = readinessClock( timeoutMs, () => ledgerHeldByLimiter( ledger ) );
+  const clock = readinessClock( timeoutMs, () => ledgerHeldByLimiter( ledger ), ledger.activeTime );
   while ( ! clock.expired() ) {
     if ( ledger.pendingMedia.size ) {
       await probeMediaReadiness( ledger, Math.max( 1, Math.min( 50, clock.remaining() ) ) );
@@ -985,7 +987,7 @@ export async function waitForFormChoices( page: Page ): Promise<void> {
     request.method() === 'GET' && new URL( request.url() ).origin === origin );
   if ( ! reads.length ) return;
   const started = Date.now();
-  const clock = readinessClock( READINESS_BOUND_MS, () => reads.some( sourceRequestHeld ) );
+  const clock = readinessClock( READINESS_BOUND_MS, () => reads.some( sourceRequestHeld ), ledger.activeTime );
   // Only recover a missing choice control. Do not move the snapshot of a
   // page that already rendered its choices just because another read is open.
   // Browser form ownership includes controls with a form attribute.
@@ -1080,7 +1082,7 @@ async function waitForRequestedData( page: Page, since: number, timeoutMs: numbe
   if ( ! ledger || ! requested() ) return false;
   reportReadinessPart( page, 'sweep-data' );
   const landing = () => [ ...ledger.renderActive ].some( ( [ request, issued ] ) => issued >= since && [ 'fetch', 'xhr' ].includes( request.resourceType() ) );
-  const clock = readinessClock( Math.min( timeoutMs, READINESS_BOUND_MS ), () => ledgerHeldByLimiter( ledger ) );
+  const clock = readinessClock( Math.min( timeoutMs, READINESS_BOUND_MS ), () => ledgerHeldByLimiter( ledger ), ledger.activeTime );
   while ( ! clock.expired() && ( landing() || Date.now() - ledger.lastRenderData! < DATA_RENDER_MS ) ) await new Promise( resolve => setTimeout( resolve, 50 ) );
   return true;
 }

@@ -244,9 +244,10 @@ function insideTemplate(element: import('domhandler').AnyNode): boolean {
 /** Same-document reload is a supported cleanup lifecycle, not an alias or drift exemption. */
 export async function replaySourceReload(route: Route, url: string, timeoutMs: number = SOURCE_NAVIGATION_LIMITS.timeoutMs): Promise<void> {
 	let rendered: RenderedResponse | undefined;
+	const governor = sourceGovernorFor(route.request().frame().page().context(), url);
 	const inspected = await inspectSourceDocument(url, async (current, timeout) => {
 		const acquired = await readSourceResponse(route, current, timeout, false); rendered = acquired.rendered; return acquired.response;
-	}, false, timeoutMs);
+	}, false, timeoutMs, undefined, () => governor?.activeTime() ?? Date.now());
 	if (inspected.boundary || inspected.finalUrl !== url || inspected.status >= 400 || nonHtmlDocumentError(inspected.response?.headers['content-type'], inspected.response?.body)) throw new Error('Source reload changed its document identity or response outcome');
 	await route.fulfill({status: rendered!.status, headers: decodedHeaders(rendered!.headers), body: rendered!.body});
 	// What the page shows now came from its reload, which a fresh page may not repeat.
@@ -338,8 +339,8 @@ export function validateExternalBoundary(outcome: ExternalBoundary, bytes: Buffe
 }
 
 /** The bounded unscheduled-link inspector uses the same response declarations and boundary policy. */
-export async function inspectSourceDocument(requestedUrl: string, acquire: (url: string, timeoutMs: number) => Promise<DocumentResponse>, publicUrlsOnly = false, timeoutMs: number = SOURCE_NAVIGATION_LIMITS.timeoutMs, routeScope?: SiteRouteScope): Promise<{status: number; response?: DocumentResponse; finalUrl?: string; boundary?: BoundaryObservation; reload?: RedirectDeclaration}> {
-	const deadline = Date.now() + timeoutMs;
+export async function inspectSourceDocument(requestedUrl: string, acquire: (url: string, timeoutMs: number) => Promise<DocumentResponse>, publicUrlsOnly = false, timeoutMs: number = SOURCE_NAVIGATION_LIMITS.timeoutMs, routeScope?: SiteRouteScope, now = Date.now): Promise<{status: number; response?: DocumentResponse; finalUrl?: string; boundary?: BoundaryObservation; reload?: RedirectDeclaration}> {
+	const deadline = now() + timeoutMs;
 	safeTarget(requestedUrl, publicUrlsOnly);
 	if (routeScope) validateRouteScope(routeScope);
 	if (!routeInScope(requestedUrl, routeScope)) throw new SourceNavigationError('Source document is outside its adapter route scope');
@@ -350,13 +351,13 @@ export async function inspectSourceDocument(requestedUrl: string, acquire: (url:
 	for (let hop = 0; hop < SOURCE_NAVIGATION_LIMITS.hops; hop++) {
 		if (visited.has(current)) throw new SourceNavigationError('Source redirect loop');
 		visited.add(current);
-		const remaining = deadline - Date.now();
+		const remaining = deadline - now();
 		if (remaining <= 0) throw new SourceNavigationError('Source navigation time budget exhausted');
 		// Each hop may use what remains of the chain budget: a slow but healthy
 		// document must not fail under a tighter per-response cap. Callers that
 		// need a per-request bound (the link probe) apply it in `acquire`.
 		const response = await acquire(current, remaining);
-		if (Date.now() > deadline) throw new SourceNavigationError('Source navigation time budget exhausted');
+		if (now() > deadline) throw new SourceNavigationError('Source navigation time budget exhausted');
 		if (response.url !== current) throw new SourceNavigationError('Source response identity mismatch');
 		const exceeded = sourceDocumentBudgetExceeded(response.body);
 		if (exceeded) throw new SourceNavigationError(exceeded); // failure-class: operational
@@ -364,7 +365,7 @@ export async function inspectSourceDocument(requestedUrl: string, acquire: (url:
 		if (!declaration || declaration.reload) return {status: response.status, response, finalUrl, ...(declaration?.reload ? {reload: declaration} : {})};
 		responses.push(response);
 		const target = safeTarget(declaration.target, publicUrlsOnly);
-		if (!sameHttpSite(target.href, requestedUrl) || !routeInScope(target.href, routeScope)) return {status: responses[0]!.status, boundary: {requestedUrl, responses, declaration, elapsedMs: Date.now() - (deadline - timeoutMs), ...(routeScope ? {routeScope} : {})}};
+		if (!sameHttpSite(target.href, requestedUrl) || !routeInScope(target.href, routeScope)) return {status: responses[0]!.status, boundary: {requestedUrl, responses, declaration, elapsedMs: now() - (deadline - timeoutMs), ...(routeScope ? {routeScope} : {})}};
 		current = documentRequestUrl(target.href);
 		finalUrl = target.href;
 	}
@@ -421,15 +422,17 @@ export async function navigateSlowSourceDocument(page: Page, requestedUrl: strin
 }
 
 export async function navigateSourceDocument(page: Page, requestedUrl: string, options: SourceNavigationOptions = {}): Promise<SourceNavigationResult> {
-	const deadline = Date.now() + (options.timeoutMs ?? SOURCE_NAVIGATION_LIMITS.timeoutMs);
+	const governor = sourceGovernorFor(page.context(), requestedUrl);
+	const now = () => governor?.activeTime() ?? Date.now();
+	const deadline = now() + (options.timeoutMs ?? SOURCE_NAVIGATION_LIMITS.timeoutMs);
 	for (let attempt = 1; ; attempt++) {
 		const before = sourceLoadInterruptions(page);
-		const result = await navigateSourceDocumentAttempt(page, requestedUrl, {...options, timeoutMs: Math.max(1, deadline - Date.now())});
+		const result = await navigateSourceDocumentAttempt(page, requestedUrl, {...options, timeoutMs: Math.max(1, deadline - now())});
 		if (sourceLoadInterruptions(page) === before || result.boundary || result.redirectedTo) return result;
 		// A reset/429/503 can finish the browser's load event without delivering
 		// the resource. Replay the document, not individual scripts/styles, so
 		// native streaming and execution order survive. Admission honors backoff.
-		if (attempt >= 4 || Date.now() >= deadline) return {...result, subresourceLoss: true};
+		if (attempt >= 4 || now() >= deadline) return {...result, subresourceLoss: true};
 	}
 }
 
@@ -439,7 +442,9 @@ const INTERRUPTED_NAVIGATION = /interrupted by another navigation|net::ERR_ABORT
 const INTERRUPTED_NAVIGATION_GRACE_MS = 1_000;
 
 async function navigateSourceDocumentAttempt(page: Page, requestedUrl: string, options: {timeoutMs?: number; publicUrlsOnly?: boolean; routeScope?: SiteRouteScope; loadWaitMs?: number}): Promise<{response: Response | null; loadIncomplete?: true; navigationUrl?: string; redirectedTo?: string; boundary?: BoundaryObservation; scriptNavigationUrl?: string; scriptRedirectUrl?: string; mobileRedirects?: MobileRedirect[]}> {
-	const deadline = Date.now() + (options.timeoutMs ?? SOURCE_NAVIGATION_LIMITS.timeoutMs);
+	const governor = sourceGovernorFor(page.context(), requestedUrl);
+	const now = () => governor?.activeTime() ?? Date.now();
+	const deadline = now() + (options.timeoutMs ?? SOURCE_NAVIGATION_LIMITS.timeoutMs);
 	const publicOnly = options.publicUrlsOnly ?? false;
 	safeTarget(requestedUrl, publicOnly);
 	pageResponses.delete(page);
@@ -466,7 +471,7 @@ async function navigateSourceDocumentAttempt(page: Page, requestedUrl: string, o
 				// recorded as evidence, never adopted as the captured route.
 				if (scriptReloads++ >= SOURCE_NAVIGATION_LIMITS.hops) throw new SourceNavigationError('Source reload budget exhausted');
 				safeTarget(address, publicOnly);
-				await replaySourceReload(route, address, Math.max(1, deadline - Date.now()));
+				await replaySourceReload(route, address, Math.max(1, deadline - now()));
 				scriptNavigationUrl = address === executedDocument ? undefined : address;
 				return;
 			}
@@ -480,7 +485,7 @@ async function navigateSourceDocumentAttempt(page: Page, requestedUrl: string, o
 				// Its scripts never run under the requested URL.
 				safeTarget(address, publicOnly);
 				scriptRedirectUrl = address;
-				const inspected = await inspectSourceDocument(address, acquireResponse, publicOnly, Math.max(1, deadline - Date.now()), options.routeScope);
+				const inspected = await inspectSourceDocument(address, acquireResponse, publicOnly, Math.max(1, deadline - now()), options.routeScope, now);
 				boundary = inspected.boundary;
 				finalUrl = inspected.finalUrl ?? address;
 				redirectedTo = boundary ? undefined : options.routeScope && !sameDocumentPath(finalUrl, requestedUrl) ? finalUrl : serverRedirectTarget(requestedUrl, finalUrl);
@@ -495,15 +500,15 @@ async function navigateSourceDocumentAttempt(page: Page, requestedUrl: string, o
 				throw new SourceNavigationError(sameHttpSite(address, requestedUrl) ? 'Unexplained source main-frame navigation' : externalNavigationMessage(address));
 			}
 			if (!acquired) {
-				let inspected = await inspectSourceDocument(requestedUrl, acquireResponse, publicOnly, Math.max(1, deadline - Date.now()), options.routeScope);
+				let inspected = await inspectSourceDocument(requestedUrl, acquireResponse, publicOnly, Math.max(1, deadline - now()), options.routeScope, now);
 				// Settle imminent declared reloads before serialization. This uses
 				// the same bounded acquisition as reload recovery; it cannot turn a
 				// refreshed response into a redirect alias or an external outcome.
 				let reloads = 0;
 				while (inspected.reload && inspected.reload.delayMs <= SOURCE_NAVIGATION_LIMITS.refreshDelayMs) {
-					if (reloads++ >= SOURCE_NAVIGATION_LIMITS.hops || Date.now() + inspected.reload.delayMs >= deadline) throw new SourceNavigationError('Source reload budget exhausted');
+					if (reloads++ >= SOURCE_NAVIGATION_LIMITS.hops || now() + inspected.reload.delayMs >= deadline) throw new SourceNavigationError('Source reload budget exhausted');
 					if (inspected.reload.delayMs) await new Promise(resolve => setTimeout(resolve, inspected.reload!.delayMs));
-					const refreshed = await inspectSourceDocument(inspected.finalUrl!, acquireResponse, publicOnly, Math.max(1, deadline - Date.now()), options.routeScope);
+					const refreshed = await inspectSourceDocument(inspected.finalUrl!, acquireResponse, publicOnly, Math.max(1, deadline - now()), options.routeScope, now);
 					if (refreshed.boundary || refreshed.finalUrl !== inspected.finalUrl) throw new SourceNavigationError('Source reload changed its document identity or response outcome');
 					inspected = refreshed;
 				}
@@ -560,7 +565,18 @@ async function navigateSourceDocumentAttempt(page: Page, requestedUrl: string, o
 	// image decode, fonts). The full `load` event additionally waits for every
 	// subresource, so a slow image or script on a healthy origin must not fail
 	// the route: it is awaited best-effort within the remaining budget only.
-	const open = (address: string) => page.goto(address, {waitUntil: 'domcontentloaded', timeout: Math.max(1, deadline - Date.now())});
+	async function withinBudget<T>(ms: number, operation: (timeout: number) => Promise<T>): Promise<T> {
+		if (!governor?.hasCaptureDeadline) return operation(ms);
+		// Playwright's wall clock cannot see a pause that begins mid-navigation.
+		// The guard's own acquisition uses the same active clock.
+		let cancel: (() => void) | undefined;
+		try {
+			return await Promise.race([operation(0), new Promise<never>((_, reject) => {
+				cancel = governor.scheduleTimeout(() => reject(new DOMException(`Timeout ${ms}ms exceeded`, 'TimeoutError')), ms); // failure-class: operational
+			})]);
+		} finally { cancel?.(); }
+	}
+	const open = (address: string) => withinBudget(Math.max(1, deadline - now()), timeout => page.goto(address, {waitUntil: 'domcontentloaded', timeout}));
 	try {
 		let response = await open(requestedUrl);
 		if (failure) throw failure;
@@ -572,7 +588,7 @@ async function navigateSourceDocumentAttempt(page: Page, requestedUrl: string, o
 		}
 		// A same-document reload the source starts before `load` settles here,
 		// through the guard, exactly as it did while navigation awaited `load`.
-		const loaded = await page.waitForLoadState('load', {timeout: Math.max(1, Math.min(deadline - Date.now(), options.loadWaitMs ?? Infinity))}).then(() => true, () => false);
+		const loaded = await withinBudget(Math.max(1, Math.min(deadline - now(), options.loadWaitMs ?? Infinity)), timeout => page.waitForLoadState('load', {timeout})).then(() => true, () => false);
 		if (failure) throw failure;
 		return {response, ...(mobileRedirects.length ? {mobileRedirects} : {}), ...(loaded ? {} : {loadIncomplete: true as const}), ...(rendered && !boundary ? {navigationUrl: navigationDocumentUrl(requestedUrl, finalUrl, finalUrl !== requestedUrl)} : {}), ...(boundary ? {boundary} : {}), ...(redirectedTo ? {redirectedTo} : {}), ...(scriptNavigationUrl ? {scriptNavigationUrl} : {}), ...(scriptRedirectUrl ? {scriptRedirectUrl} : {})};
 	} catch (error) {
@@ -585,7 +601,7 @@ async function navigateSourceDocumentAttempt(page: Page, requestedUrl: string, o
 		// classify it, so an external destination is reported as such rather
 		// than as a transient abort.
 		if (!failure && error instanceof Error && INTERRUPTED_NAVIGATION.test(error.message)) {
-			const graceEnd = Date.now() + Math.max(0, Math.min(INTERRUPTED_NAVIGATION_GRACE_MS, deadline - Date.now()));
+			const graceEnd = Date.now() + Math.max(0, Math.min(INTERRUPTED_NAVIGATION_GRACE_MS, deadline - now()));
 			while (!failure && Date.now() < graceEnd) {
 				await new Promise(resolve => setTimeout(resolve, 25));
 				await settled();
