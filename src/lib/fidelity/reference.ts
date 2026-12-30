@@ -67,6 +67,7 @@ const SOURCE_TEXT_ABSENT = 'source view lacks most of the captured text';
 /** An autoplay video the source shows never began in this load, or its first frame never came. */
 const SOURCE_VIDEO_UNREADY = 'source video still loading';
 const SOURCE_UNSETTLED = 'source document did not settle';
+const SOURCE_IMAGES_UNREADY = 'source images pending or failed';
 const SOURCE_MOTION_DISAGREES = 'source motion disagrees with capture';
 /** A reference cell whose navigation the source's security service refused; diagnostics.json names it. */
 const REFERENCE_SOURCE_REFUSED = 'reference_source_refused' as const satisfies DiagnosticCode;
@@ -454,6 +455,14 @@ const LATE_TEXT_SWEEPS = 2;
 const LATE_TEXT_TIMEOUT_MS = 3_000;
 const MISSING_TEXT_SAMPLES_PER_VIEW = 3;
 
+/** In-page: the URLs of the pictures that loaded, leaving out icons and tracking pixels. */
+function paintedImageUrls(): string[] {
+	return [ ...document.images ].filter( image => {
+		const rect = image.getBoundingClientRect();
+		return image.complete && image.naturalWidth > 0 && rect.width > 50 && rect.height > 50;
+	} ).map( image => image.currentSrc );
+}
+
 /** In-page: the texts in the document, whether or not this width shows them. One with a digit is a count, a date or a clock. */
 function documentTexts( capturePaths: boolean ): { texts: string[]; paths: string[] } {
 	const texts = new Set< string >();
@@ -632,7 +641,9 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 	const exhaustedFaces = new Set<string>();
 	/** Unloaded faces of each cell, including cells accepted with a source limit. */
 	const failedFaces = new WeakMap<ReferenceEntry, FailedFace[]>();
-	/** Cells whose images only waited on requests the source never answered: a fresh connection may get them. */
+	/** Pictures some page load of this capture painted, by URL. A view without one lost it; the source did not. */
+	const paintedImages = new Set<string>();
+	/** Cells whose images only waited on requests the source never answered, or lost a picture of this capture: a fresh connection may get them. */
 	const stalledImages = new WeakSet<ReferenceEntry>();
 	/** Embeds that kept their loading notice in a second load too: that is what the source shows. */
 	const alwaysLoadingEmbeds = new Set<string>();
@@ -817,6 +828,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 				// the capture page, so each width confirms it instead of redoing it.
 				const { texts, paths } = await withEvaluateTimeout( page.evaluate( documentTexts, true ), 5_000 ).catch( orElse( { texts: [], paths: [] } ) );
 				const capturedText = new Set( texts );
+				for ( const image of await withEvaluateTimeout( page.evaluate( paintedImageUrls ), 5_000 ).catch( orElse( [] ) ) ) paintedImages.add( image );
 				const capturedTextPaths = new Map( texts.map( ( text, index ) => [ text, paths[ index ]! ] ) );
 				const preparation = options.readPreparation ? await options.readPreparation( page ).catch( orElse( undefined ) ) : undefined;
 				if ( stopped ) return;
@@ -1131,17 +1143,20 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// An <img> with no src or srcset has no resource to settle; it renders
 						// its alt box. Lazy loaders may still assign one, so it gets the whole
 						// deadline, but alone it does not make the source unready.
-						const unsettledImages = () => referencePage!.evaluate( ( { key, broken } ) => {
+						// A failed image shrinks to its alt text, so its box does not say how much
+						// it left out: a picture this capture painted elsewhere is lost at any size.
+						const unsettledImages = () => referencePage!.evaluate( ( { key, broken, painted } ) => {
 							const unreachable = ( window as unknown as Record<symbol, ( image: HTMLImageElement ) => boolean> )[ Symbol.for( key ) ];
+							const isLost = ( image: HTMLImageElement ) => image.complete && ! image.naturalWidth && image.checkVisibility() && painted.includes( image.currentSrc || image.src );
 							return [ ...document.images ].filter( image => {
 								const rect = image.getBoundingClientRect();
-								return ! ( rect.width <= 50 || rect.height <= 50 || unreachable( image ) || ( image.complete && ( image.naturalWidth > 0 || broken.some( item => item.url === ( image.currentSrc || image.src ) ) ) ) );
-							} ).map( image => ( { url: image.currentSrc || image.getAttribute( 'src' )?.trim() || image.getAttribute( 'srcset' )?.trim() || '', alt: image.alt,
+								return ! ( ( ( rect.width <= 50 || rect.height <= 50 ) && ! isLost( image ) ) || unreachable( image ) || ( image.complete && ( image.naturalWidth > 0 || broken.some( item => item.url === ( image.currentSrc || image.src ) ) ) ) );
+							} ).map( image => ( { lost: isLost( image ), url: image.currentSrc || image.getAttribute( 'src' )?.trim() || image.getAttribute( 'srcset' )?.trim() || '', alt: image.alt,
 								// currentSrc stays empty until bytes arrive, so list every URL this image may have requested.
 								requests: image.currentSrc ? [ image.currentSrc ] : [ ...image.getAttribute( 'src' )?.trim() ? [ image.src ] : [],
 									...[ image, ...image.closest( 'picture' )?.querySelectorAll( 'source' ) ?? [] ].flatMap( element => [ ...element.srcset.matchAll( /(?:^|,)\s*([^\s,]\S*[^\s,]|[^\s,])/g ) ].map( match => URL.parse( match[ 1 ], document.baseURI )?.href ?? '' ) ) ],
 							} ) );
-						}, { key: reachabilityKey, broken: [ ...brokenImages, ...orbBlockedImages ].map( ( [ url, status ] ) => ( { url, status } ) ) } );
+						}, { key: reachabilityKey, broken: [ ...brokenImages, ...orbBlockedImages ].map( ( [ url, status ] ) => ( { url, status } ) ), painted: [ ...paintedImages ] } );
 						// Only images whose download is visibly progressing earn the
 						// longer bound; unstarted, failed and stalled ones keep the base window.
 						const mediaStart = Date.now();
@@ -1164,14 +1179,16 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						if ( ! mediaReady ) {
 							const waited = `${ Math.round( ( Date.now() - mediaStart ) / 1000 ) }s`;
 							// A failed, refused or never requested image would leave a
-							// fresh load just as unready, so any of those rules it out.
-							if ( pending.some( isUnanswered ) && pending.every( image => isUnanswered( image ) || isStreaming( image ) ) ) stalledImages.add( entry );
-							entry.readiness.reasons.push( 'source images pending or failed' );
-							entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...pending.slice( 0, 10 ).map( image => isStreaming( image )
+							// fresh load just as unready, so any of those rules it out,
+							// unless another load of this capture got that very picture.
+							if ( pending.some( image => image.lost || isUnanswered( image ) ) && pending.every( image => image.lost || isUnanswered( image ) || isStreaming( image ) ) ) stalledImages.add( entry );
+							entry.readiness.reasons.push( SOURCE_IMAGES_UNREADY );
+							entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...pending.slice( 0, 10 ).map( image => image.lost ? `source image did not load although this capture loaded it elsewhere: ${ image.url }` : isStreaming( image )
 								? `source image still downloading after ${ waited }: ${ image.url }`
 								: isUnanswered( image ) ? `source image unanswered after ${ waited }: ${ image.url }` : `source image pending or failed: ${ image.url }` ) ];
 						}
 						entry.readiness.mediaReady = mediaReady;
+						for ( const image of await referencePage.evaluate( paintedImageUrls ) ) paintedImages.add( image );
 						if ( capturedMotion ) paintedEarlier.push( await readPaintedTokens( referencePage ) );
 						const sourceBrokenImages = await referencePage.evaluate( broken => broken.filter( item => [ ...document.images ].some( image => image.complete && image.naturalWidth === 0 && ( image.currentSrc || image.src ) === item.url ) ), [ ...brokenImages, ...orbBlockedImages ].map( ( [ url, status ] ) => ( { url, status } ) ) );
 						if ( sourceBrokenImages.length ) entry.readiness.sourceBrokenImages = sourceBrokenImages;
@@ -1287,6 +1304,12 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						entry.fullPageDeviceLayout = true;
 						entry.fullPageReduction = fullPage.reduction;
 						if ( fullPage.lateVideos.length && ! entry.readiness.reasons.some( reason => reason.startsWith( SOURCE_VIDEO_UNREADY ) ) ) entry.readiness.reasons.push( `${ SOURCE_VIDEO_UNREADY }: ${ fullPage.lateVideos.join( ', ' ) }` );
+						if ( fullPage.lostImages.length ) {
+							stalledImages.add( entry );
+							entry.readiness.mediaReady = false;
+							entry.readiness.reasons.push( SOURCE_IMAGES_UNREADY );
+							entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...fullPage.lostImages.slice( 0, 10 ).map( url => `source image lost while preparing the full-page screenshot: ${ url }` ) ];
+						}
 						recordRuntimeErrors();
 						entry.readiness.ready = entry.readiness.reasons.length === 0;
 					} catch ( error ) {
