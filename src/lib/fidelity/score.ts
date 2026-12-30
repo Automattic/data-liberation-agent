@@ -67,6 +67,11 @@ export interface RenderedImage {
 	 * rendition, not the identity.
 	 */
 	renditions?: string[];
+	/**
+	 * Normalized source filenames the export saved as this one file, because
+	 * their bytes were equal. Only the copy can have them.
+	 */
+	mergedNames?: string[];
 	/** Destination of the enclosing link. Absent when unlinked and in older evidence. */
 	link?: string;
 }
@@ -434,6 +439,20 @@ export function matchRenderedImages( source: RenderedImage[], copy: RenderedImag
 			const index = group.indexOf( candidate );
 			if ( index >= 0 ) group.splice( index, 1 );
 		}
+		pairs.push( { source: image, candidate } );
+	}
+
+	// The export keeps one file for uploads with equal bytes, under one of their
+	// names. The capture receipt records the others. Only images no name of their
+	// own paired get here, so a merged name never outranks a real one.
+	for ( const image of source ) {
+		if ( ! image.key || pairs.some( pair => pair.source === image ) ) continue;
+		const candidates = copy.filter( other => ! paired.has( other ) && other.mergedNames?.includes( image.key ) );
+		const candidate = candidates.find( other =>
+			Math.abs( other.width - image.width ) <= IMAGE_SIZE_TOLERANCE_PX &&
+			Math.abs( other.height - image.height ) <= IMAGE_SIZE_TOLERANCE_PX ) ?? candidates[ 0 ];
+		if ( ! candidate ) continue;
+		paired.add( candidate );
 		pairs.push( { source: image, candidate } );
 	}
 

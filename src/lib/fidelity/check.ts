@@ -59,6 +59,7 @@ import {
 	missingOnlyUnread,
 	type LayoutObservation,
 	type ViewportScore,
+	normalizeImageKey,
 } from './score.js';
 import { CANDIDATE_MOTION_SCHEMA, COMPARE_OVERLAYS_SCHEMA, FIDELITY_REFERENCE_SCHEMA, SOURCE_INTERACTIVITY_SCHEMA } from '../diagnostics/schemas.js';
 
@@ -262,6 +263,23 @@ interface CaptureReceipt {
 	websiteRoot?: string;
 	routes?: Array< { url?: string; path?: string; documentSelection?: { kind: string }; accessGate?: unknown } >;
 	duplicateRoutes?: Array< { url?: string; canonicalUrl?: string; path?: string } >;
+	assets?: Array< { kind?: string; path?: string; source_urls?: string[] } >;
+}
+
+/**
+ * The export saves images with equal bytes once, under one of their names.
+ * Path in the copy → every normalized source name of that file, for the files
+ * that have more than one.
+ */
+export function mergedImageNames( receipt: CaptureReceipt ): Map< string, string[] > {
+	const websiteRoot = `${ ( receipt.websiteRoot ?? 'website' ).replace( /\\/g, '/' ).replace( /\/*$/, '' ) }/`;
+	const merged = new Map< string, string[] >();
+	for ( const asset of receipt.assets ?? [] ) {
+		if ( asset?.kind !== 'image' || ! asset.path?.startsWith( websiteRoot ) ) continue;
+		const names = [ ...new Set( ( asset.source_urls ?? [] ).map( normalizeImageKey ).filter( name => name && ! /^(?:data|blob):/.test( name ) ) ) ];
+		if ( names.length > 1 ) merged.set( new URL( `/${ asset.path.slice( websiteRoot.length ) }`, 'http://copy.invalid' ).pathname, names );
+	}
+	return merged;
 }
 
 /**
@@ -373,6 +391,8 @@ export async function observePage(
 		routeChecks?: { checks: InternalRouteChecks; identity: string };
 		/** Runs once the document is stable, before cleanup and overlay dismissal: where capture marks the initial pose. */
 		onStable?: () => Promise<void>;
+		/** Source names of the copy's merged image files; see {@link mergedImageNames}. */
+		mergedImageNames?: ReadonlyMap<string, readonly string[]>;
 	} = {}
 ): Promise< LayoutObservation > {
 	const requests: Array<{ url: string; image: boolean }> = [];
@@ -519,7 +539,7 @@ export async function observePage(
 			drawnTextChars: decisions.drawnTextChars,
 			widestImage: measured.widestImage,
 			layoutWidestImage: decisions.layoutWidestImage,
-			images: observedImages( measured.images ),
+			images: observedImages( measured.images, measurement.mergedImageNames ),
 			socialIcons: decisions.socialIcons,
 			menuButtons: decisions.menuButtons,
 			backgrounds: measured.backgrounds,
@@ -1065,6 +1085,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 	const candidateRoutes = candidateRouteMap( options, sources );
 	// The source adapter names the components pixel regions are attributed to.
 	const regionLabel = findAdapter( receipt.source?.platform ?? '' )?.liberation?.regionLabel;
+	const mergedNames = mergedImageNames( receipt );
 	let widths = options.widths ?? [ ...REFERENCE_WIDTHS ];
 	const states = options.states ?? [ 'baseline' ];
 	const selfConsistency = checkSelfConsistency( websiteDir, routeFiles( receipt ) );
@@ -1248,7 +1269,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					const settleMs = options.settleMs ?? 800;
 					const excludedMotion = ( entry.readiness.diagnostics ?? [] ).filter( diagnostic => diagnostic.startsWith( 'source perpetual motion excluded: ' ) ).map( diagnostic => diagnostic.slice( 'source perpetual motion excluded: '.length ) );
 					const measure = async ( url: string, target = page, onBaseline?: () => Promise<void> ): Promise<LayoutObservation> => {
-						return observePage( target, url, viewport, settleMs, new URL( url ).origin, undefined, onBaseline, true, false, { runtimeEmoji, navigate: true, visitCssEntrances: 'replay', routeChecks: { checks: routeChecks, identity: JSON.stringify( [ entry.context, entry.userAgent, entry.browserProfile ] ) } } );
+						return observePage( target, url, viewport, settleMs, new URL( url ).origin, undefined, onBaseline, true, false, { runtimeEmoji, navigate: true, visitCssEntrances: 'replay', routeChecks: { checks: routeChecks, identity: JSON.stringify( [ entry.context, entry.userAgent, entry.browserProfile ] ) }, ...( stage === 'capture' ? { mergedImageNames: mergedNames } : {} ) } );
 					};
 					if ( stage === 'materialization' ) {
 						const cellKey = observations?.key( { route, sourceUrl: entry.sourceUrl, profile: entry.profile ?? entry.device, state, viewport, contextOptions, settleMs, runtimeEmoji } );

@@ -363,6 +363,16 @@ describe( 'scoreViewport', () => {
 		expect( matchRenderedImages( source, [ { ...original, paintedHash: undefined } ] ) ).toEqual( [] );
 	} );
 
+	it( 'matches a picture the export saved under another upload\'s name', () => {
+		// Two uploads with equal bytes are one file in the copy. The source drew a narrow crop of each.
+		const source = [ img( 'first-mv2', 0, 0, 320, 480 ), img( 'second-mv2', 0, 500, 320, 960 ), img( 'second-mv2', 0, 1500, 320, 750 ) ];
+		const copy = source.map( image => ( { ...image, key: 'first-mv2', mergedNames: [ 'first-mv2', 'second-mv2' ] } ) );
+		expect( matchRenderedImages( source, copy ).map( pair => copy.indexOf( pair.candidate ) ) ).toEqual( [ 0, 1, 2 ] );
+		// Still one copy image each, and a file with no such record is another picture.
+		expect( matchRenderedImages( source, copy.slice( 0, 2 ) ) ).toHaveLength( 2 );
+		expect( matchRenderedImages( source, copy.map( ( { mergedNames: _merged, ...image } ) => image ) ) ).toHaveLength( 1 );
+	} );
+
 	it( 'uses exact resource bytes to distinguish same-named images with colliding perceptual hashes', () => {
 		const source = [
 			{ ...img( 'image', 0, 100, 100, 100 ), contentHash: 'uniform', assetHash: 'first' },
