@@ -15,6 +15,14 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.67.10] - 2026-12-30
+
+### Changed
+- download catalog pictures from the CDN that lists them
+
+### Fixed
+- find the phone switch among many breakpoints and past an open popup
+
 ## [0.67.9] - 2026-12-30
 
 ### Fixed
