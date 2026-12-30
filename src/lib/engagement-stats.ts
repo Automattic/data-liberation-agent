@@ -22,8 +22,8 @@
  * from its document, so a document shared between routes cannot carry another
  * route's numbers.
  *
- * The frozen reference is emptied the same way: a screenshot showing a number
- * the copy leaves out by design would fail every comparison of that page.
+ * The frozen reference applies the same cleanup as capture: counters are
+ * emptied and platform-only controls are replaced by non-interactive spacers.
  */
 import type { Page } from 'playwright';
 import { ENGAGEMENT_STATS_SCHEMA } from './diagnostics/schemas.js';
@@ -38,19 +38,40 @@ export interface EngagementStats {
 	provider: string;
 	/** The platform's per-post counter container. */
 	selector: string;
-	/**
-	 * Counts inside a control that stays, such as the number beside a like
-	 * button. They are hidden, not removed: the page's runtime owns the node.
-	 */
-	countSelector?: string;
+	/** Platform-only engagement controls to replace with inert layout space. */
+	omitControlSelector?: string;
 }
 
 /**
  * Serialized into the page. Empties every counter container and marks it,
- * keeping the element itself so the layout keeps its slot, and hides the
- * counts of controls that stay. Returns how many containers were marked.
+ * keeping the element itself so the layout keeps its slot. Platform-only
+ * controls are replaced by empty spacers. Returns how many counters were marked.
  */
 export function markEngagementStats( args: EngagementStats & { attribute: string; classPrefix: string } ): number {
+	// Read every control before writing anything: emptying a counter or
+	// replacing an adjacent control can change the size allotted by its row.
+	if ( args.omitControlSelector ) {
+		const replacements = Array.from( document.querySelectorAll< HTMLElement >( args.omitControlSelector ), control => {
+			const css = getComputedStyle( control );
+			const spacer = document.createElement( 'span' );
+			spacer.setAttribute( 'aria-hidden', 'true' );
+			const style = spacer.style;
+			style.display = css.display === 'inline' ? 'inline-block' : css.display;
+			style.boxSizing = 'border-box';
+			style.width = `${ control.offsetWidth }px`;
+			style.height = `${ control.offsetHeight }px`;
+			style.margin = css.margin;
+			style.flex = css.flex;
+			style.order = css.order;
+			style.alignSelf = css.alignSelf;
+			style.gridArea = css.gridArea;
+			style.verticalAlign = css.verticalAlign;
+			style.opacity = '0';
+			style.pointerEvents = 'none';
+			return { control, spacer };
+		} );
+		for ( const { control, spacer } of replacements ) control.replaceWith( spacer );
+	}
 	let marked = 0;
 	for ( const element of document.querySelectorAll( args.selector ) ) {
 		element.replaceChildren();
@@ -59,7 +80,6 @@ export function markEngagementStats( args: EngagementStats & { attribute: string
 		element.setAttribute( args.attribute, args.provider );
 		marked++;
 	}
-	if ( args.countSelector ) for ( const count of document.querySelectorAll< HTMLElement >( args.countSelector ) ) count.style.setProperty( 'display', 'none', 'important' );
 	return marked;
 }
 
