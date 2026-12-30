@@ -32,7 +32,7 @@ The `[timing] route-phases` line carries the route's counts so far in `documents
 | `reference-<width>` | a reference cell that could not reuse the capture's response |
 | `device-check-<device>` | one route's desktop/phone comparison |
 | `device-probe-<device>` | the entrypoint's site-level device decision |
-| `absent-probe`, `alias-probe`, `link-probe`, `collection-probe` | a missing route, a duplicate address, an uncaptured link, a collection's other states |
+| `absent-probe`, `alias-probe`, `link-probe`, `collection-probe`, `stepped-flow-probe` | a missing route, a duplicate address, an uncaptured link, a collection's other states, a fresh start for each walk of a stepped flow |
 | `session`, `entry-navigation`, `access-gate-shell` | session harvest, rendered menu links, the shell of a gated page |
 | `light-render`, `runtime-render` | browser renders of template-derived routes |
 | `behavior`, `behavior-counterfactual` | diagnosed scripted behavior, observed at two controlled times |

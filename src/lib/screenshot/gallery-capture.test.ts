@@ -546,3 +546,31 @@ it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS) || !existsSync(playwrightChrom
 	// step (about 28 s).
 	expect(elapsed).toBeLessThan(22_000);
 }, 60_000);
+
+// A slideshow with one slide in its document: the rest come from script data,
+// it advances by itself, and only its dots can choose a slide.
+it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS) || !existsSync(playwrightChromium.executablePath()))('captures an autoplaying slideshow whose only controls are pager dots', async ({ newPage }) => {
+	const page = await newPage();
+	const colors = ['red', 'green', 'blue', 'orange', 'purple'];
+	const slide = (i: number) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="100%" height="100%" fill="${colors[i]}"/></svg>`);
+	const fixture = (links: string) => `<!doctype html><style>ul{list-style:none;margin:0;padding:0}img{width:400px;height:300px;display:block}nav a{display:inline-block;width:12px;height:12px;background:#ccc;cursor:pointer}nav a.current{background:#000}</style>
+		<h2>Photos</h2><section class="wrapper"><ul class="grid"><li><a href="javascript:void(0);"><picture><img src="${slide(1)}" alt="Slide 2"></picture></a></li></ul><nav>${links}</nav></section>
+		<script>
+		const urls=${JSON.stringify(colors.map((_, i) => slide(i)))};const dots=[...document.querySelectorAll('nav a')];let index=1;
+		function go(i){index=i;dots.forEach((dot,at)=>dot.classList.toggle('current',at===i));setTimeout(()=>{document.querySelector('.grid').innerHTML='<li><a href="javascript:void(0);"><picture><img src="'+urls[i]+'" alt="Slide '+(i+1)+'"></picture></a></li>';},150);}
+		dots.forEach((dot,i)=>dot.onclick=event=>{event.preventDefault();go(i);});setInterval(()=>go((index+1)%urls.length),900);
+		</script>`;
+	const dots = (href = '') => colors.map((_, i) => `<a${href}${i === 1 ? ' class="current"' : ''}></a>`).join('');
+	await page.setContent(fixture(dots()));
+	const states = await captureGalleries(page);
+	const gallery = states[0]?.gallery?.inline;
+	expect(gallery, gallery?.failure ?? states[0]?.error).toMatchObject({ coverage: 'complete', restoration: 'verified' });
+	expect(gallery!.frames.map(frame => frame.key)).toEqual(colors.map((_, i) => slide(i)));
+	const html = wireCapturedGalleries(await page.content(), states);
+	expect([...html.matchAll(/data-blocks-engine-capture-gallery-frame="(\d)"/g)].map(match => match[1])).toEqual(['0', '1', '2', '3', '4']);
+	expect([...html.matchAll(/data-slide-index="(\d)"/g)].map(match => match[1])).toEqual(['0', '1', '2', '3', '4']);
+
+	// The same row of links to other pages is navigation, not a pager.
+	await page.setContent(fixture(dots(' href="/other"')));
+	expect(await markGalleryRoots(page)).toEqual([]);
+}, 60_000);

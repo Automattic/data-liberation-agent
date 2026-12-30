@@ -2,7 +2,7 @@ import * as cheerio from 'cheerio';
 import { safeHandle, shopifyProductRow } from './product-row.js';
 import type { StructuredContentEntry, StructuredContentSource } from '../../platform/types.js';
 import { safeFetch } from '../../lib/media-fetch/safe-fetch.js';
-import { shopifyStoreFileUrl } from './media-identity.js';
+import { shopifyCatalogImageAcquisition, shopifyStoreFileUrl } from './media-identity.js';
 import type { DiagnosticCode } from '../../lib/diagnostics/codes.js';
 
 // Descendant .rte selectors also match collapsible rows in common themes.
@@ -19,6 +19,7 @@ interface ProductEntry extends StructuredContentEntry {
 export async function enumerateShopifyProducts(sourceUrl: string, options: Parameters<StructuredContentSource['enumerate']>[1]) {
 	const origin = new URL(sourceUrl).origin;
 	const entries: ProductEntry[] = [];
+	const listedImages = new Map<string, string>();
 	const diagnostics: Array<{ code: DiagnosticCode; url: string; reason: string }> = [];
 	let currency: string | undefined;
 	for (const path of ['/cart.js', '/meta.json']) {
@@ -45,19 +46,23 @@ export async function enumerateShopifyProducts(sourceUrl: string, options: Param
 			if (!data.products.length) break;
 			let fresh = 0;
 			for (const listed of data.products) {
-				// Catalog images name the theme's alias of each file, so page media is reused.
-				const product = listed && Array.isArray(listed.images) ? { ...listed, images: listed.images.map((image: { src?: unknown } | null) =>
-					typeof image?.src === 'string' ? { ...image, src: shopifyStoreFileUrl(image.src, origin) } : image) } : listed;
-				if (!product || !safeHandle(product.handle) ||
-					typeof product.title !== 'string' || !product.title.trim() || typeof product.body_html !== 'string' ||
-					typeof product.vendor !== 'string' || ![product.published_at, product.updated_at].every(date => typeof date === 'string' && Number.isFinite(Date.parse(date))) ||
-					!(typeof product.tags === 'string' || (Array.isArray(product.tags) && product.tags.every((tag: unknown) => typeof tag === 'string')))) {
+				if (!listed || !safeHandle(listed.handle) ||
+					typeof listed.title !== 'string' || !listed.title.trim() || typeof listed.body_html !== 'string' ||
+					typeof listed.vendor !== 'string' || ![listed.published_at, listed.updated_at].every(date => typeof date === 'string' && Number.isFinite(Date.parse(date))) ||
+					!(typeof listed.tags === 'string' || (Array.isArray(listed.tags) && listed.tags.every((tag: unknown) => typeof tag === 'string')))) {
 					diagnostics.push({ code: 'product_rejected', url, reason: 'Malformed product content or metadata' });
 					continue;
 				}
-				if (seen.has(product.handle)) continue;
-				seen.add(product.handle);
+				if (seen.has(listed.handle)) continue;
+				seen.add(listed.handle);
 				fresh++;
+				// Keep the store alias in rows and templates; only acquisition uses the listed address.
+				const product = Array.isArray(listed.images) ? { ...listed, images: listed.images.map((image: { src?: unknown } | null) => {
+					if (typeof image?.src !== 'string') return image;
+					const src = shopifyStoreFileUrl(image.src, origin);
+					if (src !== image.src && !listedImages.has(src)) listedImages.set(src, image.src);
+					return { ...image, src };
+				}) } : listed;
 				const prices = new Set<string>((Array.isArray(product.variants) ? product.variants : []).map((variant: { price?: unknown } | null) => variant?.price).filter((price: unknown): price is string => typeof price === 'string' && /^\d+\.\d{2}$/.test(price)));
 				const row = shopifyProductRow(product, currency);
 				if (!row) diagnostics.push({ code: 'product_row_omitted', url: `${origin}/products/${product.handle}`, reason: 'Catalog product has unrepresentable price, stock or option evidence' });
@@ -109,7 +114,7 @@ export async function enumerateShopifyProducts(sourceUrl: string, options: Param
 		if (entry && !entry.terms.includes(`collection:${handle}`)) entry.terms.push(`collection:${handle}`);
 		if (entry?.product) entry.product.categories = [...new Set([...(entry.product.categories ?? []), title])];
 	});
-	return { entries, diagnostics };
+	return { entries, diagnostics, ...(listedImages.size ? { imageAcquisition: shopifyCatalogImageAcquisition(listedImages) } : {}) };
 }
 
 export function productBodyEquivalent(html: string, entry: StructuredContentEntry): boolean {

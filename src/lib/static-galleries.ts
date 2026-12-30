@@ -16,7 +16,7 @@ document.addEventListener('click',activate,true);
  * A frame-wired stage shows its visible frame in the first slot, so the source
  * runtime's track translation (which positioned the original track at its
  * active slide) would push that frame outside the slider. Drop it here, where
- * the stage's role is known, so no later stage can hoist it into a rule.
+ * the stage's role is known.
  */
 const TRANSLATION_PROPERTIES = new Set(['transform', '-webkit-transform', '-ms-transform', 'translate']);
 
@@ -38,13 +38,38 @@ function declarations(style: string): string[] {
 function dropRuntimeTranslation(stage: cheerio.Cheerio<AnyNode>): void {
 	const style = stage.attr('style');
 	if (style === undefined) return;
-	const kept = declarations(style).map(declaration => declaration.trim()).filter(declaration => {
+	const kept = withoutTranslation(style);
+	if (kept) stage.attr('style', kept);
+	else stage.removeAttr('style');
+}
+
+function withoutTranslation(style: string, dropped: (declaration: string) => boolean = () => true): string {
+	return declarations(style).map(declaration => declaration.trim()).filter(declaration => {
 		if (!declaration) return false;
 		const colon = declaration.indexOf(':');
-		return colon < 0 || !TRANSLATION_PROPERTIES.has(declaration.slice(0, colon).trim().toLowerCase());
+		return colon < 0 || !TRANSLATION_PROPERTIES.has(declaration.slice(0, colon).trim().toLowerCase()) || !dropped(declaration);
+	}).join(';');
+}
+
+/**
+ * Combining the desktop and phone documents has already moved a stage's inline
+ * style into `#stage{…!important}` rules, so the same translation is dropped there.
+ */
+function dropHoistedTranslation($: cheerio.CheerioAPI, stage: cheerio.Cheerio<AnyNode>): void {
+	const id = stage.attr('id');
+	if (!id) return;
+	const opening = `#${id}{`;
+	$('style').each((_, element) => {
+		const css = $(element).text();
+		const parts = css.split(opening);
+		if (parts.length === 1) return;
+		const released = parts.slice(1).map(part => {
+			const end = part.indexOf('}');
+			return end < 0 ? part : withoutTranslation(part.slice(0, end), declaration => /!important$/.test(declaration)) + part.slice(end);
+		});
+		const next = [ parts[0], ...released ].join(opening);
+		if (next !== css) $(element).text(next);
 	});
-	if (kept.length > 0) stage.attr('style', kept.join(';'));
-	else stage.removeAttr('style');
 }
 
 function wire($: cheerio.CheerioAPI, gallery: CapturedGallery, fullImages: boolean): boolean {
@@ -57,8 +82,10 @@ function wire($: cheerio.CheerioAPI, gallery: CapturedGallery, fullImages: boole
 		if (width && Number(width) !== gallery.viewport?.width) return;
 		const select = (selector: string) => selector === ':scope' ? root : root.find(selector);
 		const stage = select(gallery.stage);
-		const next = select(gallery.next), previous = select(gallery.previous);
-		if (stage.length !== 1 || next.length !== 1 || previous.length !== 1) return;
+		// A pager control states its slide's index, which is all Blocks Engine needs to rebuild it.
+		const pager = gallery.pager?.map(select);
+		const next = pager ? null : select(gallery.next), previous = pager ? null : select(gallery.previous);
+		if (stage.length !== 1 || [next, previous, ...pager ?? []].some(control => control && control.length !== 1)) return;
 		// Only proven edges become portable actions.
 		const inverse = gallery.controls === 'unrendered' ? null : previous;
 		const initial = gallery.initial;
@@ -73,20 +100,21 @@ function wire($: cheerio.CheerioAPI, gallery: CapturedGallery, fullImages: boole
 		});
 		const slots = stage.find('img').toArray();
 		const srcSwap = frameImages.length >= 2 && frameImages.every(images => images.length === slots.length && images.every(Boolean)) && frameStructures.every(structure => structure === frameStructures[0]);
-		if (srcSwap && slots.length >= 2) {
+		if (!pager && srcSwap && slots.length >= 2) {
 			const primary = Math.floor(slots.length / 2);
 			const sequence = gallery.frames.map((_, index) => frameImages[(initial + index) % frameImages.length]![primary]!);
 			const offsets = frameImages[0]!.map((_, slot) => sequence.findIndex((_, offset) => frameImages.every((images, index) => images[slot] === sequence[(index + offset + initial) % sequence.length])));
 			if (new Set(sequence).size === sequence.length && offsets.every(offset => offset >= 0)) {
 				root.attr('data-blocks-engine-capture-gallery', '').attr('data-blocks-engine-capture-gallery-source', gallery.selector).attr('data-blocks-engine-capture-gallery-sequence', JSON.stringify(sequence)).attr('data-blocks-engine-capture-gallery-index', '0');
 				slots.forEach((image, slot) => { const offset = offsets[slot]!; $(image).attr('data-blocks-engine-capture-gallery-slot', String(offset <= sequence.length / 2 ? offset : offset - sequence.length)); });
-				next.attr('data-blocks-engine-capture-gallery-direction', '1'); inverse?.attr('data-blocks-engine-capture-gallery-direction', '-1');
+				next?.attr('data-blocks-engine-capture-gallery-direction', '1'); inverse?.attr('data-blocks-engine-capture-gallery-direction', '-1');
 				wired = true;
 				return;
 			}
 		}
 		stage.empty();
 		dropRuntimeTranslation(stage);
+		dropHoistedTranslation($, stage);
 		gallery.frames.forEach((frame, index) => {
 			const fragment = cheerio.load(frame.html, null, false);
 			const child = fragment.root().children().first();
@@ -105,8 +133,9 @@ function wire($: cheerio.CheerioAPI, gallery: CapturedGallery, fullImages: boole
 		root.attr('data-blocks-engine-capture-gallery', '').attr('data-blocks-engine-capture-gallery-source', gallery.selector).attr('data-blocks-engine-capture-gallery-index', String(initial));
 		for (const record of gallery.frames[initial]!.text) root.find(record.selector.replace(':scope', '')).text(record.value);
 		stage.attr('data-blocks-engine-capture-gallery-stage', '').attr('data-blocks-engine-capture-gallery-initial', String(initial));
-		next.attr('data-blocks-engine-capture-gallery-direction', '1');
+		next?.attr('data-blocks-engine-capture-gallery-direction', '1');
 		inverse?.attr('data-blocks-engine-capture-gallery-direction', '-1');
+		pager?.forEach((control, index) => control.attr('data-slide-index', String(index)));
 		if (fullImages) root.find('[aria-label*="Close" i]').attr('data-blocks-engine-capture-gallery-close', '');
 		wired = true;
 	});

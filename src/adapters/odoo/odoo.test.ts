@@ -26,7 +26,7 @@ describe( 'Odoo', () => {
 
 	it( 'registers a document-only scope that excludes application routes before frontier admission', () => {
 		expect( resolvePlatform( 'odoo' ) ).toBe( odooAdapter );
-		const scope = odooAdapter.routeScope!( 'https://site.test/' );
+		const scope = odooAdapter.routeScope!( 'https://site.test/' )!;
 		validateRouteScope( scope );
 		const frontier = new LinkedFrontier( { maxPages: 20 }, Date.now(), scope );
 		for ( const path of [ '/web', '/web/', '/web/login', '/web/login/?redirect=%2Fshop', '/web/signup', '/web/reset_password', '/web/application' ] ) {

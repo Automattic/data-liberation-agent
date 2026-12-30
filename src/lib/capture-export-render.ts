@@ -1,3 +1,4 @@
+import type { RespellCapturedUrls } from './captured-url-spelling.js';
 import { type CaptureEntry, type CapturedRoutes, type MediaCandidates, type RouteLinks, mediaFamily, mediaDimension } from './capture-export-collection.js';
 import type { RouteDiagnostic } from './capture-export-routes.js';
 import type { CatalogBrand, CatalogCategory, StructuredContentSource, StructuredContentEntry } from '../platform/types.js';
@@ -648,10 +649,10 @@ function uncapturedRouteAnchors(
 }
 
 export interface RenderedRoutes { unresolvedAnchors: RouteLinks['unresolvedAnchors']; diagnostics: RouteDiagnostic[]; responsiveIdentities: { ids: Map<string, string | string[]>; namedAliases: boolean; svgIds: Set<string> } }
-export function renderRoutePages( { retainedEntries, capturedEntries, websiteDir, resourceReplacements, portableUrlByFamily, queuedOutsizes, mixedSrcsetReferences, portableMediaReplacements, replaceResources, replaceMedia, mediaMetadataPathsBySource, portablePathsBySource, routePathOf, capturedRouteKeys, absentRouteKeys, omittedRouteKeys, resourceInputKeys, routeScope, boundaryRoutes, verifiedRouteObservations, sourceRouteLinks, portableServedPaths }: {
+export function renderRoutePages( { retainedEntries, capturedEntries, respell, websiteDir, resourceReplacements, portableUrlByFamily, queuedOutsizes, mixedSrcsetReferences, portableMediaReplacements, replaceResources, replaceMedia, mediaMetadataPathsBySource, portablePathsBySource, routePathOf, capturedRouteKeys, absentRouteKeys, omittedRouteKeys, resourceInputKeys, routeScope, boundaryRoutes, verifiedRouteObservations, sourceRouteLinks, portableServedPaths }: {
  retainedEntries: CaptureEntry[];
  /** Every collected route, including aliases that ship no page but do ship interaction evidence. */
- capturedEntries: CaptureEntry[]; websiteDir: string; resourceReplacements: Map<string, string>; portableUrlByFamily: Map<string, string>; queuedOutsizes: QueuedOutsizes; mixedSrcsetReferences: MediaCandidates['mixedSrcsetReferences']; portableMediaReplacements: Map<string, string>;
+ capturedEntries: CaptureEntry[]; respell: RespellCapturedUrls; websiteDir: string; resourceReplacements: Map<string, string>; portableUrlByFamily: Map<string, string>; queuedOutsizes: QueuedOutsizes; mixedSrcsetReferences: MediaCandidates['mixedSrcsetReferences']; portableMediaReplacements: Map<string, string>;
  replaceResources: ReturnType<typeof preparePortableReplacements>; replaceMedia: ReturnType<typeof preparePortableReplacements>; mediaMetadataPathsBySource: Map<string, string>; portablePathsBySource: Map<string, string>; routePathOf: (url: string) => string;
  capturedRouteKeys: Set<string>; absentRouteKeys: Set<string>; omittedRouteKeys: Set<string>; resourceInputKeys: Set<string>; routeScope?: SiteRouteScope; boundaryRoutes: Set<string>; verifiedRouteObservations: RouteLinks['verifiedRouteObservations']; sourceRouteLinks: Map<string, string>; portableServedPaths: Set<string>;
 } ): RenderedRoutes {
@@ -733,7 +734,7 @@ export function renderRoutePages( { retainedEntries, capturedEntries, websiteDir
 	);
 	const localizeInteractionMedia = ( text: string, documentUrl: string ): string =>
 		localizeFamilyMediaUrls(
-			withoutCaptureBookkeeping( replaceResources( replaceMedia( text, documentUrl ), documentUrl ) ),
+			withoutCaptureBookkeeping( replaceResources( replaceMedia( respell( text, documentUrl ), documentUrl ), documentUrl ) ),
 			portableUrlByFamily,
 			queuedOutsizes
 		);
@@ -826,9 +827,9 @@ export function renderRoutePages( { retainedEntries, capturedEntries, websiteDir
 	return { unresolvedAnchors, diagnostics, responsiveIdentities };
 }
 
-export function projectPortableWebsite( { websiteDir, stageDir, sourceUrl, responsiveIdentities, responsiveBodyClassProjections, collapsedBodyClassProjections, sourceHashesByPortablePath, retainedEntries, routePathOf, interactionPages, scrollStatesPages, structuredContent, routes, portableRedirects, productMediaPaths, retainedSourceUrls }: {
+export function projectPortableWebsite( { websiteDir, stageDir, sourceUrl, responsiveIdentities, responsiveBodyClassProjections, collapsedBodyClassProjections, sourceHashesByPortablePath, retainedEntries, routePathOf, interactionPages, scrollStatesPages, structuredContent, routes, portableRedirects, productMediaPaths, catalogImagesOmitted, retainedSourceUrls }: {
  websiteDir: string; stageDir: string; sourceUrl: string; responsiveIdentities: RenderedRoutes['responsiveIdentities']; responsiveBodyClassProjections: CapturedRoutes['responsiveBodyClassProjections']; collapsedBodyClassProjections: CapturedRoutes['collapsedBodyClassProjections']; sourceHashesByPortablePath: Map<string, string>;
- retainedEntries: CaptureEntry[]; routePathOf: (url: string) => string; interactionPages: CapturedRoutes['interactionPages']; scrollStatesPages: CapturedRoutes['scrollStatesPages']; structuredContent?: { source: StructuredContentSource; entries: StructuredContentEntry[]; categories?: CatalogCategory[]; brands?: CatalogBrand[] }; routes: RouteLinks['routes']; portableRedirects: Array<{ from: string; to: string }>; productMediaPaths?: Map<string, string>;
+ retainedEntries: CaptureEntry[]; routePathOf: (url: string) => string; interactionPages: CapturedRoutes['interactionPages']; scrollStatesPages: CapturedRoutes['scrollStatesPages']; structuredContent?: { source: StructuredContentSource; entries: StructuredContentEntry[]; categories?: CatalogCategory[]; brands?: CatalogBrand[] }; routes: RouteLinks['routes']; portableRedirects: Array<{ from: string; to: string }>; productMediaPaths?: Map<string, string>; catalogImagesOmitted?: ReadonlySet<string>;
  /** Failed image downloads whose source URL stays in the pages. */
  retainedSourceUrls?: ReadonlySet<string>;
 } ): { inventory: WebsiteInventory; diagnostics: RouteDiagnostic[] } {
@@ -876,7 +877,7 @@ export function projectPortableWebsite( { websiteDir, stageDir, sourceUrl, respo
 	if ( structuredContent?.entries.length ) {
 		const { source, entries, categories, brands } = structuredContent;
 		const entrypoint = join( websiteDir, 'index.html' );
-		const content = structuredContentIndex( entries, routes, source, sourceUrl, productMediaPaths, (url, reason) => diagnostics.push({ code: 'product_image_omitted', url, reason, unit: 'asset', severity: 'warning' }), categories, brands, existsSync( entrypoint ) ? readFileSync( entrypoint, 'utf8' ) : '' );
+		const content = structuredContentIndex( entries, routes, source, sourceUrl, productMediaPaths, (url, reason) => diagnostics.push({ code: 'product_image_omitted', url, reason, unit: 'asset', severity: 'warning' }), categories, brands, existsSync( entrypoint ) ? readFileSync( entrypoint, 'utf8' ) : '', catalogImagesOmitted );
 		for ( const term of content.terms ) {
 			if ( routes.some( route => route.url === term.sourceUrl ) ) continue;
 			const page = cheerio.load( '<!doctype html><html><head><meta charset="utf-8"><title></title></head><body><main><h1></h1><ul></ul></main></body></html>' );

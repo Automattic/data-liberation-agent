@@ -7,6 +7,7 @@ import { boxTreePath, type BoxTree } from '../../lib/screenshot/box-tree.js';
 import { captureScreenshots } from '../../lib/screenshot/screenshotter.js';
 import { capture } from './capture.js';
 import { waitForWixHydration } from './hydration.js';
+import { loadWixPlaceholderImages } from './image-geometry.js';
 
 const header = ( link: string, hydrated: boolean ) => `<header id="SITE_HEADER"><nav id="menu"${ hydrated ? '' : ' data-prehydration=""' }>`
 	+ `<ul><li><a href="/">Home</a></li><li><a href="/${ link }">${ link }</a></li></ul>`
@@ -32,6 +33,57 @@ describe( 'Wix hydration', () => {
 		expect( await waitForWixHydration( page, 5_000 ) ).toBe( 'hydrated' );
 		expect( await page.locator( 'nav' ).getAttribute( 'data-arrow' ) ).toBe( 'shown' );
 		expect( await waitForWixHydration( page, 5_000 ) ).toBe( 'ready' );
+	} );
+
+	it( 'shows an image still holding its blurred placeholder to the runtime', async ( { newPage } ) => {
+		const page = await newPage();
+		const media = 'https://static.wixstatic.com/media/a1b2c3_photo.jpg/v1/fill';
+		await page.route( 'https://static.wixstatic.com/**', ( request ) => request.fulfill( { contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>' } ) );
+		await page.setContent( `<div style="height:4000px"></div><wow-image><img width="200" height="100" src="${ media }/w_49,h_27,al_c,q_80,blur_2,enc_avif,quality_auto/a1b2c3_photo.jpg"></wow-image>
+			<script>new IntersectionObserver(([entry])=>{if(entry.isIntersecting)setTimeout(()=>{entry.target.src=${ JSON.stringify( `${ media }/w_700,h_391,al_c,q_85,enc_avif,quality_auto/a1b2c3_photo.jpg` ) }},300)}).observe(document.querySelector('img'))</script>` );
+		expect( await loadWixPlaceholderImages( page ) ).toBe( 1 );
+		expect( await page.locator( 'img' ).getAttribute( 'src' ) ).toContain( 'w_700,h_391' );
+		expect( await loadWixPlaceholderImages( page ) ).toBe( 0 );
+	} );
+
+	it( 'shows an image without a source to the runtime', async ( { newPage } ) => {
+		const page = await newPage();
+		const file = 'https://static.wixstatic.com/media/a1b2c3_cover.jpg/v1/fill/w_640,h_426,al_c,q_85,enc_avif,quality_auto/a1b2c3_cover.jpg';
+		await page.route( 'https://static.wixstatic.com/**', ( request ) => request.fulfill( { contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>' } ) );
+		await page.setContent( `<div style="height:4000px"></div><wow-image><img alt="Cover" style="visibility:hidden"></wow-image>
+			<script>new IntersectionObserver(([entry])=>{if(entry.isIntersecting)setTimeout(()=>{entry.target.src=${ JSON.stringify( file ) };entry.target.style.visibility=''},300)}).observe(document.querySelector('img'))</script>` );
+		expect( await loadWixPlaceholderImages( page ) ).toBe( 1 );
+		expect( await page.locator( 'img' ).getAttribute( 'src' ) ).toBe( file );
+		expect( await loadWixPlaceholderImages( page ) ).toBe( 0 );
+	} );
+
+	it( 'shows an image still at the size the server guessed to the runtime', async ( { newPage } ) => {
+		const page = await newPage();
+		const file = ( size: string ) => `https://static.wixstatic.com/media/a1b2c3_photo.jpg/v1/fill/${ size },fp_0.50_0.50,q_85,enc_auto/a1b2c3_photo.jpg`;
+		await page.route( 'https://static.wixstatic.com/**', ( request ) => request.fulfill( { contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>' } ) );
+		const image = ( id: string, width: number ) => `<wow-image style="display:block;width:280px;height:185px;overflow:hidden"><img id="${ id }" src="${ file( 'w_600,h_395' ) }"
+			srcset="${ file( 'w_600,h_395' ) } 1x, ${ file( 'w_1200,h_790' ) } 2x" style="width:${ width }px;max-width:100%;height:185px"></wow-image>`;
+		await page.setContent( `<div style="height:4000px"></div>${ image( 'misfit', 600 ) }${ image( 'fits', 280 ) }
+			<script>new IntersectionObserver(([entry])=>{if(!entry.isIntersecting)return;const image=entry.target;
+				setTimeout(()=>{image.style.width='280px';setTimeout(()=>{image.src=image.srcset=${ JSON.stringify( file( 'w_560,h_370' ) ) }},250)},200);
+			}).observe(document.getElementById('misfit'))</script>` );
+		expect( await loadWixPlaceholderImages( page ) ).toBe( 1 );
+		expect( await page.locator( '#misfit' ).getAttribute( 'srcset' ) ).toBe( file( 'w_560,h_370' ) );
+		expect( await loadWixPlaceholderImages( page ) ).toBe( 0 );
+	} );
+
+	it( 'leaves the slider around a placeholder image where it was', async ( { newPage } ) => {
+		const page = await newPage();
+		const media = 'https://static.wixstatic.com/media/a1b2c3_photo.jpg/v1/fill';
+		await page.route( 'https://static.wixstatic.com/**', ( request ) => request.fulfill( { contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>' } ) );
+		await page.setContent( `<div style="height:3000px"></div><div id="track" style="display:flex;width:300px;overflow-x:auto;scroll-behavior:smooth"><div style="flex:none;width:900px"></div>
+			<wow-image style="flex:none"><img width="200" height="100" src="${ media }/w_49,h_27,al_c,q_80,blur_2,enc_avif,quality_auto/a1b2c3_photo.jpg"></wow-image></div>
+			<script>const track=document.getElementById('track');track.scrollTo({left:40,behavior:'instant'});
+			new IntersectionObserver(([entry])=>{if(entry.isIntersecting){window.shownAt=track.scrollLeft;setTimeout(()=>{entry.target.src=${ JSON.stringify( `${ media }/w_700,h_391,al_c,q_85,enc_avif,quality_auto/a1b2c3_photo.jpg` ) }},100)}}).observe(document.querySelector('img'))</script>` );
+		expect( await loadWixPlaceholderImages( page ) ).toBe( 1 );
+		expect( await page.locator( 'img' ).getAttribute( 'src' ) ).toContain( 'w_700,h_391' );
+		expect( await page.evaluate( () => ( window as unknown as { shownAt: number } ).shownAt ) ).toBeGreaterThan( 40 );
+		expect( await page.locator( '#track' ).evaluate( ( track ) => track.scrollLeft ) ).toBe( 40 );
 	} );
 
 	it( 'stops at the bound on a page that never hydrates', async ( { newPage } ) => {

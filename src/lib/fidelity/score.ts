@@ -41,6 +41,8 @@ export interface RenderedImage {
 	contentHash?: string | null;
 	/** SHA-256 of the fetched resource bytes; stable across animation frames. */
 	assetHash?: string | null;
+	/** Reading the file timed out, so its identity is unknown rather than different. */
+	unread?: true;
 	/**
 	 * Perceptual hash of only the part of the file this image paints. A copy
 	 * that crops an original in CSS paints what the source painted from a file
@@ -55,6 +57,18 @@ export interface RenderedImage {
 	 * rendition, not the identity.
 	 */
 	renditions?: string[];
+	/** Destination of the enclosing link. Absent when unlinked and in older evidence. */
+	link?: string;
+}
+
+/** The inline SVG of one WordPress Social Icons link. */
+export interface SocialIcon {
+	link: string;
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+	transparent?: boolean;
 }
 
 /** Computed typography for one visible text run. The text key survives DOM
@@ -85,6 +99,8 @@ export interface LayoutObservation {
 	title: string;
 	/** Visible text length after collapsing whitespace. */
 	textChars: number;
+	/** Visible text drawn with CSS `content`. Absent in older evidence. */
+	drawnTextChars?: number;
 	/** Widest visible image, in CSS pixels. Null when none. */
 	widestImage: number | null;
 	/** Width including parked artwork. Absent before opacity was recorded. */
@@ -92,12 +108,16 @@ export interface LayoutObservation {
 	/** Images rendering with real layout space at this viewport. Tracking
 	 *  pixels and hidden decorations are excluded by the observer. */
 	images: RenderedImage[];
+	/** WordPress Social Icons drawn on this page. Absent in older evidence. */
+	socialIcons?: SocialIcon[];
+	/** Visible buttons that open the site menu. Absent in older evidence. */
+	menuButtons?: Array< { x: number; y: number; width: number; height: number } >;
 	/** Painted boxes of elements with CSS background images. Absent in older
 	 *  frozen evidence. */
 	backgrounds?: Array< { x: number; y: number; width: number; height: number; transparent?: boolean } >;
 	/** Representative visible text runs and their computed rendering. */
 	typography?: RenderedTextStyle[];
-	/** Finite CSS animation names currently attached to rendered elements. */
+	/** Finite CSS animation names played or still held by elements on the measured page. */
 	animations?: string[];
 	/** Finite CSS animations that appeared, advanced, or changed play state
 	 * during a controlled scroll probe. */
@@ -196,7 +216,8 @@ export const MISSING_IMAGE_TOLERANCE = 1;
  *   `sanitizeMediaFilename` of the source basename: percent-decoded, with
  *   spaces and punctuation (`~`, parentheses) folded to hyphens. WordPress
  *   and our own collision handling also append numeric and generated-size
- *   suffixes.
+ *   suffixes. An image service can name the size in the last segment
+ *   (`photo=w1400`), and capture downloads the original (`photo=s0`).
  *
  * So `…~mv2.png` on wixstatic and `…-mv2-2.avif` in the copy are one image,
  * as are `hero.jpg`, `hero-2.jpg`, `hero-1024x576.jpg` and `hero-scaled.jpg`.
@@ -223,18 +244,8 @@ export function normalizeImageKey( src: string ): string {
 	}
 	const slugged = sanitizeMediaFilename( name ).toLowerCase();
 	const stem = slugged.replace( /\.[a-z0-9]+$/, '' );
-	const stripped = stem.replace( /-(?:\d+x\d+|scaled|\d+)$/, '' );
+	const stripped = stem.replace( /-(?:\d+x\d+|scaled|\d+|[swh](?:0|\d{2,4}))$/, '' );
 	return stripped || stem || slugged;
-}
-
-/**
- * Source images with no copy counterpart, matched key-by-key as a multiset so
- * a page using the same file twice must render it twice. Extra copy images
- * are not the caller's problem: additions do not fail this gate.
- */
-function missingRenderedImages( source: RenderedImage[], copy: RenderedImage[] ): RenderedImage[] {
-	const paired = new Set( matchRenderedImages( source, copy ).map( ( pair ) => pair.source ) );
-	return source.filter( ( image ) => ! paired.has( image ) );
 }
 
 interface ImagePair {
@@ -322,6 +333,15 @@ export function matchRenderedImages( source: RenderedImage[], copy: RenderedImag
 		return group.shift()!;
 	};
 
+	// One photo shown large and as a thumbnail can ship as two renditions, so
+	// equal bytes may belong to the other occurrence. A role that names one
+	// occurrence on each side outranks them.
+	const samePicture = ( group: RenderedImage[], image: RenderedImage ) => group.filter( other => other.role === image.role && identityKeys( image ).some( key => key && identityKeys( other ).includes( key ) ) );
+	const partnerByRole = ( image: RenderedImage ): RenderedImage | undefined => {
+		const partners = image.role ? samePicture( copy, image ) : [];
+		return partners.length === 1 && samePicture( source, image ).length === 1 ? partners[ 0 ] : undefined;
+	};
+
 	// Exact bytes precede perceptual identity, which can collide or vary with a
 	// decoded animation frame. Repeated resources use roles, then document order.
 	for ( const identity of [ 'assetHash', 'contentHash' ] as const ) {
@@ -336,6 +356,8 @@ export function matchRenderedImages( source: RenderedImage[], copy: RenderedImag
 		for ( const image of source ) {
 			const hash = image[ identity ];
 			if ( ! hash || pairs.some( pair => pair.source === image ) ) continue;
+			const partner = partnerByRole( image );
+			if ( partner && partner[ identity ] !== hash ) continue;
 			const candidate = correspondingIn( byHash.get( hash ) ?? [], image, identity );
 			if ( ! candidate ) continue;
 			paired.add( candidate );
@@ -395,6 +417,41 @@ export function matchRenderedImages( source: RenderedImage[], copy: RenderedImag
 	return pairs;
 }
 
+/**
+ * Image pairs, then the linked source images an importer redrew as WordPress
+ * Social Icons, then the source images with no counterpart at all. Images match
+ * as a multiset: a page using one file twice must render it twice, and extra
+ * copy images are not reported.
+ *
+ * A redrawn icon shares no file or pixels with its image, so it is identified by
+ * link destination, box size and visibility. Each icon stands for one image, the
+ * nearest one taken first, and icons the source already drew are spoken for.
+ */
+export function matchImagesAndIcons( source: LayoutObservation, copy: LayoutObservation ) {
+	const pairs = matchRenderedImages( source.images, copy.images );
+	const paired = new Set( pairs.map( pair => pair.source ) );
+	const unused = [ ...copy.socialIcons ?? [] ];
+	const takeIcon = ( image: Omit< SocialIcon, 'link' > & { link?: string } ): SocialIcon | undefined => {
+		const distance = ( icon: SocialIcon ) => Math.hypot( icon.x - image.x, icon.y - image.y );
+		const [ nearest ] = unused.filter( icon => icon.link === image.link && ! icon.transparent === ! image.transparent &&
+			Math.abs( icon.width - image.width ) <= IMAGE_SIZE_TOLERANCE_PX &&
+			Math.abs( icon.height - image.height ) <= IMAGE_SIZE_TOLERANCE_PX )
+			.sort( ( left, right ) => distance( left ) - distance( right ) );
+		if ( nearest ) unused.splice( unused.indexOf( nearest ), 1 );
+		return nearest;
+	};
+	for ( const icon of source.socialIcons ?? [] ) takeIcon( icon );
+	const iconPairs: Array< { source: RenderedImage; candidate: SocialIcon } > = [];
+	const missing: RenderedImage[] = [];
+	for ( const image of source.images ) {
+		if ( paired.has( image ) ) continue;
+		const candidate = takeIcon( image );
+		if ( candidate ) iconPairs.push( { source: image, candidate } );
+		else missing.push( image );
+	}
+	return { pairs, iconPairs, missing };
+}
+
 /** Bits a perceptual hash may differ by and still name the same picture. */
 const NEAR_CONTENT_HASH_BITS = 4;
 /** How much farther the next other picture must be than the nearest one. */
@@ -451,6 +508,25 @@ export function imageGeometry( observation: LayoutObservation, other: LayoutObse
 	};
 }
 
+/**
+ * How many image files went unread, when those alone could account for the
+ * images reported missing; otherwise 0. An unread copy image may be any missing
+ * one, and an unread source image may be any copy image left over. Losses beyond
+ * what these can pair are real, so they still fail.
+ */
+export function missingOnlyUnread( source: LayoutObservation, copy: LayoutObservation ): number {
+	const { pairs, iconPairs, missing } = matchImagesAndIcons( source, copy );
+	const tolerance = iconPairs.length ? 0 : MISSING_IMAGE_TOLERANCE;
+	if ( missing.length <= tolerance ) return 0;
+	const paired = new Set( pairs.map( pair => pair.candidate ) );
+	const extra = copy.images.filter( image => ! paired.has( image ) );
+	const unreadMissing = missing.filter( image => image.unread ).length;
+	const unreadExtra = extra.filter( image => image.unread ).length;
+	const pairedWithRead = Math.min( unreadMissing, extra.length - unreadExtra );
+	const explained = pairedWithRead + Math.min( missing.length - pairedWithRead, unreadExtra );
+	return missing.length - explained <= tolerance ? unreadMissing + unreadExtra : 0;
+}
+
 export function scoreViewport(
 	source: LayoutObservation,
 	liberated: LayoutObservation
@@ -474,12 +550,19 @@ export function scoreViewport(
 	} else if ( source.title !== liberated.title ) {
 		failures.push( `title "${ liberated.title }" !== source "${ source.title }"` );
 	}
-	if ( source.textChars !== liberated.textChars ) {
-		failures.push( `text ${ liberated.textChars } chars !== source ${ source.textChars }` );
+	// Text reads the same whether the page holds it or a stylesheet draws it.
+	const drawn = source.drawnTextChars !== undefined && liberated.drawnTextChars !== undefined;
+	const [ sourceChars, liberatedChars ] = [ source, liberated ].map( side => side.textChars + ( drawn ? side.drawnTextChars! : 0 ) );
+	if ( sourceChars !== liberatedChars ) {
+		failures.push( `text ${ liberatedChars } chars !== source ${ sourceChars }` );
 	}
 
 	const sourceWidth = imageGeometry( source, liberated ).widestImage;
-	const copyWidth = imageGeometry( liberated, source ).widestImage;
+	const { pairs, iconPairs, missing: missingImages } = matchImagesAndIcons( source, liberated );
+	// A paired icon is its image within the size tolerance, so it counts at that image's width.
+	const iconWidths = iconPairs.filter( pair => ! pair.source.transparent ).map( pair => pair.source.width );
+	const paintedWidth = imageGeometry( liberated, source ).widestImage;
+	const copyWidth = iconWidths.length ? Math.max( paintedWidth ?? 0, ...iconWidths ) : paintedWidth;
 	if ( sourceWidth === null && copyWidth === null ) {
 		notes.push( 'no images' );
 	} else if ( sourceWidth === null || copyWidth === null ) {
@@ -497,8 +580,9 @@ export function scoreViewport(
 	// The empty-slideshow gate: the widest image can survive (a header banner
 	// covers it) while an entire slideshow below it renders nothing. Counting
 	// what each side actually renders is the only way that regression fails.
-	const missingImages = missingRenderedImages( source.images, liberated.images );
-	if ( missingImages.length > MISSING_IMAGE_TOLERANCE ) {
+	// Icon pairs clear this check only by accounting for every loss: one icon of a
+	// redrawn set that is gone is not the carousel drift the tolerance is for.
+	if ( missingImages.length > ( iconPairs.length ? 0 : MISSING_IMAGE_TOLERANCE ) ) {
 		failures.push(
 			`images ${ missingImages.length } of ${ source.images.length } missing: ${ missingImages
 				.slice( 0, 3 )
@@ -511,14 +595,13 @@ export function scoreViewport(
 	} else if ( missingImages.length > 0 ) {
 		notes.push( `images ${ missingImages.length } missing within tolerance` );
 	}
-	const matchedImages = source.images.length - missingImages.length;
-	if ( liberated.images.length > matchedImages ) {
-		notes.push( `images ${ liberated.images.length - matchedImages } extra in copy (not a failure)` );
+	if ( liberated.images.length > pairs.length ) {
+		notes.push( `images ${ liberated.images.length - pairs.length } extra in copy (not a failure)` );
 	}
 	// Readiness is relative to source evidence, not a demand that the copy
 	// repair an equally undecoded source image. Unknown legacy decode state
 	// is not evidence for an exemption.
-	const equallyUndecoded = new Set( matchRenderedImages( source.images, liberated.images )
+	const equallyUndecoded = new Set( pairs
 		.filter( pair => pair.source.decoded === false && pair.candidate.decoded === false )
 		.map( pair => pair.candidate ) );
 	const undecoded = liberated.images.filter( image => image.decoded === false && image.inViewport !== false && ! equallyUndecoded.has( image ) );

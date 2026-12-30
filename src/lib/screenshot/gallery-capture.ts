@@ -1,8 +1,9 @@
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import * as cheerio from 'cheerio';
-import type { CapturedDialogInteraction } from './interaction-capture.js';
+import type { CapturedDialogInteraction, InteractionStatesReport } from './interaction-capture.js';
 import { activateTrigger } from './interaction-capture.js';
+import { cancelUnhandledLinks } from './probe-guards.js';
 import { srcsetReferences } from '../srcset.js';
 import { settleDocument, withEvaluateTimeout } from './page-helpers.js';
 import { orElse } from '../failure-class.js';
@@ -11,8 +12,11 @@ import { orElse } from '../failure-class.js';
 export interface CapturedGallery {
 	selector: string;
 	stage: string;
+	/** Empty when a pager steps the slides instead. */
 	next: string;
 	previous: string;
+	/** One control per frame, in frame order, when the source has no Next and Previous. */
+	pager?: string[];
 	viewport: { width: number; height: number };
 	/** Authored rendered DOM order, when all frames are already materialized. */
 	order: string[];
@@ -31,26 +35,26 @@ export interface CapturedGallery {
 	failure?: string;
 }
 
-/** Collect every image reference observed in captured gallery frame markup. */
-export function galleryFrameMediaUrls(
-	states: readonly CapturedDialogInteraction[],
+/** Collect every image that captured interactions show: slideshow frames and opened dialogs. */
+export function interactionMediaUrls(
+	interactions: Partial< Pick< InteractionStatesReport, 'states' | 'initialDialogs' | 'components' > > | undefined,
 	baseUrl: string,
-	components: readonly import('./component-states.js').CapturedComponent[] = [],
 ): string[] {
-	const urls = new Set< string >(components.flatMap(component => component.slideshow?.frames.flatMap(frame => frame.media.map(media => media.asset)) ?? []));
-	for ( const state of states ) {
-		for ( const gallery of [ state.gallery?.inline, state.gallery?.lightbox ] ) {
-			for ( const frame of gallery?.frames ?? [] ) {
-				const $ = cheerio.load( frame.html );
-				$( 'img[src],source[src],img[srcset],source[srcset]' ).each( ( _, element ) => {
-					const node = $( element );
-					const references = [ node.attr( 'src' ), ...srcsetReferences( node.attr( 'srcset' ) ?? '' ) ];
-					for ( const reference of references ) {
-						if ( ! reference ) continue;
-						try { urls.add( new URL( reference, baseUrl ).href ); } catch { /* Ignore malformed media references. */ }
-					}
-				} );
-			}
+	const urls = new Set< string >((interactions?.components ?? []).flatMap(component => component.slideshow?.frames.flatMap(frame => frame.media.map(media => media.asset)) ?? []));
+	for ( const state of [ ...interactions?.states ?? [], ...interactions?.initialDialogs ?? [] ] ) {
+		const frames = ! ( 'gallery' in state ) ? [] : [ state.gallery?.inline, state.gallery?.lightbox ].flatMap( gallery => gallery?.frames ?? [] );
+		// A dialog's image is often on no page, so nothing else asks for it.
+		for ( const html of [ ...frames.map( frame => frame.html ), state.dialog?.html ?? '' ] ) {
+			if ( ! html ) continue;
+			const $ = cheerio.load( html );
+			$( 'img[src],source[src],img[srcset],source[srcset]' ).each( ( _, element ) => {
+				const node = $( element );
+				const references = [ node.attr( 'src' ), ...srcsetReferences( node.attr( 'srcset' ) ?? '' ) ];
+				for ( const reference of references ) {
+					if ( ! reference ) continue;
+					try { urls.add( new URL( reference, baseUrl ).href ); } catch { /* Ignore malformed media references. */ }
+				}
+			} );
 		}
 	}
 	return [ ...urls ];
@@ -63,6 +67,9 @@ const QUIET_BOUND = 1500;
 const BUDGET = 512 * 1024;
 const DIRECTION = '__dataLiberationGalleryDirection';
 type Direction = (element: Element) => 'next' | 'previous' | null;
+const PAGER = '__dataLiberationGalleryPager';
+/** A pager's controls, and the one its source marks as current. */
+type Pager = (list: Element) => { controls: Element[]; current: number } | null;
 const ROOT_MARKS = '__dataLiberationGalleryRootMarks';
 type RootMarks = WeakMap<Element, { id: string | null; width: string | null }>;
 
@@ -90,6 +97,131 @@ function installDirection(key: string): void {
 			return next ? 'next' : 'previous';
 		},
 	});
+}
+
+/**
+ * Install the page-side pager classifier: two or more small sibling controls
+ * that show nothing but a dot or a number, exactly one marked as current.
+ */
+function installPager(key: string): void {
+	Object.defineProperty(globalThis, key, {
+		configurable: true,
+		value: (list: Element): { controls: Element[]; current: number } | null => {
+			const items = Array.from(list.children);
+			if (items.length < 2 || items.length > 64 || list.closest('form') || items.some(item => item.tagName !== items[0]!.tagName)) return null;
+			const controls = items.map(item => item.matches('a,button,[role="button"],[role="tab"]') ? item : item.querySelector('a,button,[role="button"],[role="tab"]') ?? item);
+			const marked = (element: Element) => /(?:^|[^a-z])(?:current|active|selected)(?:[^a-z]|$)/i.test((element.getAttribute('class') ?? '').replace(/([a-z])([A-Z])/g, '$1 $2'))
+				|| !['', 'false'].includes(element.getAttribute('aria-current') ?? '') || element.getAttribute('aria-selected') === 'true';
+			const current: number[] = [];
+			for (const [index, item] of items.entries()) {
+				const control = controls[index]!;
+				const href = control.getAttribute('href');
+				const box = control.getBoundingClientRect();
+				if (href && !/^(?:#|javascript:)/i.test(href) || !/^\d{0,2}$/.test((item.textContent ?? '').trim()) || item.querySelector('img,input,select')) return null;
+				if (control === item && !item.matches('a,button,[role="button"],[role="tab"]') && getComputedStyle(item).cursor !== 'pointer') return null;
+				if (box.width < 1 || box.height < 1 || box.width > 120 || box.height > 48) return null;
+				if (marked(item) || marked(control)) current.push(index);
+			}
+			return current.length === 1 ? { controls, current: current[0]! } : null;
+		},
+	});
+}
+
+/**
+ * Find the image a pager swaps. Only a stage that holds fewer images than the
+ * pager has controls qualifies: its other slides exist only once they are shown.
+ */
+async function describePager(page: Page, root: string): Promise<Awaited<ReturnType<typeof describe>>> {
+	return page.locator(root).first().evaluate((scope, key) => {
+		const pager = (globalThis as unknown as Record<string, Pager>)[key]!;
+		const path = (element: Element) => window.__dlaPage.selectorPath(element, { stop: scope, prefix: ':scope > ' });
+		const list = Array.from(scope.querySelectorAll('*')).find(element => pager(element));
+		if (!list) return null;
+		const image = Array.from(scope.querySelectorAll('img')).filter(element => window.__dlaPage.visible(element, {}))
+			.sort((a, b) => b.getBoundingClientRect().width * b.getBoundingClientRect().height - a.getBoundingClientRect().width * a.getBoundingClientRect().height)[0];
+		if (!image) return null;
+		// The slides' own list, or else the scope's branch that holds the image.
+		let stage: Element | null = image.closest('ul,ol');
+		if (!stage || stage === scope || !scope.contains(stage)) {
+			stage = image;
+			while (stage && stage.parentElement !== scope) stage = stage.parentElement;
+		}
+		const controls = pager(list)!.controls;
+		if (!stage || stage === image || stage.contains(list) || Array.from(stage.children).filter(child => child.matches('img') || child.querySelector('img')).length >= controls.length) return null;
+		return { selector: '', stage: path(stage), next: '', previous: '', pager: controls.map(path), order: [] };
+	}, PAGER).then(result => result ? { ...result, selector: root, viewport: page.viewportSize() ?? { width: 0, height: 0 } } : null);
+}
+
+/**
+ * Show each slide through its own control. A control names its slide directly,
+ * so a frame counts for whichever control the source marks as current while it
+ * is shown; a slideshow that advances by itself is recorded the same way.
+ */
+async function collectPager(page: Page, descriptor: NonNullable<Awaited<ReturnType<typeof describe>>>): Promise<CapturedGallery | null> {
+	const deadline = Date.now() + 45_000;
+	const pager = descriptor.pager!;
+	const scope = page.locator(descriptor.selector).first();
+	type Frame = NonNullable<Awaited<ReturnType<typeof snapshot>>>;
+	const current = () => scope.evaluate((element, { key, first }) => {
+		const control = element.querySelector(first);
+		for (let list = control?.parentElement; list && element.contains(list); list = list.parentElement) {
+			const found = ((globalThis as unknown as Record<string, Pager>)[key]!)(list);
+			if (found) return found.current;
+		}
+		return -1;
+	}, { key: PAGER, first: pager[0]! });
+	/** The frame shown, once two samples agree and its marked control did not change between them. */
+	const shown = async (until: number, accept: (index: number, frame: Frame) => boolean) => {
+		let previous = '';
+		do {
+			const before = await current();
+			const frame = await snapshot(page, descriptor);
+			const sample = JSON.stringify([before, frame]);
+			if (frame && before >= 0 && sample === previous && await current() === before && accept(before, frame)) return { index: before, frame };
+			previous = sample;
+			await page.waitForTimeout(100);
+		} while (Date.now() < Math.min(until, deadline));
+		return null;
+	};
+	const first = await shown(Date.now() + 5000, () => true);
+	if (!first) return null;
+	const frames: Array<Frame | undefined> = pager.map(() => undefined);
+	frames[first.index] = first.frame;
+	const show = async (index: number, accept: (frame: Frame) => boolean) => {
+		for (let attempt = 0; attempt < 3 && Date.now() < deadline; attempt++) {
+			const control = scope.locator(pager[index]!);
+			if (await control.isVisible()) await control.click({ timeout: 2000 });
+			else await control.dispatchEvent('click');
+			const result = await shown(Date.now() + 3000, (at, frame) => at === index && accept(frame));
+			if (result) return result.frame;
+		}
+		return null;
+	};
+	let failure: string | undefined;
+	let restored = false;
+	try {
+		for (let step = 1; step < pager.length && !failure; step++) {
+			const index = (first.index + step) % pager.length;
+			const seen = frames.flatMap(frame => frame ? [frame.key] : []);
+			const frame = await show(index, candidate => !seen.includes(candidate.key));
+			if (!frame) failure = `Pager control ${index + 1} did not show its own image`;
+			else if (Buffer.byteLength(JSON.stringify([...frames, frame])) > BUDGET) failure = 'Pager frames exceed the evidence budget';
+			else frames[index] = frame;
+		}
+		restored = await show(first.index, frame => frame.key === first.frame.key) !== null;
+	} catch (error) {
+		failure = String(error).slice(0, 500);
+	}
+	const kept = frames.filter((frame): frame is Frame => frame !== undefined);
+	return {
+		...descriptor,
+		initial: kept.indexOf(first.frame),
+		frames: kept.map(({ slot, geometry, ordinal, slots, ...frame }) => frame),
+		coverage: failure ? 'partial' : 'complete',
+		restoration: restored ? 'verified' : 'unverified',
+		autoplay: 'unmeasured',
+		...(failure ? { failure } : {}),
+	};
 }
 
 /** Find a rendered image stage beside directional controls, without vendor classes. */
@@ -454,7 +586,8 @@ export async function markGalleryRoots(page: Page): Promise<string[]> {
 		(globalThis as typeof globalThis & { __name?: (fn: unknown) => unknown }).__name ??= (fn) => fn;
 	});
 	await page.evaluate(installDirection, DIRECTION);
-	return page.evaluate(({ key, marksKey, width }) => {
+	await page.evaluate(installPager, PAGER);
+	return page.evaluate(({ key, pagerKey, marksKey, width }) => {
 		const direction = (globalThis as unknown as Record<string, Direction>)[key]!;
 		const global = globalThis as unknown as Record<string, RootMarks>;
 		const marks = global[marksKey] ??= new WeakMap();
@@ -463,31 +596,48 @@ export async function markGalleryRoots(page: Page): Promise<string[]> {
 		const previous = controls.filter(element => direction(element) === 'previous');
 		const next = controls.filter(element => direction(element) === 'next');
 		const roots: string[] = [];
+		const mark = (scope: Element) => {
+			if (!marks.has(scope)) marks.set(scope, { id: scope.getAttribute('id'), width: scope.getAttribute('data-blocks-engine-capture-gallery-capture-width') });
+			if (!scope.id) {
+				let index = roots.length;
+				while (document.getElementById(`data-blocks-engine-capture-gallery-${index}`)) index++;
+				scope.id = `data-blocks-engine-capture-gallery-${index}`;
+			}
+			// This marker must travel with the serialized device document, before probing.
+			scope.setAttribute('data-blocks-engine-capture-gallery-capture-width', String(width));
+			const selector = '#' + window.__dlaPage.cssEscape(scope.id);
+			if (!roots.includes(selector)) roots.push(selector);
+		};
+		// Like section extraction's wraps-only-this guard, do not merge
+		// independent heading-bearing content branches into one component.
+		const bounded = (scope: Element) => !scope.matches('body,html,main,[role="main"]') && Array.from(scope.children).filter(child => child.matches('h1,h2,h3,h4,h5,h6') || child.querySelector('h1,h2,h3,h4,h5,h6')).length <= 1;
 		for (const before of previous) {
 			for (let scope = before.parentElement, depth = 0; scope && depth < 8; scope = scope.parentElement, depth++) {
-				// Like section extraction's wraps-only-this guard, do not merge
-				// independent heading-bearing content branches into one component.
-				if (scope.matches('body,html,main,[role="main"]') || Array.from(scope.children).filter(child => child.matches('h1,h2,h3,h4,h5,h6') || child.querySelector('h1,h2,h3,h4,h5,h6')).length > 1) break;
+				if (!bounded(scope)) break;
 				const after = next.find(control => scope!.contains(control));
 				if (!after || scope.querySelectorAll('img').length < 2) continue;
 				// Icon controls may appear only on hover, but the gallery itself must render.
 				if (!(visible(before) && visible(after)) && !Array.from(scope.querySelectorAll('img')).some(visible)) break;
-				if (!marks.has(scope)) marks.set(scope, { id: scope.getAttribute('id'), width: scope.getAttribute('data-blocks-engine-capture-gallery-capture-width') });
-				if (!scope.id) {
-					let index = roots.length;
-					while (document.getElementById(`data-blocks-engine-capture-gallery-${index}`)) index++;
-					scope.id = `data-blocks-engine-capture-gallery-${index}`;
-				}
-				// This marker must travel with the serialized device document, before probing.
-				scope.setAttribute('data-blocks-engine-capture-gallery-capture-width', String(width));
-				const selector = '#' + window.__dlaPage.cssEscape(scope.id);
-				if (!roots.includes(selector)) roots.push(selector);
+				mark(scope);
 				break;
 			}
 			if (roots.length >= 2) break;
 		}
+		const pager = (globalThis as unknown as Record<string, Pager>)[pagerKey]!;
+		for (const list of controls) {
+			if (roots.length >= 2) break;
+			const found = pager(list);
+			if (!found || roots.some(root => list.closest(root))) continue;
+			for (let scope = list.parentElement, depth = 0; scope && depth < 4 && bounded(scope); scope = scope.parentElement, depth++) {
+				const images = Array.from(scope.querySelectorAll('img')).filter(image => visible(image) && image.getBoundingClientRect().width >= 100);
+				if (images.length === 0) continue;
+				// More images than one per control means the slides are already in the document.
+				if (scope.querySelectorAll('img').length < found.controls.length && !next.some(control => scope!.contains(control))) mark(scope);
+				break;
+			}
+		}
 		return roots;
-	}, { key: DIRECTION, marksKey: ROOT_MARKS, width: page.viewportSize()?.width ?? 0 });
+	}, { key: DIRECTION, pagerKey: PAGER, marksKey: ROOT_MARKS, width: page.viewportSize()?.width ?? 0 });
 }
 
 export async function captureGalleries(page: Page, excludedRoots: string[] = []): Promise<CapturedDialogInteraction[]> {
@@ -507,7 +657,9 @@ export async function captureGalleries(page: Page, excludedRoots: string[] = [])
 			await page.locator(root).scrollIntoViewIfNeeded();
 			let inline: CapturedGallery | null;
 			try {
-				inline = await collect(page, await describe(page, root));
+				const directional = await describe(page, root);
+				const pager = directional ? null : await describePager(page, root);
+				inline = pager ? await collectPager(page, pager) : await collect(page, directional);
 			} catch (error) {
 				states.push({
 					status: 'click-failed',
@@ -530,6 +682,8 @@ export async function captureGalleries(page: Page, excludedRoots: string[] = [])
 			states.push(state);
 			// Incomplete cycles remain evidence, never a guessed portable interaction.
 			if (inline.coverage !== 'complete' || inline.restoration !== 'verified') continue;
+			// A lightbox cycle is only provable through Next and Previous.
+			if (inline.pager) continue;
 			const selected = await snapshot(page, inline);
 			if (!selected) continue;
 			const opener = root + inline.stage.replace(':scope', '') + ` > :nth-child(${selected.slot + 1}) img`;
@@ -539,26 +693,11 @@ export async function captureGalleries(page: Page, excludedRoots: string[] = [])
 			// baseline capture. Cancel only a link navigation the page itself leaves
 			// unhandled: a lightbox that preventDefaults its own link click still
 			// opens, and an unhandled album link cannot navigate the route.
-			await page.evaluate(() => {
-				const guard = (event: Event) => {
-					if (event.defaultPrevented) return;
-					if (event.composedPath().some(node => node instanceof Element && node.closest('a[href]'))) event.preventDefault();
-				};
-				window.addEventListener('click', guard);
-				(globalThis as typeof globalThis & { __dlaGalleryLinkGuard?: EventListener }).__dlaGalleryLinkGuard = guard;
-			});
 			try {
-				await activateTrigger(page, opener, async () => { before = await visibleGallerySurfaces(page); });
+				await cancelUnhandledLinks(page, () => activateTrigger(page, opener, async () => { before = await visibleGallerySurfaces(page); }));
 			} catch (error) {
 				state.error = String(error).slice(0, 500);
 				continue;
-			} finally {
-				// A navigation can have destroyed this document along with its guard.
-				await page.evaluate(() => {
-					const global = globalThis as typeof globalThis & { __dlaGalleryLinkGuard?: EventListener };
-					if (global.__dlaGalleryLinkGuard) window.removeEventListener('click', global.__dlaGalleryLinkGuard);
-					delete global.__dlaGalleryLinkGuard;
-				}).catch(orElse( undefined ));
 			}
 			let overlay: string | undefined;
 			for (let sample = 0; !overlay && sample < 30; sample++) {

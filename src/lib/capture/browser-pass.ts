@@ -8,6 +8,7 @@
  * queue and the deferral as they finish; the queue drains before the phase
  * returns.
  */
+import type { ImageAcquisition } from '../../platform/types.js';
 import type { PlatformAdapter } from '../../types.js';
 import { AssetAcquisitionQueue } from '../asset-acquisition-queue.js';
 import { catalogImageSources } from '../product-row.js';
@@ -16,6 +17,7 @@ import type { SourceRequestGovernors } from '../source-request-governor.js';
 import { DEFAULT_CAPTURE_TIME_BUDGET_MS } from '../route-budget.js';
 import { extractNavigationLandmarkLinks } from '../html-extract/index.js';
 import { sourceAbsentStatus } from '../template-grouping/decisions.js';
+import { cleanupPolicy, withoutCleanedElements } from '../source-cleanup.js';
 import { normalizedUrl } from '../url/route-key.js';
 import type { BrowserPassConfig } from './config.js';
 import type { EntrySource } from './entry-source.js';
@@ -35,6 +37,8 @@ export interface BrowserPass {
 	deferral?: TemplateClusterDeferral;
 	/** Structured-content product images, verified with page images. */
 	catalogImages: string[];
+	imageAcquisition?: ImageAcquisition;
+	catalogImagesOmitted: ReadonlySet< string >;
 	derivationContract: DerivationContract;
 }
 
@@ -42,13 +46,19 @@ export interface BrowserPass {
  * Deferral and post-capture derivation derive members under one contract:
  * a member the deferral check accepts must derive after capture too.
  */
-function derivationContract( adapter: PlatformAdapter ) {
+export function derivationContract( adapter: PlatformAdapter ) {
+	const { liberation } = adapter;
+	const policy = cleanupPolicy( liberation?.cleanupRules );
 	return {
 		templateIdentity: adapter.templateIdentity,
 		styleNormalization: adapter.templateStyleNormalization,
 		rewriteDerivedMedia: adapter.liberation?.rewriteDerivedMedia?.bind( adapter.liberation ),
 		runtimeWidgetSelectors: adapter.liberation?.runtimeWidgetSelectors,
-		canonicalizeHtml: adapter.liberation?.canonicalizeHtml?.bind( adapter.liberation ),
+		// The captured documents were cleaned; the server documents were not.
+		canonicalizeHtml: ( html: string ): string => {
+			const cleaned = withoutCleanedElements( html, policy );
+			return liberation?.canonicalizeHtml ? liberation.canonicalizeHtml( cleaned ) : cleaned;
+		},
 		runtimeStateClasses: adapter.runtimeStateClasses,
 	};
 }
@@ -113,7 +123,9 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 		...page,
 		referenceSample: config.referenceSample,
 	} );
-	const assetQueue = new AssetAcquisitionQueue( outputDir, timeBudget?.abandonAt, adapter.resolveImageOriginal?.bind( adapter ), undefined, timeBudget?.admitUntil );
+	const imageAcquisition = plan.structuredContent?.imageAcquisition;
+	const resolveOriginal = imageAcquisition?.resolveOriginal ?? adapter.resolveImageOriginal?.bind( adapter );
+	const assetQueue = new AssetAcquisitionQueue( outputDir, timeBudget?.abandonAt, resolveOriginal, undefined, timeBudget?.admitUntil, config.portableMediaTotalBytes, imageAcquisition?.preferredUrl );
 	const catalogImages = catalogImageSources( plan.contentEntries.map( entry => entry.product ) ).sources;
 	assetQueue.enqueueCatalog( sourceUrl, catalogImages );
 	const contract = derivationContract( adapter );
@@ -144,6 +156,7 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 		beforeFluid: liberation?.beforeFluid,
 		beforeSerialize: liberation?.beforeSerialize,
 		contentFrameSelectors: liberation?.contentFrameSelectors,
+		isEmbeddedDocument: liberation?.isEmbeddedDocument?.bind( liberation ),
 		restoreRuntimeEmoji: liberation?.runtimeEmoji?.restore,
 		deferSourceObservation: config.deferReference,
 		observeSource: async ( ...args ) => {
@@ -183,10 +196,10 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 			waitForPendingRoute: () => deferral.waitForCheck(),
 		} : {} ),
 	} );
-	await assetQueue.drain();
+	const catalogImagesOmitted = await assetQueue.drain();
 	if ( ! config.deferReference ) await reference.reobserveUnready( timeBudget?.abandonAt );
 	process.stderr.write(
 		`[timing] browser-capture ${ screenshotResult.durationMs }ms (${ screenshotResult.captured } captured, ${ screenshotResult.failed } failed)\n`
 	);
-	return { screenshotResult, reference, deferral, catalogImages, derivationContract: contract };
+	return { screenshotResult, reference, deferral, catalogImages, catalogImagesOmitted, imageAcquisition, derivationContract: contract };
 }

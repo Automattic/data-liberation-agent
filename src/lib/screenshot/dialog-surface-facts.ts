@@ -25,6 +25,7 @@ export interface DialogSurfaceProbeOptions {
 	surfaceSelector: string;
 	semanticSelector: string;
 	triggerSelector: string;
+	controlledDisclosure?: boolean;
 }
 
 export interface DialogSurfaceProbe {
@@ -32,20 +33,28 @@ export interface DialogSurfaceProbe {
 	ref( element: Element ): number;
 	/** Visible and not owned by a portable runtime widget. */
 	visible( element: Element ): boolean;
+	/**
+	 * The element that draws a popup: itself, or, when its own box is empty
+	 * because its content is out of flow, its first visible fixed descendant.
+	 */
+	drawn( element: Element ): Element | undefined;
 	/** Climb through wrappers the activation revealed: visible, not visible before, below body. */
 	revealedRoot( element: Element ): Element;
 	semanticSelector: string;
 	surfaceSelector: string;
 	triggerSelector: string;
+	controlledDisclosure?: boolean;
 }
 
-export function createDialogSurfaceProbe( { runtimeRoots, surfaceSelector, semanticSelector, triggerSelector }: DialogSurfaceProbeOptions ): DialogSurfaceProbe {
+export function createDialogSurfaceProbe( { runtimeRoots, surfaceSelector, semanticSelector, triggerSelector, controlledDisclosure }: DialogSurfaceProbeOptions ): DialogSurfaceProbe {
 	const runtimeOwned = new Function( 'return (' + runtimeRoots + ')' )() as ( element: Element ) => boolean;
 	const elements: Element[] = [];
 	const refs = new Map< Element, number >();
 	const visible = ( element: Element ) => ! runtimeOwned( element ) && window.__dlaPage.visible( element, { opacity: 'ancestors' } );
 	return {
-		elements, visible, semanticSelector, surfaceSelector, triggerSelector,
+		elements, visible, semanticSelector, surfaceSelector, triggerSelector, controlledDisclosure,
+		drawn: element => visible( element ) ? element : Array.from( element.querySelectorAll( '*' ) )
+			.find( node => getComputedStyle( node ).position === 'fixed' && visible( node ) ),
 		ref: element => {
 			let ref = refs.get( element );
 			if ( ref === undefined ) {
@@ -93,8 +102,10 @@ export function collectDialogSurfaceFacts( probe: DialogSurfaceProbe ): DialogSu
 		}
 		return { spontaneous: changed, slideSet, restingChrome: restingChrome?.has( element ) ?? false, containsTrigger: trigger !== null && element.contains( trigger ) };
 	};
-	const controlled = ( trigger?.getAttribute( 'aria-controls' ) ?? '' ).split( /\s+/ )
-		.map( id => document.getElementById( id ) ).filter( ( element ): element is HTMLElement => element !== null );
+	const ids = trigger?.getAttribute( 'aria-controls' ) ?? '';
+	const controlled = ( probe.controlledDisclosure && trigger ? [ window.__dlaPage.controlledPanel( trigger, ids ) ]
+		: ids.split( /\s+/ ).map( id => document.getElementById( id ) ) )
+		.filter( ( element ): element is Element => element !== null );
 	facts.controlled = controlled.map( ( element ): DialogControlledFact => {
 		const semantic = element.matches( semanticSelector ) ? element : element.querySelector( semanticSelector );
 		return {
@@ -105,10 +116,13 @@ export function collectDialogSurfaceFacts( probe: DialogSurfaceProbe ): DialogSu
 		};
 	} );
 	facts.candidates = Array.from( document.querySelectorAll( probe.surfaceSelector ) ).map( ( element ): DialogCandidateFact => {
-		const rect = element.getBoundingClientRect();
+		const semantic = element.matches( semanticSelector );
+		// Only a semantic popup is known to own what its descendants draw.
+		const drawn = ( semantic ? probe.drawn( element ) : undefined ) ?? element;
+		const rect = drawn.getBoundingClientRect();
 		return {
 			ref: ref( element ), escapedId: element.id ? window.__dlaPage.cssEscape( element.id, 'punctuation' ) : null,
-			visible: visible( element ), visibleBefore: element.hasAttribute( 'data-lib-visible-before' ), semantic: element.matches( semanticSelector ),
+			visible: visible( drawn ), visibleBefore: drawn.hasAttribute( 'data-lib-visible-before' ), semantic,
 			inCarousel: element.closest( '[aria-roledescription="carousel" i]' ) !== null, width: rect.width, height: rect.height, ...reveal( element ),
 		};
 	} );
@@ -125,7 +139,7 @@ export function collectDialogSurfaceFacts( probe: DialogSurfaceProbe ): DialogSu
 		const height = Math.min( rect.bottom, window.innerHeight ) - Math.max( rect.top, 0 );
 		return {
 			ref: ref( element ), parent: element.parentElement ? offscreen.indexOf( element.parentElement ) : -1,
-			controlled: controlled.includes( element as HTMLElement ), semantic: element.matches( semanticSelector ),
+			controlled: controlled.includes( element ), semantic: element.matches( semanticSelector ),
 			pos: element.getAttribute( 'data-lib-offscreen-pos' ) ?? '', inTrigger: element.closest( '[data-lib-interaction-trigger]' ) !== null,
 			visible: visible( element ), viewportArea: Math.max( 0, width ) * Math.max( 0, height ),
 			position: style.position, transformed: style.transform !== 'none',
@@ -157,7 +171,9 @@ export function captureDialogSurface(
 	// The marker names this trigger's panel only: an earlier trigger's id-less
 	// panel would otherwise be the first match and be recorded again.
 	for ( const previous of Array.from( document.querySelectorAll( '[data-lib-interaction-dialog]' ) ) ) previous.removeAttribute( 'data-lib-interaction-dialog' );
-	if ( ! dialog.id ) dialog.setAttribute( 'data-lib-interaction-dialog', 'captured' );
+	// A repeated id finds its first element, which can be another, closed panel.
+	const addressable = dialog.id !== '' && document.querySelectorAll( '#' + window.__dlaPage.cssEscape( dialog.id ) ).length === 1;
+	if ( ! addressable ) dialog.setAttribute( 'data-lib-interaction-dialog', 'captured' );
 	const clone = dialog.cloneNode( true ) as HTMLElement;
 	clone.removeAttribute( 'data-lib-interaction-dialog' );
 	clone.removeAttribute( 'data-lib-motion-reveal' );
@@ -193,9 +209,10 @@ export function captureDialogSurface(
 			if ( sibling !== node && sibling.textContent?.trim() && ! sibling.matches( 'script,style,noscript,template,[aria-live]' ) && ! sibling.querySelector( ':scope > [aria-live]' ) ) outside.push( sibling );
 		}
 	}
-	const rect = dialog.getBoundingClientRect();
+	const drawn = probe.drawn( dialog ) ?? dialog;
+	const rect = drawn.getBoundingClientRect();
 	return {
-		tagName: dialog.tagName, id: dialog.id, escapedId: dialog.id ? window.__dlaPage.cssEscape( dialog.id, 'punctuation' ) : null,
+		tagName: dialog.tagName, id: dialog.id, escapedId: addressable ? window.__dlaPage.cssEscape( dialog.id, 'punctuation' ) : null,
 		semanticRole: semanticSurface?.getAttribute( 'role' ) ?? null, role: dialog.getAttribute( 'role' ),
 		ariaModal: dialog.getAttribute( 'aria-modal' ), ariaLabel: dialog.getAttribute( 'aria-label' ),
 		navigation: dialog.matches( 'nav,[role="navigation"]' ), links: dialog.querySelector( 'a[href]' ) !== null,
@@ -205,7 +222,7 @@ export function captureDialogSurface(
 		} : null,
 		modalOpen: dialog.matches( 'dialog[open]:modal' ),
 		hidesPage: outside.length > 0 && outside.every( element => element.matches( '[aria-hidden="true"],[inert]' ) ),
-		fixed: getComputedStyle( dialog ).position === 'fixed',
+		fixed: getComputedStyle( drawn ).position === 'fixed',
 		width: rect.width, height: rect.height, viewport: { width: window.innerWidth, height: window.innerHeight },
 		html: clone.outerHTML,
 	};

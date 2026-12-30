@@ -31,6 +31,9 @@ elements from the authored trigger. A null attribute means it was absent.
 Ancestor rows contain only observed changes to class, style, hidden, ARIA, and
 source data attributes. Internal capture/runtime probe attributes are excluded.
 Placement names the original parent and, when present, its following sibling.
+Some sites mount every menu in one empty element kept for that beside the page
+content. Such a slot rested in the source too, so it is recorded the same way,
+with `parentDepth: 0` because it is not an ancestor of the trigger.
 
 The capture is bounded to eight ancestors, 32 attributes per ancestor, 2 KiB per
 recorded attribute value, and 32 KiB of changed-state evidence. 2 KiB is the
@@ -78,6 +81,14 @@ move the document owner without changing the trigger subtree. The captured
 runtime applies these deltas on open and reverses them on close, preserving
 unrelated classes. Downstream consumers may implement this same contract or
 retain the captured runtime; no source-specific icon logic is needed.
+
+`ancestorState.triggerLabel` is `{ closed, opened }`: the trigger's whole text,
+with whitespace collapsed, at rest and while its panel is open. A menu button
+that swaps `☰` for `×` changes no class, so only this records it. It is present
+when both texts are non-empty, at most 512 bytes and different, and closing
+restored the first one. Export writes it to
+`data-blocks-engine-capture-dialog-trigger-label` on a trigger that still shows
+the closed text. Consumers replay it; the captured runtime does not.
 
 The screenshot pipeline restores its canonical top-scroll state before
 interaction probes. A preceding scrolled screenshot therefore cannot hide the

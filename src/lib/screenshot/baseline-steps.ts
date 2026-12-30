@@ -30,7 +30,7 @@ import { GlyphColorCache, recordGlyphColors } from './glyph-color.js';
 import { markInitialDocument, projectInitialDocument, releaseCopiedInitialMarks } from './initial-document.js';
 import { releasableBreakRuns, releaseLineBreaks } from './line-break-decisions.js';
 import { collectLineBreakRuns, verifyReleasedBreaks, type LineBreakRunFacts, type ReleasedBreakRun } from './line-break-facts.js';
-import { projectLoadGeometry, type LoadGeometryRules } from './load-geometry.js';
+import { projectLoadGeometry, type LoadGeometryMeasurement, type LoadGeometryRules } from './load-geometry.js';
 import type { LoadGeometryRule } from './load-geometry-decisions.js';
 import { loadSourceBaseline } from './load-baseline.js';
 import { type FailureEntry, type ManifestEntry, type ProfileDiagnostic } from './manifest-queue.js';
@@ -41,9 +41,9 @@ import { type ArtifactPlan } from './output-layout.js';
 import { dismissOverlays, pageResponds, settleDocument, withEvaluateTimeout } from './page-helpers.js';
 import { type PhaseLedger } from './phase-ledger.js';
 import { CapturedResourceStore } from './resource-capture.js';
-import { projectRootClassContracts, rootClassContracts, RootClassEvidence, sampleRootClassLadder, type RootClassContract } from './root-class-contracts.js';
+import { projectRootClassContracts, rootClassContracts, RootClassEvidence, sampleLoadRootClasses, sampleRootClassLadder, type RootClassContract, type RootClassSample } from './root-class-contracts.js';
 import { removeRuntimeWidgets } from './runtime-widgets.js';
-import { alignSourceMotion, PaintRotation, type PaintReading, readPaintedTokens, recordSourceMotion, type RouteMotionEvidence } from './motion-hold.js';
+import { alignSourceMotion, PaintRotation, readPaintedTokens, recordSourceMotion, type RouteMotionEvidence, type SerializedMotion } from './motion-hold.js';
 import { analyzePage } from './site-analysis.js';
 import { preserveStreamedVideoPosters } from './streamed-video.js';
 import { preserveSessionImages } from './session-images.js';
@@ -58,14 +58,14 @@ import { readRestingChrome, type ChromeLandmark, type SharedChromeProbe } from '
 import { externalScriptSources, inlineRuntimeHash, MIDDLE_PROFILE_ID } from './device-mode.js';
 import type { GeometryCapture } from './layout-geometry-proof.js';
 import { captureLayoutGeometry } from './layout-geometry-capture.js';
-import { stampScriptedLinkCandidates } from './scripted-links.js';
+import { markInertFooterButtons, stampScriptedLinkCandidates } from './scripted-links.js';
 import {
 	type ScreenshotOpts,
 	type Viewport
 } from './types.js';
 
 import type { CaptureStep } from './capture-steps.js';
-import { readPlayerSwaps, waitForPlayers, type ExpectedPlayers, type PlayerSwaps } from './player-swap.js';
+import { readPlayerSwaps, restoreFramedStills, waitForPlayers, type ExpectedPlayers, type PlayerSwaps } from './player-swap.js';
 import { orElse } from '../failure-class.js';
 import { LAYOUT_GEOMETRY_CAPTURE_SCHEMA } from '../diagnostics/schemas.js';
 
@@ -78,7 +78,14 @@ export interface CapturePerViewportArgs {
 	requireNonEmptyDocument?: boolean;
 	/** The entry must not render only a sign-in prompt for itself (see isSignInGateRender). */
 	refuseSignInGate?: boolean;
+	/** Decides whether a load that never played its entrances is worth another one. */
+	reloadUnwatchedEntrances?: () => boolean;
+	/** Decides whether a load that left a platform widget unfinished is worth another one. */
+	reloadUnfinishedWidgets?: () => boolean;
+	/** Decides whether a load that lost a script its page needs is worth another one. */
+	reloadLostScripts?: () => boolean;
 	rootClassEvidence: RootClassEvidence;
+	rootClassLoad?: Pick<LoadGeometryMeasurement, 'open' | 'release' | 'stylesheetBoundaries'>;
 	/** The route moment shared by every profile's serialization (#2007). */
 	routeMotion?: RouteMotionEvidence;
 	/** The player state another pass over this route showed; waited for before the baseline (`player-swap.ts`). */
@@ -125,6 +132,7 @@ export interface CapturePerViewportArgs {
 	initScript?: ScreenshotOpts['initScript'];
 	beforeFluid?: ScreenshotOpts['beforeFluid'];
 	contentFrameSelectors?: ScreenshotOpts['contentFrameSelectors'];
+	isEmbeddedDocument?: ScreenshotOpts['isEmbeddedDocument'];
 	beforeSerialize?: (
 		page: import( 'playwright' ).Page,
 		ctx: import( '../../adapters/page-actions.js' ).LiberationContext
@@ -222,7 +230,7 @@ export function baselineSteps(
 	state: BaselineState,
 	fail: ( stage: FailureEntry['stage'], error: unknown, attempt?: number ) => void,
 	sourceErrors: () => string[],
-	capturePageHtml: ( page: Page, diagnostics?: ProfileDiagnostic[], serverHtml?: string, onBoxTree?: (observation: BoxTreeObservation | undefined) => void, onPainted?: ( reading: PaintReading ) => void ) => Promise<string>,
+	capturePageHtml: ( page: Page, diagnostics?: ProfileDiagnostic[], serverHtml?: string, onBoxTree?: (observation: BoxTreeObservation | undefined) => void, onPainted?: ( reading: SerializedMotion ) => void ) => Promise<string>,
 ): CaptureStep<{ page: Page }>[] {
 	const { page, viewport, plan, url, slug, evaluateTimeoutMs, screenshotTimeoutMs, outputDir, entry, responsiveImages, resourceStore, mobileHeights, shouldAnalyze, aggregator } = args;
 	const { serverHtml, navigationUrl, sourcePolicy } = sourceLoad;
@@ -274,6 +282,11 @@ export function baselineSteps(
 		}
 	};
 
+	const linkedStylesheet = ( href: string ) => {
+		const absolute = new URL( href, state.documentUrl!.baseUrl ).href;
+		const resource = resourceStore.getReplayableResponse( absolute, 'stylesheet' );
+		return resource ? { css: readFileSync( resource.path, 'utf8' ), url: absolute } : undefined;
+	};
 	const serializeDocument = async ( frozen: boolean ): Promise<{ html: string; documentUrl: { url: string; baseUrl: string } }> => {
 		// The live page has been probed. Use it only for capture-owned evidence;
 		// projectInitialDocument keeps the pre-probe content and visibility.
@@ -298,15 +311,15 @@ export function baselineSteps(
 			}
 		}
 		const { baseUrl } = documentUrl;
-		const linkedSheet = ( href: string ) => {
-			const absolute = new URL( href, baseUrl ).href;
-			const resource = resourceStore.getReplayableResponse( absolute, 'stylesheet' );
-			return resource ? { css: readFileSync( resource.path, 'utf8' ), url: absolute } : undefined;
-		};
-		const projected = await resourceStore.withProfileStylesheets( page, projectRootClassContracts( releaseLineBreaks( projectInitialDocument( state.initialDocument, learned, linkedSheet ), state.releasedBreaks ), state.rootClassWidths, linkedSheet ), baseUrl );
+		const projected = await resourceStore.withProfileStylesheets( page, projectRootClassContracts( releaseLineBreaks( projectInitialDocument( state.initialDocument, learned, linkedStylesheet ), state.releasedBreaks ), state.rootClassWidths, linkedStylesheet ), baseUrl );
 		const inlined = contentFrames ? inlineContentFrames( projected, contentFrames ) : projected;
 		const captured = typeof state.initialTitle === 'string' ? withDocumentTitle( inlined, state.initialTitle ) : inlined;
-		state.rawDocument = frozen ? sanitizeFrozenHtml( captured ) : captured;
+		const isAuthoredFrame = args.isEmbeddedDocument && ( ( src: string ) => {
+			let url: URL;
+			try { url = new URL( src, baseUrl ); } catch { return false; }
+			return /^https?:$/.test( url.protocol ) && ! url.username && ! url.password && args.isEmbeddedDocument!( url, new URL( documentUrl.url ) );
+		} );
+		state.rawDocument = frozen ? sanitizeFrozenHtml( captured, isAuthoredFrame ) : captured;
 		const html = canonicalize( state.rawDocument );
 		await resourceStore.captureDomDependencies( html, documentUrl.baseUrl );
 		return { html, documentUrl };
@@ -335,7 +348,7 @@ export function baselineSteps(
 	};
 	const sampleMotion = async () => { if ( args.observeSource ) samplePainted( await readPaintedTokens( page ) ); };
 	// Image renditions at each width the class and fluid sweeps visit: export
-	// recovers single-document routes' srcset/sizes from them (see image-rendition-facts.ts).
+	// recovers picture sources and single-document routes' srcset/sizes from them.
 	const renditions = new Map< number, ObservedImageRendition >();
 	let loaderSlotPaths: number[][] | undefined;
 	const observeRenditions = async ( width: number ) => {
@@ -441,6 +454,7 @@ export function baselineSteps(
 				// Consent managers can mount (or remount) after the load-time checks.
 				// Keep route-local facts even when their copy differs from the entrypoint.
 				await recordLateConsent();
+				await restoreFramedStills( page ).catch( orElse( undefined ) );
 				await waitForMountedMedia();
 				const snapshot = await snapshotComponents( page ).catch ( orElse( undefined ) );
 				state.componentBaseline = snapshot && Array.isArray( snapshot.components ) ? snapshot : { components: [], controls: [] };
@@ -448,6 +462,7 @@ export function baselineSteps(
 				// Scripted links are numbered in the serialized document; their destinations
 				// are observed after the baseline, with the other interaction probes.
 				state.scriptedLinkSignatures = plan.captureHtml || plan.captureMobileHtml ? await stampScriptedLinkCandidates( page, evaluateTimeoutMs ) : [];
+				if ( args.sharedChrome?.inertFooterButtons ) await markInertFooterButtons( page, args.sharedChrome.inertFooterButtons, evaluateTimeoutMs ).catch( orElse( undefined ) );
 				await markInitialDocument( page );
 				await stampNodeIds( page );
 				// Another profile of this route owns its moment: wait for it, then wait
@@ -459,9 +474,9 @@ export function baselineSteps(
 					aligned = routeMoment ? await alignSourceMotion( page, routeMoment, paintedLast ? [ paintedLast ] : [], undefined, undefined, { probeWidth: false } ) : undefined;
 					state.initialDocument = await capturePageHtml( page, args.diagnostics, serverHtml,
 						observesBoxes && (plan.captureHtml || plan.captureMobileHtml) ? observation => { boxNodes = observation; } : undefined,
-						args.observeSource ? ( { painted, latent, width } ) => {
+						args.observeSource ? ( { painted, latent, width, poses, moving, stills } ) => {
 							samplePainted( painted );
-							const motion = { painted, latent, width, rotating: [ ...new Set( [ ...rotation.rotating, ...routeMoment?.rotating ?? [] ] ) ].sort() };
+							const motion = { painted, latent, width, poses, moving, stills, rotating: [ ...new Set( [ ...rotation.rotating, ...routeMoment?.rotating ?? [] ] ) ].sort() };
 							recordSourceMotion( page, motion );
 							route?.claim( motion );
 						} : undefined );
@@ -518,8 +533,21 @@ export function baselineSteps(
 				// Only the server document separates authored root classes from
 				// runtime-added ones; without it, sample this route and prove nothing.
 				const ladder = () => sampleRootClassLadder( page, undefined, onUnproven );
+				const loadProbe = args.rootClassLoad;
+				const fresh = loadProbe && args.sourceContextOptions && ! sourceLoad.externalNavigation && ! args.browserProfile.isMobile && ! entry.accessGate
+					? ( samples: RootClassSample[], known: readonly RootClassContract[] ) => sampleLoadRootClasses( samples, known,
+						width => loadProbe.open( { ...args.sourceContextOptions, viewport: { width, height: viewport.height } }, 'desktop' ),
+						loadProbe.release, loadProbe.stylesheetBoundaries, () => {
+							const $ = load( state.initialDocument );
+							return [ ...$( 'style' ).map( ( _, style ) => $( style ).text() ).get(),
+								...$( 'link[rel~="stylesheet"]:not([rel~="alternate"]):not([disabled])[href]' ).map( ( _, link ) => linkedStylesheet( $( link ).attr( 'href' )! )?.css ).get() ];
+						} ).catch( error => {
+							onUnproven( `fresh root class load unproven: ${ String( error ) }` );
+							return orElse( [] )( error );
+						} )
+					: undefined;
 				const result = serverHtml
-					? await args.rootClassEvidence.contracts( url, serverHtml, initial, ladder )
+					? await args.rootClassEvidence.contracts( url, serverHtml, initial, ladder, fresh )
 					: { contracts: rootClassContracts( await ladder() ?? [] ), inheritedFrom: undefined };
 				state.rootClassWidths = result.contracts;
 				process.stderr.write( `[timing] root-class ${JSON.stringify( { url, durationMs: Date.now() - startedAt, inheritedFrom: result.inheritedFrom } )}\n` );
@@ -539,7 +567,7 @@ export function baselineSteps(
 			// only inline observation opens and measures reference pages.
 			id: args.deferSourceObservation ? 'reference-handoff' : 'observe-source', onFailure: 'throw', run: async () => {
 				await args.observeSource?.( page, url, viewport.id, sourceErrors(), args.browserProfile, viewport, undefined,
-					referenceObservationBudgetMs( Math.min( args.routeDeadlineMs || 600_000, args.routeRemainingMs() ), args.routeProfilesLeft?.() ?? 1 ) );
+					referenceObservationBudgetMs( Math.min( args.routeDeadlineMs || 600_000, args.routeRemainingMs() ), args.routeProfilesLeft?.() ?? 1 ), args.entry.accessGate );
 				if ( args.publishRenderedLinks && state.initialDocument ) {
 					const location = state.documentUrl;
 					if ( location && ! sourceLoad.externalNavigation && ! isRouteDrift( location.url, navigationUrl ) ) args.publishRenderedLinks( { html: state.initialDocument, ...location } );
@@ -583,6 +611,10 @@ export function baselineSteps(
 		{
 			id: 'fluid', when: () => fluidStrategy() !== 'skip', onFailure: 'throw', run: async () => {
 
+				// Keep the capture-width selection inputs before any sweep resizes the page.
+				const capturePictures = ( isDesktop || isMobile ) && /<picture\b/i.test( state.initialDocument )
+					? ( await withEvaluateTimeout( page.evaluate( collectImageRenditionFacts, { slotPaths: [] } ), evaluateTimeoutMs ).catch( orElse( undefined ) ) )?.pictures
+					: undefined;
 				// Sweep classes before learning: resize-driven ancestor state changes can
 				// suspend fluid authority and remove segment markers. Learn from the
 				// settled post-sweep state, with no class-probe resizes left to undo it.
@@ -645,7 +677,7 @@ export function baselineSteps(
 				const fluidRecord = entry[isDesktop ? 'fluid' : 'fluidMobile'];
 				if ( pose && fluidRecord && ! fluidRecord.diagnostic && fluidRecord.applied === 0 && ! classes?.aliased && ( isDesktop || isMobile ) ) {
 					// Only a document export could recover something from pays for the visit.
-					const recoverable = loadingSlotPaths( state.initialDocument ).length > 0 || ( state.initialDocument.match( /<img\b[^>]*>/gi ) ?? [] ).some( tag => /\ssrcset=["'][^"']*\d(?:\.\d+)?x\b/i.test( tag ) && ! /\ssizes=/i.test( tag ) );
+					const recoverable = /<picture\b/i.test( state.initialDocument ) || loadingSlotPaths( state.initialDocument ).length > 0 || ( state.initialDocument.match( /<img\b[^>]*>/gi ) ?? [] ).some( tag => /\ssrcset=["'][^"']*\d(?:\.\d+)?x\b/i.test( tag ) && ! /\ssizes=/i.test( tag ) );
 					const missing = recoverable ? ( args.renditionWidths ?? [] ).filter( width => width !== pose.width && ! renditions.has( width ) ) : [];
 					await visitWidths( page, missing, pose, Math.max( args.settleMs, 800 ), observeRenditions ).catch ( orElse( undefined ) );
 				}
@@ -653,6 +685,10 @@ export function baselineSteps(
 				if ( releasable.length > 0 ) {
 					state.releasedBreaks = await withEvaluateTimeout( page.evaluate( verifyReleasedBreaks, releasable ), evaluateTimeoutMs ).catch( orElse( [] ) );
 					process.stderr.write( `[fluid] ${ url } line-breaks=${ state.releasedBreaks.length }/${ releasable.length } document=${ documentId }\n` );
+				}
+				if ( capturePictures?.length ) {
+					const original = renditions.get( viewport.width ) ?? { viewport: viewport.width, images: [] };
+					renditions.set( viewport.width, { ...original, pictures: capturePictures } );
 				}
 				if ( renditions.size ) entry.imageRenditions = { ...entry.imageRenditions, [ viewport.id ]: [ ...renditions.values() ] };
 			}
@@ -731,12 +767,11 @@ export function baselineSteps(
 			}
 		},
 		{
-			id: 'serialize', when: () => isMobile && plan.captureMobileHtml, onFailure: 'best-effort', run: async () => {
+			id: 'serialize', when: () => isMobile && plan.captureMobileHtml, onFailure: 'best-effort', partial: ( _ctx, error ) => { fail( 'content', error ); }, run: async () => {
 				const { html: mhtml, documentUrl } = await serializeDocument( true );
 				// Same route-identity guard as the desktop HTML write above — best-effort
-				// here too (this carry already silently skips on any other failure), so a
-				// drifted mobile capture just leaves the page desktop-only rather than
-				// recording a failure of its own.
+				// here too, so a drifted mobile capture just leaves the page
+				// desktop-only rather than recording a failure of its own.
 				if ( !sourceLoad.externalNavigation && !isRouteDrift( documentUrl.url, navigationUrl ) && !isRouteDrift( page.url(), navigationUrl ) && !isStackingArtifact( mhtml ) && matchClientErrorShell( mhtml, args.clientErrorShellSelectors ) === undefined ) {
 					mkdirSync( dirname( plan.paths.htmlMobile ), { recursive: true } );
 					const tree = bindSavedBoxTree( mhtml, 'Saved mobile document', true );

@@ -9,6 +9,7 @@ import { stampNodeIds } from './screenshot/box-tree.js';
 import { exportWebsiteCapture } from './capture-export.js';
 import { triggerLazyLoad } from './screenshot/page-helpers.js';
 import { capturePageHtml } from './screenshot/page-serialization.js';
+import { type ProfileDiagnostic } from './screenshot/manifest-queue.js';
 import { markInitialDocument } from './screenshot/initial-document.js';
 import * as cheerio from 'cheerio';
 import { startStaticServer } from './static-server.js';
@@ -49,6 +50,16 @@ describe( 'source-observed viewport transition entrances', () => {
 		expect( mergeViewportEntranceStates( nonRepeating, nonRepeating ) ).toBeUndefined();
 		expect( withViewportEntrances( `<div data-blocks-engine-capture-viewport-entrance='${ nonRepeating }'></div>` ) ).toContain( 'Invalid viewport entrance evidence' );
 	});
+
+	it( 'keeps an inline transition longhand on a replayed entrance', async ( { newPage } ) => {
+		// Cards that enter one after another often differ only in this inline delay.
+		const state = JSON.stringify( { attributes: { class: { before: 'card', after: 'card in' } }, rootMargin: '0px', threshold: [ 0 ], repeat: false } );
+		const page = await newPage();
+		await page.setContent( withViewportEntrances( `<!doctype html><html><head><style>.card{opacity:0;transition:opacity 1s}.card.in{opacity:1}</style></head><body>
+			<p class="card in" style="transition-delay: 320ms" data-blocks-engine-capture-viewport-entrance='${ state }'>Fourth card</p></body></html>` ) );
+		await expect.poll( () => page.locator( 'p' ).getAttribute( 'class' ) ).toBe( 'card in' );
+		expect( await page.locator( 'p' ).evaluate( element => getComputedStyle( element ).transitionDelay ) ).toBe( '0.32s' );
+	} );
 
 	for ( const { repeat, scroll, belowOnly = false } of [ { repeat: false, scroll: false }, { repeat: true, scroll: false }, { repeat: true, scroll: true }, { repeat: true, scroll: true, belowOnly: true } ] ) it.skipIf( process.env.SKIP_BROWSER_TESTS )(
 		`captures and exports real timed viewport transitions (${ scroll ? belowOnly ? 'below-only scroll listener' : 'scroll listener' : 'IO' }, ${ repeat ? 'repeating' : 'one-shot' })`, async ({ newPage }) => {
@@ -310,6 +321,72 @@ addEventListener('scroll', update, { passive: true }); update();
 		await stampViewportEntrances( page );
 		expect( await page.locator( '#next' ).getAttribute( 'data-blocks-engine-capture-viewport-entrance' ) ).toBeNull();
 	}, 20_000 );
+	// About a second: one page. A virtualized gallery reuses a slide's element: it
+	// fades in at another offset, and neither of its resting styles is hidden.
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )( 'does not record a gallery slide moved during a scroll as an entrance', async ( { newPage } ) => {
+		const page = await newPage( { viewport: { width: 1024, height: 700 } } );
+		await page.addInitScript( observeViewportEntrances );
+		await page.goto( `data:text/html,${ encodeURIComponent( `<!doctype html><style>body{margin:0;height:3000px}div{position:absolute;height:100px;transition:opacity .1s}</style>
+			<div id="slide" style="left: 900px; width: 100px; opacity: 1;">Slide</div><div id="card" style="left: 0px; opacity: 0;">Card</div><script>
+			addEventListener('scroll',()=>{
+				slide.setAttribute('data-blocks-engine-capture-fluid-segment','desktop-1');slide.removeAttribute('data-blocks-engine-capture-fluid-segment');
+				slide.style.transition='none';slide.style.opacity='0';slide.offsetTop;slide.style.transition='';slide.style.left='200px';slide.style.width='120px';slide.style.opacity='1';
+				card.style.left='20px';card.style.opacity='1';
+			},{once:true});</script>` ) }` );
+		await page.evaluate( () => scrollTo( 0, 40 ) );
+		await expect.poll( () => page.locator( '#slide' ).evaluate( element => getComputedStyle( element ).left + element.getAnimations().length ) ).toBe( '200px0' );
+		await stampViewportEntrances( page );
+		expect( await page.locator( '#slide' ).getAttribute( 'data-blocks-engine-capture-viewport-entrance' ) ).toBeNull();
+		// A card whose style also shows it did enter.
+		expect( JSON.parse( ( await page.locator( '#card' ).getAttribute( 'data-blocks-engine-capture-viewport-entrance' ) )! ).attributes.style.before ).toContain( 'opacity: 0' );
+	}, 20_000 );
+	// About a second: one page. The hidden pose declares no transition, and the
+	// reveal comes too long after the scroll to be credited to it.
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )( 'records an entrance whose transition only the shown state declares', async ( { newPage } ) => {
+		const page = await newPage( { viewport: { width: 1024, height: 700 } } );
+		await page.addInitScript( observeViewportEntrances );
+		await page.goto( `data:text/html,${ encodeURIComponent( `<!doctype html><style>body{margin:0}.spacer{height:3000px}div{height:100px}.rv,.lazy{opacity:0}.rv.in{opacity:1;transition:opacity .1s}</style>
+			<div class="spacer"></div><div class="card">Card</div><div class="lazy">Never shown</div><script>
+			const io=new IntersectionObserver(list=>list.forEach(x=>{if(!x.isIntersecting)return;io.unobserve(x.target);
+				setTimeout(()=>{x.target.classList.add('in');setTimeout(()=>x.target.classList.remove('rv','in'),300);},250);}),{threshold:.08});
+			const card=document.querySelector('.card');card.classList.add('rv');io.observe(card);
+			for(const threshold of [0,.5])new IntersectionObserver(()=>{},{threshold}).observe(document.querySelector('.lazy'));</script>` ) }` );
+		await page.evaluate( () => scrollTo( 0, document.body.scrollHeight ) );
+		await expect.poll( () => page.locator( '.card' ).getAttribute( 'class' ) ).toBe( 'card rv in' );
+		await expect.poll( () => page.locator( '.card' ).getAttribute( 'class' ) ).toBe( 'card' );
+		await stampViewportEntrances( page );
+		expect( JSON.parse( ( await page.locator( '.card' ).getAttribute( 'data-blocks-engine-capture-viewport-entrance' ) )! ) ).toMatchObject( {
+			attributes: { class: { before: 'card rv', after: 'card rv in' } }, threshold: [ expect.closeTo( 0.08 ) ], repeat: false,
+		} );
+		// Observed for something else (lazy loading) and never revealed: no entrance, and none lost.
+		expect( await page.locator( '.lazy' ).evaluate( element => element.getAttributeNames() ) ).toEqual( [ 'class' ] );
+	}, 20_000 );
+	// About a second: one page. One button docks near the footer, one at the top.
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )( 'does not record a fixed control shown by scroll position as an entrance', async ( { newPage } ) => {
+		const page = await newPage( { viewport: { width: 390, height: 700 } } );
+		await page.addInitScript( observeViewportEntrances );
+		await page.goto( `data:text/html,${ encodeURIComponent( `<!doctype html><style>body{margin:0;position:relative}.spacer{height:3000px}
+			.top{position:fixed;right:20px;bottom:0;height:48px;visibility:hidden;opacity:0;transition:opacity .1s,visibility .1s}.top.shown{visibility:visible;opacity:1}.top.docked{position:absolute}
+			.card{height:200px;opacity:0;transition:opacity .1s}.card.shown{opacity:1}</style>
+			<div class="spacer"></div><div class="card">Card</div><div class="top" id="mid">Top</div><div class="top docked" id="end">Top</div><div class="top docked" id="rest">Top</div><script>addEventListener('scroll',()=>{
+				document.getElementById('mid').classList.toggle('shown',scrollY>300);
+				const rest=document.getElementById('rest');rest.classList.toggle('docked',scrollY<=300);rest.classList.toggle('shown',scrollY>300);
+				const end=document.getElementById('end');end.classList.toggle('docked',scrollY>2000);end.classList.toggle('shown',scrollY>2000);
+				if(scrollY>2000)document.querySelector('.card').classList.add('shown');});</script>` ) }` );
+		for ( const y of [ 600, 2500, 0 ] ) {
+			await page.evaluate( y => scrollTo( 0, y ), y );
+			await page.waitForTimeout( 250 );
+		}
+		await stampViewportEntrances( page );
+		const entrance = ( selector: string ) => page.locator( selector ).getAttribute( 'data-blocks-engine-capture-viewport-entrance' );
+		expect( await entrance( '#mid' ) ).toBeNull();
+		expect( await entrance( '#end' ) ).toBeNull();
+		expect( await entrance( '#rest' ) ).toBeNull();
+		// Content the same scroll brings into view still enters.
+		expect( await entrance( '.card' ) ).toContain( 'card shown' );
+		const transitions = await page.evaluate( () => ( window as typeof window & { __dlaEntrances: { transitions: string[] } } ).__dlaEntrances.transitions );
+		expect( transitions.map( transition => JSON.parse( transition )[ 0 ] ) ).toEqual( [ 'Card' ] );
+	}, 20_000 );
 	// A transition keyframe can carry box-relative lengths DOMMatrix cannot parse.
 	// The observer must not throw them into the source document as runtime errors.
 	it.skipIf( process.env.SKIP_BROWSER_TESTS )( 'treats a box-relative transform transition as unproven instead of a source runtime error', async ( { newPage } ) => {
@@ -392,5 +469,50 @@ addEventListener( 'scroll', () => {
 		}
 		expect( headers[ 1 ] ).not.toContain( 'data-blocks-engine-capture-viewport-entrance' );
 		expect( headers[ 1 ] ).toBe( headers[ 0 ] );
+	} );
+	// The bar goes home on `transitionend`. A jump to the top that beats its reveal
+	// leaves nothing to transition, so it stays hidden in <body> until the next scroll.
+	it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'returns a header its script left hidden in body to where it rests', { timeout: 20_000 }, async ( { newPage } ) => {
+		const page = await newPage( { viewport: { width: 390, height: 700 } } );
+		await page.addInitScript( observeViewportEntrances );
+		const body = `<!doctype html><html><head><style>
+body{margin:0} header{height:80px} .page{height:4000px}
+body.compact > header{position:fixed;inset:0 0 auto;transition:opacity .2s}
+</style></head><body><div id="home"><header><a href="/">Garden notes</a></header></div><main class="page">Content</main><script>
+const bar = document.querySelector( 'header' );
+let last = 0, up = false;
+bar.addEventListener( 'transitionend', () => {
+	if ( up ) return;
+	document.getElementById( 'home' ).append( bar );
+	document.body.classList.remove( 'compact' );
+	bar.removeAttribute( 'style' );
+} );
+addEventListener( 'scroll', () => {
+	const rising = scrollY > 80 && scrollY < last;
+	last = scrollY;
+	if ( rising && ! up ) {
+		up = true;
+		document.body.classList.add( 'compact' );
+		bar.style.opacity = '0';
+		setTimeout( () => { if ( up ) bar.style.opacity = '1'; }, 0 );
+		document.body.append( bar );
+	} else if ( ! rising ) {
+		up = false;
+		if ( bar.parentNode === document.body ) bar.style.opacity = '0';
+	}
+} );
+</script></body></html>`;
+		await page.route( 'https://chrome.test/**', route => route.fulfill( { contentType: 'text/html', body } ) );
+		await page.goto( 'https://chrome.test/' );
+		await page.evaluate( () => {
+			for ( const top of [ 2000, 1500, 0 ] ) { scrollTo( 0, top ); dispatchEvent( new Event( 'scroll' ) ); }
+		} );
+		expect( await page.locator( 'body.compact > header' ).count() ).toBe( 1 );
+		const diagnostics: ProfileDiagnostic[] = [];
+		const $ = cheerio.load( await capturePageHtml( page, diagnostics, body ) );
+		expect( $( '#home > header' ).text() ).toBe( 'Garden notes' );
+		expect( $( 'body' ).hasClass( 'compact' ) ).toBe( false );
+		expect( diagnostics.filter( entry => entry.code === 'runtime_hidden_overlay_omitted' ) ).toEqual( [] );
+		expect( await page.evaluate( () => scrollY ) ).toBe( 0 );
 	} );
 } );

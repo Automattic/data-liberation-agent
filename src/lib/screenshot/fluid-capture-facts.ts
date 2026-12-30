@@ -116,7 +116,9 @@ export function collectFluidFinalGeometryFacts( state: FluidBaselineState, ids: 
  */
 export function tagFluidElements( state: FluidBaselineState, { attribute, properties, prefix }: { attribute: string; properties: string[]; prefix: string } ): number {
 	let index = 0;
-	for ( const element of document.querySelectorAll< HTMLElement >( '[style]' ) ) {
+	// An adapter that states an element's geometry at every width owns it. A fit
+	// of what the script writes while the page resizes would override it.
+	for ( const element of document.querySelectorAll< HTMLElement >( '[style]:not([data-blocks-engine-capture-fluid-stated])' ) ) {
 		const ignorePadding = element.hasAttribute( 'data-blocks-engine-capture-fluid-ignore-padding' );
 		element.removeAttribute( 'data-blocks-engine-capture-fluid-ignore-padding' );
 		// Match the declarations the measurement pass can actually learn.
@@ -762,10 +764,16 @@ export async function awaitFluidRest(
 		const currentContent = rest.content();
 		const changedImages = [ ...currentContent.sources ].filter( ( [ image, source ] ) =>
 			source !== sweptContent.sources.get( image ) && ! rest.renditionSwap( image ) && ! rest.isAppended( image ) );
+		// `currentSrc` stays empty until the image's size is known. Its first
+		// value is the load the sweep started, not a replacement to visit.
+		const started = ( image: HTMLImageElement, source: string ) => {
+			const [ prior, ...declared ] = JSON.parse( sweptContent.sources.get( image ) ?? '[]' );
+			return prior === '' && JSON.stringify( declared ) === JSON.stringify( JSON.parse( source ).slice( 1 ) );
+		};
 		const currentHeight = rest.capturedHeight();
 		visitedHeight = Math.max( visitedHeight, currentHeight );
 		if ( lazy && ( rest.revealedPending( currentContent, sweptContent ) ||
-			changedImages.some( ( [ image ] ) => ! image.complete && rest.offscreenLazy( image ) ) || currentHeight > sweptHeight ) ) {
+			changedImages.some( ( [ image, source ] ) => ! image.complete && rest.offscreenLazy( image ) && ! started( image, source ) ) || currentHeight > sweptHeight ) ) {
 			// Finite delayed resize/image work can introduce another offscreen
 			// tail after the first sweep. Observe it before declaring readiness.
 			sweptContent = currentContent;

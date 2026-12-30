@@ -2,6 +2,9 @@ import type { Page } from 'playwright';
 import type { ProfileDiagnostic } from './manifest-queue.js';
 import { orElse } from '../failure-class.js';
 
+/** The window all post-baseline probes of one profile share. */
+export const PROBE_WINDOW_MS = 90_000;
+
 /** All post-baseline probes share this allocation; most route time remains for
  * baseline capture, other profiles, recording and resource cleanup. Each phase
  * may spend its own allotment (by default a tenth of the route deadline, at
@@ -10,7 +13,7 @@ import { orElse } from '../failure-class.js';
  * the source and mutating evidence after the phase returned. */
 export function createPhaseBudget( page: Page, routeDeadlineMs: number, diagnostic: ( value: ProfileDiagnostic ) => void, overrun: ( ms: number ) => void = () => {} ) {
 	const ms = Math.max( 1, Math.min( 30_000, ( routeDeadlineMs || 600_000 ) / 10 ) );
-	const end = Date.now() + Math.min( 90_000, ( routeDeadlineMs || 600_000 ) / 4 );
+	const end = Date.now() + Math.min( PROBE_WINDOW_MS, ( routeDeadlineMs || 600_000 ) / 4 );
 	const spent = new Map<string, number>();
 	let expired = false;
 	let phaseEnd = 0;

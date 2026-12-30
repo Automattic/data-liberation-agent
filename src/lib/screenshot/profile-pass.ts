@@ -9,7 +9,7 @@ import { baselineSteps, createBaselineState, type CapturePerViewportArgs } from 
 import { loadSourceBaseline } from './load-baseline.js';
 import { runSteps } from './capture-steps.js';
 import { createPostBaselineState, postBaselineSteps, retainPartialPostBaseline } from './post-baseline-steps.js';
-import { installReadOnlyProbeGuard, lockMainFrameNavigation } from './probe-guards.js';
+import { installReadOnlyProbeGuard, lockMainFrameNavigation, suppressProbeWindows } from './probe-guards.js';
 import { canonicalizeInteractionReport } from './canonicalize-interaction-report.js';
 import { SOURCE_SUBFRAME_RUNTIME_ERROR, watchSourceRuntimeErrors } from '../source-readiness.js';
 import { type InteractionStatesReport } from './interaction-capture.js';
@@ -40,6 +40,7 @@ export async function capturePerViewport( args: CapturePerViewportArgs ): Promis
 	const fail = ( stage: FailureEntry['stage'], error: unknown, attempt = 1 ): void => {
 		failures.push( { url, viewport: viewport.id, stage, error: error instanceof Error ? error.message : String( error ), timestamp: now(), attempt } );
 	};
+	const onTimeout = ( step: string, error: unknown ): void => fail( 'evaluate', `${ step } step lost: ${ error instanceof Error ? error.message : String( error ) }` );
 	const isDesktop = viewport.id === 'desktop';
 	const isMobile = viewport.id === 'mobile';
 	// The adapter's rewrite of platform-owned identifiers applies to every stored
@@ -88,6 +89,9 @@ export async function capturePerViewport( args: CapturePerViewportArgs ): Promis
 		learnFluid: args.learnFluid,
 		removeSelectors: args.removeSelectors,
 		prepareCapture: args.prepareCapture,
+		reloadUnwatchedEntrances: args.reloadUnwatchedEntrances,
+		reloadUnfinishedWidgets: args.reloadUnfinishedWidgets,
+		reloadLostScripts: args.reloadLostScripts,
 	} );
 	if ( ! sourceLoad ) return;
 	const { navigationUrl, releaseBaselineNavigation } = sourceLoad;
@@ -96,14 +100,16 @@ export async function capturePerViewport( args: CapturePerViewportArgs ): Promis
 	await installReadOnlyProbeGuard( page, diagnostic => args.diagnostics?.push( diagnostic ) );
 
 	if ( ! await runSteps( baselineSteps( args, sourceLoad, baseline, fail, sourceErrors, capturePageHtml ), { page }, {
-		ledger: args.phases, rendererCrashed: () => args.rendererCrashed() || baseline.stopped,
+		ledger: args.phases, rendererCrashed: () => args.rendererCrashed() || baseline.stopped, onTimeout,
 	} ) || baseline.stopped ) return;
 	let probesExpired = false;
 	await releaseBaselineNavigation();
-	if ( isDesktop || isMobile ) {
+	if ( isDesktop || isMobile || baseline.scriptedLinkSignatures.length ) {
 		const releaseNavigationLock = await lockMainFrameNavigation( page );
 		try {
-			await probeInteractions();
+			const releaseWindows = baseline.scriptedLinkSignatures.length ? await suppressProbeWindows( page ) : undefined;
+			try { await probeInteractions(); }
+			finally { await releaseWindows?.(); }
 		} finally {
 			await releaseNavigationLock();
 		}
@@ -131,8 +137,11 @@ export async function capturePerViewport( args: CapturePerViewportArgs ): Promis
 			diagnostics: args.diagnostics, scriptedLinkSignatures: baseline.scriptedLinkSignatures, routeRemainingMs: args.routeRemainingMs,
 			probeRemainingMs: budget.remainingMs, state, promote,
 		};
-		await runSteps( postBaselineSteps, context, { ledger: args.phases, budget, rendererCrashed: args.rendererCrashed } );
-		if ( budget.expired() && ! args.rendererCrashed() ) retainPartialPostBaseline( context );
+		// Extra device documents need their own scripted-button evidence, but
+		// do not repeat the primary profiles' interaction discovery.
+		const primary = isDesktop || isMobile;
+		await runSteps( primary ? postBaselineSteps : postBaselineSteps.filter( step => step.id === 'scripted-links' ), context, { ledger: args.phases, budget, rendererCrashed: args.rendererCrashed, onTimeout } );
+		if ( primary && budget.expired() && ! args.rendererCrashed() ) retainPartialPostBaseline( context );
 	}
 
 }

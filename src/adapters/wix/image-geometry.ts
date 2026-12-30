@@ -24,6 +24,16 @@ const WIX_HOST_IMAGE = ':scope > img, :scope > picture > img';
 const WIX_BLUR_PLACEHOLDER = /^https:\/\/static\.wixstatic\.com\/media\/[^?#]+\/v1\/(?:crop\/[^/]+\/)?[^/]+\/[^/]*\bblur_\d+/;
 export const isWixBlurPlaceholder = ( src: string ): boolean => WIX_BLUR_PLACEHOLDER.test( src );
 
+/**
+ * On phones Wix sizes a page background to the screen instead of its host,
+ * which is as tall as the page: the viewport height plus a fixed 80px,
+ * written in pixels at load.
+ */
+const WIX_VIEWPORT_BACKGROUND = {
+	selector: '[data-media-height-override-type="viewport"]',
+	height: 'calc(100vh + 80px)',
+};
+
 /** Display modes whose rendering is the image filling its container box. */
 const OBJECT_FIT: Readonly< Record< string, string > > = { fill: 'cover', fit: 'contain' };
 
@@ -68,13 +78,13 @@ export function wixImageGeometry( imageInfo: string | null ): WixImageGeometry |
 }
 
 /**
- * In-page: replace each declared image's pixel box with `100%` of its host and
- * stop the host re-deriving pixels, now or from work it already queued. An image is left to the runtime
- * unless its inline pixels are its host's box, its inline fit and position are
+ * In-page: replace each declared image's pixel box with `100%` of its host (or
+ * the viewport height a phone page background follows) and stop the host re-deriving pixels, now or from work it already queued. An image is left to the runtime
+ * unless its inline pixels are that box, its inline fit and position are
  * what the declaration stands for, the rewrite renders the same box, and the
  * runtime can be told to stop observing resizes.
  */
-function applyWixImageGeometry( { selector, declared }: { selector: string; declared: Array< { info: string | null; geometry: WixImageGeometry | null } > } ): number {
+function applyWixImageGeometry( { selector, viewportBackground, declared }: { selector: string; viewportBackground: { selector: string; height: string }; declared: Array< { info: string | null; geometry: WixImageGeometry | null } > } ): number {
 	const hosts = [ ...document.querySelectorAll< HTMLElement & { unobserveResize?: () => void } >( selector ) ];
 	const pixels = ( value: string ): number | null => /^\d+(?:\.\d+)?px$/.test( value ) ? parseFloat( value ) : null;
 	const near = ( a: DOMRect, b: { x: number; y: number; width: number; height: number } ) =>
@@ -91,11 +101,14 @@ function applyWixImageGeometry( { selector, declared }: { selector: string; decl
 		if ( width === null || height === null || style.getPropertyPriority( 'width' ) || style.getPropertyPriority( 'height' ) ) return;
 		if ( style.objectFit !== geometry.objectFit || style.objectPosition !== geometry.objectPosition ) return;
 		const box = host.getBoundingClientRect();
-		if ( Math.abs( box.width - width ) > 1 || Math.abs( box.height - height ) > 1 ) return;
+		if ( Math.abs( box.width - width ) > 1 ) return;
+		const fillsHost = Math.abs( box.height - height ) <= 1;
+		if ( ! fillsHost && ! host.closest( viewportBackground.selector ) ) return;
+		const relativeHeight = fillsHost ? '100%' : viewportBackground.height;
 		const before = image.getBoundingClientRect();
 		const previous = image.getAttribute( 'style' ) ?? '';
 		style.width = '100%';
-		style.height = '100%';
+		style.height = relativeHeight;
 		if ( ! near( image.getBoundingClientRect(), before ) ) {
 			image.setAttribute( 'style', previous );
 			return;
@@ -113,7 +126,7 @@ function applyWixImageGeometry( { selector, declared }: { selector: string; decl
 			if ( pixels( style.width ) === null || pixels( style.height ) === null ) return;
 			if ( style.objectFit !== geometry.objectFit || style.objectPosition !== geometry.objectPosition ) return;
 			style.width = '100%';
-			style.height = '100%';
+			style.height = relativeHeight;
 		} ).observe( image, { attributes: true, attributeFilter: [ 'style' ] } );
 		applied++;
 	} );
@@ -202,6 +215,70 @@ export function restoreWixBlurredImageSources( html: string ): string {
 		const escape = ( url: string ) => url.replace( /&/g, '&amp;' ).replace( /"/g, '&quot;' ).replace( /</g, '&lt;' );
 		const evidence = declared.originalSrc ? ` ${ ORIGINAL_SRC_ATTRIBUTE }="${ escape( declared.originalSrc ) }"` : '';
 		return `${ head }${ escape( declared.src ) }${ tail }${ evidence }`;
+	} );
+}
+
+/** Bounds for {@link loadWixPlaceholderImages}: one image's wait, and all of them. */
+const PLACEHOLDER_IMAGE_TIMEOUT_MS = 2_000;
+const PLACEHOLDER_IMAGES_TIMEOUT_MS = 12_000;
+
+/**
+ * Show each image that still lacks its real file to Wix's runtime: one holding
+ * the blurred placeholder, one without any source (a post list's covers), or one
+ * still at the size the server guessed (its `1x, 2x` candidates) in a box of
+ * another size, which the runtime replaces with the one file that fits the box.
+ *
+ * The runtime requests the real file once the image is on screen. A fast
+ * scroll-through on a busy machine can pass an image before that happens. The
+ * placeholder is a loaded image and an image without a source has nothing to
+ * load, so no image wait notices either.
+ *
+ * Showing an image also scrolls the boxes around it, such as a slider's track.
+ * Those are put back; the window's own position is the caller's.
+ * @returns How many images were visited.
+ */
+export async function loadWixPlaceholderImages( page: Page ): Promise< number > {
+	return page.evaluate( async ( { placeholder, imageMs, totalMs } ) => {
+		const pattern = new RegExp( placeholder );
+		const waiting = ( image: HTMLImageElement ) => image.isConnected && ( pattern.test( image.currentSrc || image.src ) || ! ( image.currentSrc || image.src || image.srcset ) );
+		const serverSized = ( image: HTMLImageElement ) => image.isConnected && /\s2x\s*(?:,|$)/.test( image.srcset );
+		// The inline width: a stylesheet can already hold the image to its box.
+		const misfit = ( image: HTMLImageElement ) => serverSized( image ) && image.style.width.endsWith( 'px' ) && Math.abs( parseFloat( image.style.width ) - image.closest< HTMLElement >( 'wow-image' )!.offsetWidth ) > 1;
+		const images = [ ...document.querySelectorAll< HTMLImageElement >( 'wow-image img' ) ].filter( ( image ) => ( waiting( image ) || misfit( image ) ) && image.checkVisibility() );
+		const scrolled = new Map< Element, { left: number; top: number } >();
+		const end = performance.now() + totalMs;
+		for ( const image of images ) {
+			if ( performance.now() >= end ) break;
+			for ( let box = image.parentElement; box && box !== document.scrollingElement; box = box.parentElement ) {
+				if ( ! scrolled.has( box ) ) scrolled.set( box, { left: box.scrollLeft, top: box.scrollTop } );
+			}
+			image.scrollIntoView( { block: 'center', behavior: 'instant' } );
+			const deadline = Math.min( end, performance.now() + imageMs );
+			const resizing = misfit( image );
+			while ( ( waiting( image ) || ( resizing && serverSized( image ) ) || ( image.isConnected && ! image.complete ) ) && performance.now() < deadline ) await new Promise( ( resolve ) => setTimeout( resolve, 50 ) );
+		}
+		for ( const [ box, { left, top } ] of scrolled ) {
+			if ( box.scrollLeft !== left || box.scrollTop !== top ) box.scrollTo( { left, top, behavior: 'instant' } );
+		}
+		return images.length;
+	}, { placeholder: WIX_BLUR_PLACEHOLDER.source, imageMs: PLACEHOLDER_IMAGE_TIMEOUT_MS, totalMs: PLACEHOLDER_IMAGES_TIMEOUT_MS } );
+}
+
+const WIX_UNREVEALED_IMAGE = /(<wow-image\b[^>]*\sdata-animate-blur\b[^>]*>\s*(?:<picture\b[^>]*>\s*(?:<source\b[^>]*>\s*)*)?<img\b)([^>]*)(?=>)/g;
+
+/**
+ * Reveal the images whose fade-in had not finished when the page was stored.
+ *
+ * Wix blurs a `data-animate-blur` image in CSS until its runtime marks the
+ * loaded file with `data-load-done`. The stored page has no runtime, so an
+ * image without that mark would stay blurred with its real file in place.
+ */
+export function revealWixLoadedImages( html: string ): string {
+	if ( ! html.includes( 'data-animate-blur' ) ) return html;
+	return html.replace( WIX_UNREVEALED_IMAGE, ( match, head: string, attributes: string ) => {
+		const src = /\ssrc="([^"]*)"/.exec( attributes )?.[ 1 ];
+		if ( ! src || /\sdata-load-done\b/.test( attributes ) || WIX_BLUR_PLACEHOLDER.test( decodeAttribute( src ) ) ) return match;
+		return `${ head } data-load-done=""${ attributes }`;
 	} );
 }
 
@@ -349,5 +426,5 @@ export async function normalizeWixImageGeometry( page: Page ): Promise< number >
 		[ ...document.querySelectorAll( selector ) ].map( host => host.getAttribute( 'data-image-info' ) ), WIX_IMAGE_HOST );
 	const declared = infos.map( info => ( { info, geometry: wixImageGeometry( info ) } ) );
 	if ( ! declared.some( entry => entry.geometry ) ) return 0;
-	return page.evaluate( applyWixImageGeometry, { selector: WIX_IMAGE_HOST, declared } );
+	return page.evaluate( applyWixImageGeometry, { selector: WIX_IMAGE_HOST, viewportBackground: WIX_VIEWPORT_BACKGROUND, declared } );
 }

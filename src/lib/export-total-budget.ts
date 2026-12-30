@@ -1,4 +1,5 @@
 import { WebsiteInventory } from './website-inventory.js';
+import { isEmbeddedDocumentPath } from './embedded-document-path.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { extname, join, posix } from 'node:path';
 import type { RouteDiagnostic } from './capture-export-routes.js';
@@ -106,6 +107,16 @@ export function resolveExportTotalBudget( limits: { maxTotalBytes?: number; maxF
 	};
 }
 
+const MAX_PORTABLE_MEDIA_TOTAL_BYTES = 160 * 1024 * 1024;
+
+/** The initial media allowance, before export makes room for other website files. */
+export function resolvePortableMediaTotalBytes( limits: Parameters< typeof resolveExportTotalBudget >[0] & { portableMediaTotalBytes?: number } = {}, budget = resolveExportTotalBudget( limits ) ): number {
+	// An explicit total budget lets media spend the whole allowance after reserves.
+	return Math.max( 0, Math.floor( limits.portableMediaTotalBytes ?? (
+		limits.maxTotalBytes !== undefined ? budget.maxTotalBytes - budget.reservedBytes : MAX_PORTABLE_MEDIA_TOTAL_BYTES
+	) ) );
+}
+
 export function assetExceedsTotalBudget( url: string, bytes: number, budget: ExportTotalBudget ): RouteDiagnostic {
 	return {
 		code: ASSET_EXCEEDS_TOTAL_BUDGET, url, unit: 'asset', severity: 'warning',
@@ -173,6 +184,8 @@ export interface ExportBudgetPlan {
 	withinBudget: boolean;
 	/** Exclusions for the next generation; undefined when nothing more can be dropped. */
 	next?: ExportBudgetExclusions;
+	/** The next exclusions can be applied to the existing website without rebuilding it. */
+	boxTreesOnly?: boolean;
 }
 
 const TEXT_EXTENSIONS = new Set( [ '.html', '.htm', '.css', '.js', '.mjs', '.cjs', '.json', '.webmanifest', '.svg', '.xml', '.txt', '.map' ] );
@@ -232,7 +245,7 @@ function referenceClosure( root: string, files: ReadonlyMap< string, WebsiteFile
 	for ( const path of queue ) reached.add( path );
 	while ( queue.length ) {
 		const path = queue.shift()!;
-		if ( ! TEXT_EXTENSIONS.has( extname( path ).toLowerCase() ) ) continue;
+		if ( isEmbeddedDocumentPath( path ) || ! TEXT_EXTENSIONS.has( extname( path ).toLowerCase() ) ) continue;
 		let names = namesOf.get( path );
 		if ( ! names ) {
 			names = referencedNames( readFileSync( join( websiteDir, path ), 'utf8' ) );
@@ -265,7 +278,7 @@ function redundantRenditionDrops( input: ExportBudgetPlanInput, filesByPath: Rea
 	const droppableByPath = new Map( input.assets.map( asset => [ asset.path, asset ] ) );
 	const scanned: Array< { lists: RenditionCandidateList[]; remainder: string } > = [];
 	for ( const [ path ] of filesByPath ) {
-		if ( ! RENDITION_SCAN_EXTENSIONS.has( extname( path ).toLowerCase() ) ) continue;
+		if ( isEmbeddedDocumentPath( path ) || ! RENDITION_SCAN_EXTENSIONS.has( extname( path ).toLowerCase() ) ) continue;
 		let content: string;
 		try {
 			content = readFileSync( join( websiteDir, path ), 'utf8' );
@@ -431,6 +444,7 @@ export function planExportBudget( input: ExportBudgetPlanInput ): ExportBudgetPl
 		}
 	}
 
+	let needsBuild = progressed;
 	// Optional geometry evidence ranks below every unique content asset and route.
 	const droppedPaths = new Set< string >();
 	for ( const { path, bytes } of measured.files.filter( file => isBoxTreeSidecar( file.path ) && ! next.boxTrees.has( file.path ) )
@@ -444,7 +458,7 @@ export function planExportBudget( input: ExportBudgetPlanInput ): ExportBudgetPl
 	}
 
 	const assets = input.assets
-		.filter( asset => files.has( asset.path ) && ! entryNeeds.has( asset.path ) && asset.sourceUrls.some( url => ! next.assets.has( url ) && ! next.renditions.has( url ) ) )
+		.filter( asset => files.has( asset.path ) && ( ! entryNeeds.has( asset.path ) || isEmbeddedDocumentPath( asset.path ) ) && asset.sourceUrls.some( url => ! next.assets.has( url ) && ! next.renditions.has( url ) ) )
 		.map( asset => ( { ...asset, bytes: files.get( asset.path )!.bytes, rank: assetRank( asset.path ) } ) )
 		.sort( ( a, b ) => a.rank.font - b.rank.font || b.bytes - a.bytes || a.rank.kind - b.rank.kind || compare( a.path, b.path ) );
 	for ( const asset of assets ) {
@@ -453,7 +467,7 @@ export function planExportBudget( input: ExportBudgetPlanInput ): ExportBudgetPl
 		droppedPaths.add( asset.path );
 		excessBytes -= asset.bytes;
 		excessFiles -= 1;
-		progressed = true;
+		needsBuild = progressed = true;
 	}
 
 	if ( ! satisfied() ) {
@@ -478,7 +492,7 @@ export function planExportBudget( input: ExportBudgetPlanInput ): ExportBudgetPl
 			next.routes.set( route.url, bytes );
 			excessBytes -= bytes;
 			excessFiles -= count;
-			progressed = true;
+			needsBuild = progressed = true;
 		}
 	}
 	// The media plan's own selection, not every file it shares a directory with.
@@ -486,7 +500,7 @@ export function planExportBudget( input: ExportBudgetPlanInput ): ExportBudgetPl
 	const droppedMedia = planned.filter( path => droppedPaths.has( path ) || renditionDroppedPaths.has( path ) );
 	const bytesOf = ( paths: string[] ) => paths.reduce( ( sum, path ) => sum + files.get( path )!.bytes, 0 );
 	if ( droppedMedia.length ) next.mediaBytes = bytesOf( planned ) - bytesOf( droppedMedia );
-	return { ...result, withinBudget: false, ...( progressed ? { next } : {} ) };
+	return { ...result, withinBudget: false, ...( progressed ? { next, boxTreesOnly: ! needsBuild && ! droppedMedia.length } : {} ) };
 }
 
 /** What `website/` weighs now, against the budget: the receipt's `exportBudget.final`. */

@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { join, resolve } from 'node:path';
 import { load } from 'cheerio';
 import { expect, it } from 'vitest';
+import { useShippedSettleWindows } from '../../../test/settle-windows.js';
 import { captureWebsite } from '../capture.js';
 import { BOX_TREE_STYLES, NODE_ID_ATTRIBUTE } from './box-tree.js';
 import { scriptlessHash } from './scriptless-hash.js';
@@ -12,6 +13,7 @@ import { BOX_TREE_SCHEMA } from '../diagnostics/schemas.js';
 
 // One public capture (~20 seconds). Optional consumer checkout enables the actual PHP intake assertion.
 it.skipIf(process.env.SKIP_BROWSER_TESTS)('publishes complete source-bound box trees for builder routes', async () => {
+	useShippedSettleWindows();
 	const fixture = `<!doctype html><html><head><meta charset="utf-8"><title>Builder</title><link rel="stylesheet" title="wsite-theme-css" href="/theme.css"><style>
 		.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;position:relative}
 		img{width:100px;height:80px;mask:linear-gradient(black,transparent)}

@@ -201,6 +201,15 @@ export class ManifestQueue {
     return p;
   }
 
+  /** Forget a route's failures: a later attempt replaces them. */
+  dropFailures(url: string): Promise<void> {
+    const p = this.chain.then(() => {
+      this.failures = this.failures.filter((failure) => failure.url !== url);
+    });
+    this.chain = p;
+    return p;
+  }
+
   /** Lookup an existing entry by URL (used to reuse slug on resume). */
   getEntry(url: string): ManifestEntry | undefined {
     return this.manifest.entries[url];

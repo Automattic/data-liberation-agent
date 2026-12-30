@@ -4,7 +4,7 @@ import { chromium } from 'playwright';
 import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { CapturedResourceStore } from './resource-capture.js';
-import { createSourceContext } from '../browser-kit/source-identity.js';
+import { BROWSER_IMAGE_ACCEPT, createSourceContext } from '../browser-kit/source-identity.js';
 import { attributeSourceDevice, attributeSourcePhase, attributeSourceReplay } from '../browser-kit/source-traffic.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
 
@@ -55,7 +55,8 @@ it.skipIf(skipBrowser)('replays immutable prefetches across routes and identitie
           await page.route('**/*', async route => {
             const request = route.request();
             types.set(new URL(request.url()).pathname, request.resourceType());
-            const headers = request.headers();
+            // Images go out with DLA's own Accept header, as in installResourceReplay.
+            const headers: Record<string, string> = { ...request.headers(), ...(request.resourceType() === 'image' ? { accept: BROWSER_IMAGE_ACCEPT } : {}) };
             const replay = request.method() === 'GET' && !headers.range && !headers.authorization
               ? store.getReplayableResponse(request.url(), request.resourceType(), headers, outcome => {
                 if (request.resourceType() !== 'document') attributeSourceReplay(context, request, outcome);

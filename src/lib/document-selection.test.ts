@@ -6,6 +6,7 @@ import { Session } from 'node:inspector/promises';
 import { chromium, devices, type Page } from 'playwright';
 import * as cheerio from 'cheerio';
 import { exportWebsiteCapture } from './capture-export.js';
+import { wireCapturedDialogs } from './static-dialogs.js';
 import { startStaticServer } from './static-server.js';
 import { assembleDeviceDocuments, installDeviceSelection, type DeviceDocumentSelection } from './document-selection.js';
 
@@ -270,6 +271,48 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'portable source-o
 		}
 	} );
 
+	it( 'gives a popup both devices share the styles of the device that shows it', async ( { newPage } ) => {
+		const phoneSelection = { ...selection, documents: [ 'desktop', 'mobile' ], rules: [ { userAgent: 'iPhone', document: 'mobile' } ] };
+		const source = '<!doctype html><html><head><meta name="viewport" content="width=device-width"></head><body><main id="page"><button id="join">Join</button></main></body></html>';
+		const assembly = assembleDeviceDocuments( { desktop: source, mobile: source }, phoneSelection );
+		const popup = ( device: string, css: string ) => ( {
+			status: 'captured' as const, trigger: { id: 'join', selector: '#join', tag: 'button', label: 'Join', ariaHaspopup: 'dialog', dataBindings: {} },
+			dialog: { selector: '#signup', tag: 'div', ariaModal: true, html: '<div id="signup">Form</div>', htmlBytes: 27, htmlTruncated: false, css, device },
+		} );
+		const wired = wireCapturedDialogs( installDeviceSelection( assembly.html, assembly ), [ popup( 'desktop', '#signup{width:700px}' ), popup( 'mobile', '#signup{width:280px}' ) ] );
+		for ( const [ userAgent, width ] of [ [ 'NeutralDesktop', 700 ], [ 'Neutral iPhone', 280 ] ] as const ) {
+			const page = await newPage( { userAgent, viewport: { width: 1024, height: 900 } } );
+			await page.setContent( wired );
+			await page.locator( '#join' ).click();
+			expect( ( await page.locator( '#signup' ).boundingBox() )?.width, userAgent ).toBe( width );
+			// Styles only one device recorded still reach the other.
+			await page.setContent( wireCapturedDialogs( installDeviceSelection( assembly.html, assembly ), [ popup( 'mobile', '#signup{width:280px}' ) ] ) );
+			await page.locator( '#join' ).click();
+			expect( ( await page.locator( '#signup' ).boundingBox() )?.width, userAgent ).toBe( 280 );
+			await page.close();
+		}
+
+		// The one shared form keeps each device's own placement of its fields.
+		const field = ( id: string, area: string ) => `<div style="grid-area:${ area }"><label for="${ id }">${ id }</label><input id="${ id }" name="${ id }" style="display:block;width:100%;box-sizing:border-box"></div>`;
+		const row = ( cells: string ) => `<div style="display:grid;grid-template-columns:repeat(12,minmax(0,1fr))">${ cells }</div>`;
+		const form = ( rows: string ) => `<div id="signup" style="width:240px"><form id="order"><div>${ rows }</div></form></div>`;
+		const formPopup = ( device: string, html: string ) => {
+			const state = popup( device, '' );
+			return { ...state, dialog: { ...state.dialog, html, htmlBytes: html.length } };
+		};
+		const wide = form( row( field( 'first', '1 / 1 / span 1 / span 6' ) + field( 'last', '1 / 7 / span 1 / span 6' ) ) );
+		const narrow = form( row( field( 'first', '1 / 1 / span 1 / span 12' ) ) + row( field( 'last', '1 / 1 / span 1 / span 12' ) ) );
+		// A phone form with a control of its own cannot share one: the panel stays as captured.
+		const longer = form( row( field( 'first', '1 / 1 / span 1 / span 12' ) ) + row( field( 'last', '1 / 1 / span 1 / span 12' ) ) + row( field( 'phone', '1 / 1 / span 1 / span 12' ) ) );
+		for ( const [ userAgent, phone, width ] of [ [ 'NeutralDesktop', narrow, 120 ], [ 'Neutral iPhone', narrow, 240 ], [ 'Neutral iPhone', longer, 120 ] ] as const ) {
+			const page = await newPage( { userAgent, viewport: { width: 1024, height: 900 } } );
+			await page.setContent( wireCapturedDialogs( installDeviceSelection( assembly.html, assembly ), [ formPopup( 'desktop', wide ), formPopup( 'mobile', phone ) ] ) );
+			await page.locator( '#join' ).click();
+			expect( await page.locator( 'input' ).evaluateAll( nodes => nodes.map( node => [ ( node as HTMLInputElement ).name, node.getBoundingClientRect().width ] ) ), userAgent ).toEqual( [ [ 'first', width ], [ 'last', width ] ] );
+			await page.close();
+		}
+	} );
+
 	it( 'activates shared and device-only styles once for each selected identity', async ({ newPage }) => {
 		const assembly = assembleDeviceDocuments( {
 			desktop: sharedDocument( '.card{border-top:1px solid blue}' ), mobile: sharedDocument( '.card{border-top:2px solid blue}' ), tablet: sharedDocument( '.card{border-top:3px solid blue}' ),
@@ -292,6 +335,42 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'portable source-o
 			}
 		}
 	} );
+	it( 'states each learned width condition once and leaves no empty conditions behind', async ({ newPage }) => {
+		const boxes = Array.from( { length: 20 }, ( _, index ) => `[data-blocks-engine-capture-fluid-segment="desktop-${ index }"]` );
+		const rule = ( box: string, declaration: string ) => `:is(#data-blocks-engine-capture-fluid-specificity, ${ box }) { ${ declaration } !important; }`;
+		const learned = boxes.map( box => [ [ '(max-width:799px)', 40 ], [ '(min-width:800px)', 60 ] ].map( ( [ media, size ] ) =>
+			`@media ${ media } {\n${ rule( box, `width: ${ size }px` ) }\n}\n@media ${ media } {\n${ rule( box, `height: ${ Number( size ) / 2 }px` ) }\n}` ).join( '\n' ) ).join( '\n' );
+		const source = fixture( 'desktop' ).replace( '</head>', `<style data-blocks-engine-capture-fluid-rules>${ learned }</style><style>@media (min-width:1px){.box{color:red}}@layer base{}</style></head>` )
+			.replace( '</main>', `${ boxes.map( box => `<div class="box" ${ box.slice( 1, -1 ) }></div>` ).join( '' ) }</main>` );
+		const { html } = assembleDeviceDocuments( { desktop: source }, { ...selection, documents: [ 'desktop' ], rules: [] } );
+		const $ = cheerio.load( html );
+		const css = $( 'style[data-blocks-engine-capture-fluid-rules]' ).text();
+		expect( css.match( /@media/g ) ).toHaveLength( 2 );
+		expect( $( 'style' ).text() ).not.toMatch( /@media[^{]*\{\s*\}/ );
+		expect( $( 'style' ).text() ).toContain( '@layer base' );
+		const page = await newPage( {} );
+		await page.setContent( html.replaceAll( 'media="not all"', '' ) );
+		for ( const [ viewport, size ] of [ [ 700, [ 40, 20 ] ], [ 900, [ 60, 30 ] ] ] as const ) {
+			await page.setViewportSize( { width: viewport, height: 600 } );
+			expect( await page.locator( '.box' ).evaluateAll( nodes => nodes.map( node => [ node.getBoundingClientRect().width, node.getBoundingClientRect().height ] ) ) ).toEqual( boxes.map( () => size ) );
+		}
+	} );
+
+	it( 'gives a shared box the geometry each device learned for it', async ({ newPage }) => {
+		const source = ( key: string, segment: string, height: number ) => `<!doctype html><html><head><meta name="viewport" content="width=device-width"><style data-blocks-engine-capture-fluid-rules>@media (min-width:1px){:is(#data-blocks-engine-capture-fluid-specificity, [data-blocks-engine-capture-fluid-segment="${ segment }"]) { height: ${ height }px !important; }}</style></head><body class="${ key }"><main id="content"><p id="intro">Shared content</p><div id="gallery" data-blocks-engine-capture-fluid-segment="${ segment }"></div></main></body></html>`;
+		const { html, evidence } = assembleDeviceDocuments( { desktop: source( 'desktop', 'desktop-0', 60 ), mobile: source( 'mobile', 'mobile-4', 25 ) }, { ...selection, documents: [ 'desktop', 'mobile' ], rules: [ { userAgent: 'iPhone', document: 'mobile' } ] } );
+		expect( evidence!.devices.mobile!.outcome ).toBe( 'collapsed-identity-subset' );
+		expect( html ).not.toContain( 'capture-reconcile' );
+		const page = await newPage( {} );
+		for ( const [ key, height ] of [ [ 'desktop', 60 ], [ 'mobile', 25 ] ] as const ) {
+			const $ = cheerio.load( html );
+			$( 'html' ).attr( 'data-blocks-engine-capture-selected-document', key );
+			$( `style[data-blocks-engine-capture-device-style="${ key }"]` ).removeAttr( 'media' );
+			await page.setContent( $.html() );
+			expect( await page.locator( '#gallery' ).evaluateAll( nodes => nodes.map( node => node.getBoundingClientRect().height ) ) ).toEqual( [ height ] );
+		}
+	} );
+
 	it( 'preserves class-only body box styling on the real selected body', async ({ newPage }) => {
 		const decorate = ( html: string, key: string ) => {
 			const $ = cheerio.load( html );

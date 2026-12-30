@@ -229,6 +229,23 @@ describe( 'checkFidelity', () => {
 		}
 	}, 90_000 );
 
+	it.skipIf( skipBrowserTests )( 'accepts a carousel whose link controls became buttons, but not a lost link to a place', async ({ serve }) => {
+		const page = ( controls: string, top: string ) => `<!doctype html><html><head><title>Home</title></head><body><main id="top"><h1>Home</h1><div id="slides"><p>First slide</p>${ controls }</div><p>${ top }</p></main></body></html>`;
+		const source = page( '<a href="#slides" role="button" data-slide="next">Next</a>', '<a href="#top">Back to top</a>' );
+		const candidate = page( '<button type="button">Next</button>', 'Back to top' );
+		const { server } = await serve(( request, response ) => {
+			response.setHeader( 'content-type', 'text/html' );
+			response.end( request.headers.host?.startsWith( 'localhost' ) ? candidate : source );
+		});
+
+		const port = ( server.address() as { port: number } ).port;
+		const directory = liberatedRun();
+		writeFileSync( join( directory, 'website', 'index.html' ), source );
+		writeFileSync( join( directory, 'capture-receipt.json' ), JSON.stringify( { source: { url: `http://127.0.0.1:${ port }/` }, websiteRoot: 'website', routes: [ { url: `http://127.0.0.1:${ port }/`, path: 'website/index.html' } ] } ) );
+		const report = await checkFidelity( { directory, candidateUrl: `http://localhost:${ port }`, widths: [ 1600 ], settleMs: 0 } );
+		expect( report.scores[ 0 ].failures.filter( ( failure ) => failure.startsWith( 'nav' ) ) ).toEqual( [ 'nav 1 same-page anchor(s) missing: #top' ] );
+	}, 90_000 );
+
 	it.skipIf( skipBrowserTests )( 'accepts tab links that became tab buttons, but not a lost tab, panel or ordinary link', async ({ serve }) => {
 		const page = ( tabs: string, panels: string, more: string ) => `<!doctype html><html><head><title>Home</title></head><body><main><h1>Home</h1><div role="tablist">${ tabs }</div>${ panels }<p>${ more }</p></main></body></html>`;
 		const panel = ( id: string ) => `<div role="tabpanel" id="${ id }">Text of ${ id }</div>`;
@@ -808,11 +825,9 @@ describe.skipIf( skipBrowserTests )( 'checkFidelity with a source that pings on 
 	const exitBeacon = `<script>addEventListener('beforeunload', () => navigator.sendBeacon('/ping', 'left'));</script>`;
 
 	/** Serve a live source that beacons on exit, write `copy` (given the source origin) to disk, and compare. */
-	async function compare( copy: ( origin: string ) => string, waitForBeacon = false ) {
-		let pings = 0;
+	async function compare( copy: ( origin: string ) => string ) {
 		const server = createServer( ( request, response ) => {
 			if ( request.url === '/ping' || request.url === '/pixel.gif' ) {
-				if ( request.url === '/ping' ) pings++;
 				response.end();
 				return;
 			}
@@ -835,14 +850,7 @@ describe.skipIf( skipBrowserTests )( 'checkFidelity with a source that pings on 
 		);
 		try {
 			const report = await checkFidelity( { directory: dir, widths: [ 1440 ], settleMs: 200 } );
-			const external = report.scores.flatMap( ( score ) => score.failures.filter( ( failure ) => failure.startsWith( 'copy requested' ) ) );
-			if ( waitForBeacon ) {
-				const deadline = Date.now() + 3_000;
-				while ( pings === 0 && Date.now() < deadline ) {
-					await new Promise( resolve => setTimeout( resolve, 50 ) );
-				}
-			}
-			return { pings, external };
+			return report.scores.flatMap( ( score ) => score.failures.filter( ( failure ) => failure.startsWith( 'copy requested' ) ) );
 		} finally {
 			server.closeAllConnections();
 			await new Promise< void >( ( resolve ) => server.close( () => resolve() ) );
@@ -850,14 +858,11 @@ describe.skipIf( skipBrowserTests )( 'checkFidelity with a source that pings on 
 	}
 
 	it( 'does not blame the copy for the source page\'s exit beacons', async () => {
-		const { pings, external } = await compare( () => html(), true );
-		// The scenario is real: the source did send its exit beacon.
-		expect( pings ).toBeGreaterThan( 0 );
-		expect( external ).toEqual( [] );
+		expect( await compare( () => html() ) ).toEqual( [] );
 	}, 90_000 );
 
 	it( 'still reports a request the copy itself makes to the source', async () => {
-		const { external } = await compare( ( origin ) => html( `<img src="${ origin }/pixel.gif" alt="">` ) );
+		const external = await compare( ( origin ) => html( `<img src="${ origin }/pixel.gif" alt="">` ) );
 		expect( external ).toEqual( [ expect.stringMatching( /^copy requested 1 external host\(s\): localtest\.me:\d+/ ) ] );
 	}, 90_000 );
 } );

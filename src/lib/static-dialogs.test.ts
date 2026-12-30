@@ -88,6 +88,24 @@ describe( 'wireCapturedDialogs', () => {
 		expect( $( 'button' ).attr( 'aria-controls' ) ).toBe( $( 'nav' ).attr( 'id' ) );
 		expect( portable ).not.toContain( 'data-blocks-engine-capture-source-selector' );
 	} );
+	it( 'adopts the renamed resting panel of a reconciled device instead of duplicating it', () => {
+		const menu = ( id: string, gate = '' ) => `<button id="open" ${ gate }>Open Menu</button><section><div id="${ id }" ${ gate } role="dialog" aria-modal="true" tabindex="-1" hidden><p>Closed menu</p></div></section>`;
+		const state: CapturedDialogInteraction = {
+			...captured,
+			trigger: { ...captured.trigger, id: 'open', selector: '#open' },
+			dialog: { ...captured.dialog!, id: 'menu', device: 'mobile', presentation: 'modal', html: '<div id="menu" role="dialog" aria-modal="true" tabindex="-1"><p>Opened menu</p></div>' },
+		};
+		const $ = cheerio.load( wireCapturedDialogs( menu( 'menu--data-blocks-engine-capture-mobile', 'data-blocks-engine-capture-device-only="mobile"' ), [ state ] ) );
+		const separate = cheerio.load( wireCapturedDialogs( `<div class="data-blocks-engine-capture-mobile-document">${ menu( 'menu' ) }</div>`, [ state ] ) );
+		expect( $( '#open' ).attr( 'aria-controls' ) ).toBe( separate( '#open' ).attr( 'aria-controls' ) );
+		const panel = $( '[data-blocks-engine-capture-dialog-panel]' );
+		expect( panel.children( '[role="dialog"]' ) ).toHaveLength( 1 );
+		expect( panel.text() ).toBe( 'Closed menu' );
+		expect( $( '#menu--data-blocks-engine-capture-mobile' ) ).toHaveLength( 1 );
+		expect( $( 'section' ).children() ).toHaveLength( 0 );
+		expect( JSON.parse( $( '#open' ).attr( 'data-blocks-engine-capture-dialog-panel-state' )! ).html ).toContain( 'Opened menu' );
+	} );
+
 	it( 'removes unused source selectors when no dialogs were captured', () => {
 		const portable = wireCapturedDialogs( '<html><body><nav data-blocks-engine-capture-source-selector="body > nav">Menu</nav></body></html>', [] );
 		expect( portable ).not.toContain( 'data-blocks-engine-capture-source-selector' );

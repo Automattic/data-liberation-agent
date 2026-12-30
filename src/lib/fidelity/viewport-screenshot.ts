@@ -1,4 +1,4 @@
-import type { Page } from 'playwright';
+import type { CDPSession, Page } from 'playwright';
 import { PNG } from 'pngjs';
 import { holdVideoFrames } from './video-hold.js';
 
@@ -6,6 +6,21 @@ import { holdVideoFrames } from './video-hold.js';
 const PIN_RELOAD_TIMEOUT_MS = 5_000;
 
 /** A full-page frame and the whole number its raster's density was divided by. */
+/** Sessions left open by full-page rasters, which still hold that raster's emulation. */
+const rasterSessions = new WeakMap<Page, CDPSession[]>();
+
+/**
+ * Resize a page that may already have been rastered. After a navigation the
+ * emulation of the session attached last wins, so a raster session left open
+ * would return the page to the size it was rastered at (#3137).
+ */
+export async function setObservationViewport( page: Page, viewport: { width: number; height: number } ): Promise<void> {
+	const sessions = rasterSessions.get( page ) ?? [];
+	rasterSessions.delete( page );
+	for ( const session of sessions ) await session.detach();
+	await page.setViewportSize( viewport );
+}
+
 export interface FullPageRaster { png: Buffer; reduction: number }
 
 export async function captureFullPageScreenshot( page: Page, excludedMotion: string[] = [], mobile = false ): Promise<Buffer> {
@@ -103,6 +118,11 @@ export async function captureFullPageRaster( page: Page, excludedMotion: string[
 	// starts every transition the flipped rules declare: the raster would catch
 	// a header partway between its two sizes. Hold transitions off for this frame.
 	//
+	// It can also hide an element and show it again (a phone copy beside a desktop
+	// copy), which starts its CSS animations over: a header that faded in at load
+	// would be caught invisible. An animation that has already ended is held at
+	// its end by a delay in the past; one still running is left to the page.
+	//
 	// It also begins with a page of 1x1px. A carousel whose slides are sized by
 	// the page then has next to nothing to scroll, and Chromium moves it back to
 	// its start and leaves it there. At that size only, keep the content of every
@@ -110,7 +130,9 @@ export async function captureFullPageRaster( page: Page, excludedMotion: string[
 	const held = await page.evaluateHandle( () => {
 		const sheet = new CSSStyleSheet();
 		const mark = 'data-lib-raster-scrolled';
+		const ended = { '': 'data-lib-raster-ended', '::before': 'data-lib-raster-ended-before', '::after': 'data-lib-raster-ended-after' };
 		sheet.replaceSync( `*,*::before,*::after,*::backdrop{transition:none!important}
+			${ Object.entries( ended ).map( ( [ pseudo, name ] ) => `[${ name }]${ pseudo }{animation-delay:-1e6s!important}` ).join( '' ) }
 			[${ mark }]{scroll-snap-type:none!important;overflow-anchor:none!important}
 			@media (max-width:1px){
 				[${ mark }] *{min-width:100000px!important;min-height:100000px!important}
@@ -118,125 +140,134 @@ export async function captureFullPageRaster( page: Page, excludedMotion: string[
 			}` );
 		const roots: ( Document | ShadowRoot )[] = [ document ];
 		const scrolled: Element[] = [];
+		const finished: { element: Element; name: string }[] = [];
 		for ( const root of roots ) {
 			for ( const element of root.querySelectorAll( '*' ) ) {
 				if ( element.shadowRoot ) roots.push( element.shadowRoot );
+				for ( const [ pseudo, name ] of Object.entries( ended ) ) {
+					const style = getComputedStyle( element, pseudo || null );
+					if ( ! style.animationName || style.animationName === 'none' || style.animationIterationCount.includes( 'infinite' ) || ( style.getPropertyValue( 'animation-timeline' ) || 'auto' ).split( ',' ).some( timeline => timeline.trim() !== 'auto' ) ) continue;
+					// An animation that ended without a fill is no longer listed at all.
+					const active = element.getAnimations( { subtree: true } ).some( animation => animation instanceof CSSAnimation && animation.playState !== 'finished' &&
+						( animation.effect as KeyframeEffect ).target === element && ( ( animation.effect as KeyframeEffect ).pseudoElement ?? '' ) === pseudo );
+					if ( ! active ) finished.push( { element, name } );
+				}
 				if ( element !== document.scrollingElement && ( element.scrollLeft || element.scrollTop ) ) scrolled.push( element );
 			}
 			root.adoptedStyleSheets = [ ...root.adoptedStyleSheets, sheet ];
 		}
 		for ( const element of scrolled ) element.setAttribute( mark, '' );
-		return { roots, sheet, scrolled, mark };
+		for ( const { element, name } of finished ) element.setAttribute( name, '' );
+		return { roots, sheet, scrolled, mark, finished };
 	} );
 	const unrenderedNoscript = await page.evaluateHandle( () => [ ...document.querySelectorAll<HTMLElement>( 'noscript' ) ]
 		.filter( element => ! element.getClientRects().length )
 		.map( element => ( { element, display: element.style.getPropertyValue( 'display' ), priority: element.style.getPropertyPriority( 'display' ) } ) ) );
 	try {
+		await repaintCurrentLayout( page );
+		// Never detached: that would drop the emulation declared below from the page
+		// itself. The session closes with the page, or when the page is resized.
 		const session = await page.context().newCDPSession( page );
-		try {
-			// A phone page can be left zoomed in: Wix, for one, briefly declares an
-			// initial-scale taken from the screen, and the zoom outlives it. A page
-			// that declares none loads zoomed out to its whole width (Chromium clamps
-			// the scale to that), so return there. A declared scale is the page's own.
-			if ( mobile && await page.evaluate( () => ! [ ...document.querySelectorAll<HTMLMetaElement>( 'meta[name="viewport" i]' ) ].some( meta => /initial-scale/i.test( meta.content ) ) ) ) {
-				await session.send( 'Emulation.setPageScaleFactor', { pageScaleFactor: 0.01 } );
-			}
-			const metrics = await session.send( 'Page.getLayoutMetrics' );
-			const viewport = page.viewportSize()!;
-			const scale = viewport.width / metrics.cssVisualViewport.clientWidth;
-			// Emulation belongs to the CDP session that set it. A beyond-viewport
-			// capture in this one would lay a phone page out as a desktop page of
-			// the clip's width: no viewport meta, a classic scrollbar. Declare the
-			// phone here too, so the raster keeps the visitor's layout.
-			if ( mobile ) {
-				const screen = await page.evaluate( () => ( { width: window.screen.width, height: window.screen.height, density: devicePixelRatio } ) );
-				const portrait = screen.height >= screen.width;
-				await session.send( 'Emulation.setDeviceMetricsOverride', {
-					...viewport, deviceScaleFactor: screen.density, mobile: true, screenWidth: screen.width, screenHeight: screen.height,
-					screenOrientation: portrait ? { type: 'portraitPrimary', angle: 0 } : { type: 'landscapePrimary', angle: 90 },
-				} );
-			}
-			// Disabling scripting also makes Chromium lay out <noscript>, so a
-			// fallback the visitor never sees would paint in this raster only.
-			// Keep every <noscript> that rendered nothing before the toggle unrendered.
-			await unrenderedNoscript.evaluate( entries => { for ( const { element } of entries ) element.style.setProperty( 'display', 'none', 'important' ); } );
-			const clip = { x: 0, y: 0, width: metrics.cssVisualViewport.clientWidth, height: Math.max( metrics.cssContentSize.height, metrics.cssVisualViewport.clientHeight ), scale };
-			// The frame is stored at one pixel per viewport pixel; a phone's density
-			// is dropped below. On a tall page that density alone can take the raster
-			// past what Chromium paints, so give up only as much of it as needed.
-			const density = await page.evaluate( () => devicePixelRatio );
-			const pixels = clip.width * clip.height * ( scale * density ) ** 2;
-			const mostReduction = Math.max( 1, Math.floor( density ) );
-			const reductionFor = ( limit: number ) => Math.max( 1, Math.min( mostReduction, Math.ceil( Math.sqrt( pixels / limit ) ) ) );
-			let reduction = Math.max( Math.min( mostReduction, requested ?? reductionFor( MAX_RASTER_PIXELS ) ), reductionFor( MAX_FRAME_PIXELS ) );
-			// failure-class: operational
-			if ( pixels / reduction ** 2 >= MAX_FRAME_PIXELS ) throw new Error( `Page is too large to capture: ${ Math.round( clip.width ) }x${ Math.round( clip.height ) }` );
-			const parts = verticalParts( clip.height, scale * density / reduction, viewport.width * density / reduction );
-			// Chromium temporarily changes the viewport to paint beyond it. Keep
-			// responsive callbacks from committing that transient layout to the DOM.
-			await session.send( 'Emulation.setScriptExecutionDisabled', { value: true } );
-			// On a heavy page under load that relayout can also leave some tiles
-			// painted at the transient size although the document never changed. Such
-			// a raster does not reproduce; the settled one does. Accept the first
-			// raster a consecutive capture agrees with, otherwise the most frequent.
-			const rasters: PNG[] = [];
-			try {
-				for ( const part of parts ) {
-					const attempts: string[] = [];
-					let refusals = 0;
-					while ( attempts.length < FULL_PAGE_CAPTURE_ATTEMPTS ) {
-						// Frame callbacks do not run while scripting is off, so wait here.
-						if ( attempts.length ) await new Promise( resolve => setTimeout( resolve, 50 ) );
-						try {
-							attempts.push( ( await session.send( 'Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: true, clip: { ...clip, ...part, scale: scale / reduction } } ) ).data );
-						} catch ( error ) {
-							// A host short of memory refuses rasters below Chromium's own
-							// limit. Give up more density before giving up the page;
-							// rasters of another density cannot agree with these. With
-							// none left to give, or parts already cut for this density,
-							// wait for the host to free memory.
-							if ( ! /capture screenshot|too large/i.test( String( error ) ) ) throw error;
-							if ( parts.length === 1 && reduction < mostReduction ) reduction++;
-							else if ( refusals++ < REFUSED_RASTER_RETRIES ) await new Promise( resolve => setTimeout( resolve, REFUSED_RASTER_WAIT_MS ) );
-							else throw error;
-							attempts.length = 0;
-							continue;
-						}
-						if ( attempts.at( -1 ) === attempts.at( -2 ) ) break;
-					}
-					const settled = attempts.at( -1 ) === attempts.at( -2 ) ? attempts.at( -1 )! : mostFrequent( attempts );
-					rasters.push( PNG.sync.read( Buffer.from( settled, 'base64' ) ) );
-				}
-			} finally {
-				await session.send( 'Emulation.setScriptExecutionDisabled', { value: false } );
-			}
-			const rasterWidth = rasters[ 0 ]!.width;
-			const rasterHeight = rasters.reduce( ( total, raster ) => total + raster.height, 0 );
-			// CDP rounds fractional emulated screen clips to device pixels.
-			const height = Math.round( rasterHeight * viewport.width / rasterWidth );
-			const normalized = new PNG( { width: viewport.width, height } );
-			for ( let y = 0, index = 0, top = 0; y < height; y++ ) {
-				const row = Math.min( rasterHeight - 1, Math.floor( y * rasterHeight / height ) );
-				while ( row - top >= rasters[ index ]!.height ) top += rasters[ index++ ]!.height;
-				const raster = rasters[ index ]!;
-				for ( let x = 0; x < viewport.width; x++ ) {
-					const source = ( ( row - top ) * rasterWidth + Math.min( rasterWidth - 1, Math.floor( x * rasterWidth / viewport.width ) ) ) * 4;
-					raster.data.copy( normalized.data, ( y * viewport.width + x ) * 4, source, source + 4 );
-				}
-			}
-			return { png: PNG.sync.write( normalized ), reduction };
-		} finally {
-			// Detaching drops the phone emulation from the page itself; that
-			// session closes with the page instead.
-			if ( ! mobile ) await session.detach();
+		rasterSessions.set( page, [ ...rasterSessions.get( page ) ?? [], session ] );
+		// A phone page can be left zoomed in: Wix, for one, briefly declares an
+		// initial-scale taken from the screen, and the zoom outlives it. A page
+		// that declares none loads zoomed out to its whole width (Chromium clamps
+		// the scale to that), so return there. A declared scale is the page's own.
+		if ( mobile && await page.evaluate( () => ! [ ...document.querySelectorAll<HTMLMetaElement>( 'meta[name="viewport" i]' ) ].some( meta => /initial-scale/i.test( meta.content ) ) ) ) {
+			await session.send( 'Emulation.setPageScaleFactor', { pageScaleFactor: 0.01 } );
 		}
+		const metrics = await session.send( 'Page.getLayoutMetrics' );
+		const viewport = page.viewportSize()!;
+		const scale = viewport.width / metrics.cssVisualViewport.clientWidth;
+		// Emulation belongs to the CDP session that set it. A beyond-viewport
+		// capture in this one would lay a phone page out as a desktop page of
+		// the clip's width (no viewport meta, a classic scrollbar), and any page
+		// on headless Chromium's own 800x600 screen, so device-size conditions
+		// would match that no visitor of this profile meets. Declare the profile
+		// here too, so the raster keeps the visitor's layout.
+		const screen = await page.evaluate( () => ( { width: window.screen.width, height: window.screen.height, density: devicePixelRatio } ) );
+		const portrait = screen.height >= screen.width;
+		await session.send( 'Emulation.setDeviceMetricsOverride', {
+			...viewport, deviceScaleFactor: screen.density, mobile, screenWidth: screen.width, screenHeight: screen.height,
+			...( mobile ? { screenOrientation: portrait ? { type: 'portraitPrimary' as const, angle: 0 } : { type: 'landscapePrimary' as const, angle: 90 } } : {} ),
+		} );
+		// Disabling scripting also makes Chromium lay out <noscript>, so a
+		// fallback the visitor never sees would paint in this raster only.
+		// Keep every <noscript> that rendered nothing before the toggle unrendered.
+		await unrenderedNoscript.evaluate( entries => { for ( const { element } of entries ) element.style.setProperty( 'display', 'none', 'important' ); } );
+		const clip = { x: 0, y: 0, width: metrics.cssVisualViewport.clientWidth, height: Math.max( metrics.cssContentSize.height, metrics.cssVisualViewport.clientHeight ), scale };
+		// The frame is stored at one pixel per viewport pixel; a phone's density
+		// is dropped below. On a tall page that density alone can take the raster
+		// past what Chromium paints, so give up only as much of it as needed.
+		const { density } = screen;
+		const pixels = clip.width * clip.height * ( scale * density ) ** 2;
+		const mostReduction = Math.max( 1, Math.floor( density ) );
+		const reductionFor = ( limit: number ) => Math.max( 1, Math.min( mostReduction, Math.ceil( Math.sqrt( pixels / limit ) ) ) );
+		let reduction = Math.max( Math.min( mostReduction, requested ?? reductionFor( MAX_RASTER_PIXELS ) ), reductionFor( MAX_FRAME_PIXELS ) );
+		// failure-class: operational
+		if ( pixels / reduction ** 2 >= MAX_FRAME_PIXELS ) throw new Error( `Page is too large to capture: ${ Math.round( clip.width ) }x${ Math.round( clip.height ) }` );
+		const parts = verticalParts( clip.height, scale * density / reduction, viewport.width * density / reduction );
+		// Chromium temporarily changes the viewport to paint beyond it. Keep
+		// responsive callbacks from committing that transient layout to the DOM.
+		await session.send( 'Emulation.setScriptExecutionDisabled', { value: true } );
+		// On a heavy page under load that relayout can also leave some tiles
+		// painted at the transient size although the document never changed. Such
+		// a raster does not reproduce; the settled one does. Accept the first
+		// raster a consecutive capture agrees with, otherwise the most frequent.
+		const rasters: PNG[] = [];
+		try {
+			for ( const part of parts ) {
+				const attempts: string[] = [];
+				let refusals = 0;
+				while ( attempts.length < FULL_PAGE_CAPTURE_ATTEMPTS ) {
+					// Frame callbacks do not run while scripting is off, so wait here.
+					if ( attempts.length ) await new Promise( resolve => setTimeout( resolve, 50 ) );
+					try {
+						attempts.push( ( await session.send( 'Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: true, clip: { ...clip, ...part, scale: scale / reduction } } ) ).data );
+					} catch ( error ) {
+						// A host short of memory refuses rasters below Chromium's own
+						// limit. Give up more density before giving up the page;
+						// rasters of another density cannot agree with these. With
+						// none left to give, or parts already cut for this density,
+						// wait for the host to free memory.
+						if ( ! /capture screenshot|too large/i.test( String( error ) ) ) throw error;
+						if ( parts.length === 1 && reduction < mostReduction ) reduction++;
+						else if ( refusals++ < REFUSED_RASTER_RETRIES ) await new Promise( resolve => setTimeout( resolve, REFUSED_RASTER_WAIT_MS ) );
+						else throw error;
+						attempts.length = 0;
+						continue;
+					}
+					if ( attempts.at( -1 ) === attempts.at( -2 ) ) break;
+				}
+				const settled = attempts.at( -1 ) === attempts.at( -2 ) ? attempts.at( -1 )! : mostFrequent( attempts );
+				rasters.push( PNG.sync.read( Buffer.from( settled, 'base64' ) ) );
+			}
+		} finally {
+			await session.send( 'Emulation.setScriptExecutionDisabled', { value: false } );
+		}
+		const rasterWidth = rasters[ 0 ]!.width;
+		const rasterHeight = rasters.reduce( ( total, raster ) => total + raster.height, 0 );
+		// CDP rounds fractional emulated screen clips to device pixels.
+		const height = Math.round( rasterHeight * viewport.width / rasterWidth );
+		const normalized = new PNG( { width: viewport.width, height } );
+		for ( let y = 0, index = 0, top = 0; y < height; y++ ) {
+			const row = Math.min( rasterHeight - 1, Math.floor( y * rasterHeight / height ) );
+			while ( row - top >= rasters[ index ]!.height ) top += rasters[ index++ ]!.height;
+			const raster = rasters[ index ]!;
+			for ( let x = 0; x < viewport.width; x++ ) {
+				const source = ( ( row - top ) * rasterWidth + Math.min( rasterWidth - 1, Math.floor( x * rasterWidth / viewport.width ) ) ) * 4;
+				raster.data.copy( normalized.data, ( y * viewport.width + x ) * 4, source, source + 4 );
+			}
+		}
+		return { png: PNG.sync.write( normalized ), reduction };
 	} finally {
 		await unrenderedNoscript.evaluate( entries => {
 			for ( const { element, display, priority } of entries ) element.style.setProperty( 'display', display, priority );
 		} );
 		await unrenderedNoscript.dispose();
-		await held.evaluate( ( { roots, sheet, scrolled, mark } ) => {
+		await held.evaluate( ( { roots, sheet, scrolled, mark, finished } ) => {
 			for ( const element of scrolled ) element.removeAttribute( mark );
+			for ( const { element, name } of finished ) element.removeAttribute( name );
 			for ( const root of roots ) root.adoptedStyleSheets = root.adoptedStyleSheets.filter( adopted => adopted !== sheet );
 		} );
 		await held.dispose();
@@ -329,11 +360,44 @@ async function renderedFrame( page: Page, timeoutMs = 1_000 ): Promise<void> {
 	} finally { clearTimeout( timer ); }
 }
 
+/**
+ * Repaint the page from the layout it has now. Chromium keeps the painted text
+ * and lines of a composited element when only the fraction of its position
+ * changes, so they stay rounded for an earlier layout: a section that moved from
+ * 50.9px to 50.56px while the page loaded paints up to one CSS pixel off one that
+ * loaded at 50.56px, with identical geometry. Which of the two a load ends with is
+ * a race. Another `paint-order` for one frame discards that paint without changing
+ * layout, stacking or compositing; `isolation` or `visibility` would regroup the
+ * layers and leave some text rounded differently than an untouched load.
+ */
+async function repaintCurrentLayout( page: Page ): Promise<void> {
+	const repainted = await page.evaluateHandle( () => {
+		const sheet = new CSSStyleSheet();
+		sheet.replaceSync( '*{paint-order:markers stroke fill!important}' );
+		const roots: ( Document | ShadowRoot )[] = [ document ];
+		for ( const root of roots ) {
+			for ( const element of root.querySelectorAll( '*' ) ) if ( element.shadowRoot ) roots.push( element.shadowRoot );
+			root.adoptedStyleSheets = [ ...root.adoptedStyleSheets, sheet ];
+		}
+		return { roots, sheet };
+	} );
+	try {
+		await renderedFrame( page );
+	} finally {
+		await repainted.evaluate( ( { roots, sheet } ) => {
+			for ( const root of roots ) root.adoptedStyleSheets = root.adoptedStyleSheets.filter( adopted => adopted !== sheet );
+		} );
+		await repainted.dispose();
+	}
+	await renderedFrame( page );
+}
+
 /** Capture the compositor viewport without Playwright's fractional CSS clip. */
 export async function captureViewportScreenshot( page: Page ): Promise<Buffer> {
 	await holdVideoFrames( page );
 	const viewport = page.viewportSize();
 	if ( ! viewport ) throw new Error( 'Screenshot viewport is undeclared' );
+	await repaintCurrentLayout( page );
 	const session = await page.context().newCDPSession( page );
 	try {
 		const result = await session.send( 'Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: false } );

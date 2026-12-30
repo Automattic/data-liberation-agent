@@ -55,6 +55,27 @@ it( 'replays a content accordion on every member item', () => {
 	] );
 } );
 
+/**
+ * An observed open trigger can carry another label or icon. A member with the
+ * same control shows that content; one with its own wording was never observed
+ * open, so it keeps its wording and takes only the attribute changes.
+ */
+it.each( [
+	{ name: 'the same label', label: 'See all', open: 'See <b>less</b>' },
+	{ name: 'its own label', label: 'See all plants', open: 'See all plants' },
+] )( 'replays a relabelled trigger on a member with $name', ( { label, open } ) => {
+	const page = ( text: string, answer: string ) => `<html><body><button id="more" data-blocks-engine-node-id="n1" aria-expanded="false" aria-controls="list">${ text }</button><div id="list" data-blocks-engine-node-id="n2">${ answer }</div></body></html>`;
+	const projected = projectInteractionReport( page( 'See all', 'Source' ), page( label, 'Member' ), {
+		...report( 'rep', 'faq', [] ),
+		components: [ { selector: '#more', kind: 'disclosure', initial: 'closed', states: [
+			{ id: 'closed', html: '<button id="more" aria-expanded="false" aria-controls="list">See all</button><div id="list">Source</div>' },
+			{ id: 'open', html: '<button id="more" aria-expanded="true" aria-controls="list">See <b>less</b></button><div id="list" class="all">Source</div>' },
+		], transitions: [], status: 'captured' } ],
+	} );
+	const html = ( expanded: boolean, text: string, attributes = '' ) => `<button id="more" data-blocks-engine-node-id="n1" aria-expanded="${ expanded }" aria-controls="list">${ text }</button><div id="list" data-blocks-engine-node-id="n2"${ attributes }>Member</div>`;
+	expect( projected?.components?.[ 0 ]?.states.map( state => state.html ) ).toEqual( [ html( false, label ), html( true, open, ' class="all"' ) ] );
+} );
+
 it( 'keeps each derived page’s own content when tabs swap sibling panes', () => {
 	const page = ( label: string ) => `<div role="tablist" id="tabs" data-blocks-engine-node-id="t"></div><div id="a">${ label } A</div><div id="b" hidden>${ label } B</div>`;
 	const projected = projectInteractionReport( page( 'Source' ), page( 'Member' ), {

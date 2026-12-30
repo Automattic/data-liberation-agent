@@ -1,7 +1,7 @@
 import * as cheerio from 'cheerio';
 import type { Element as CheerioElement } from 'domhandler';
 import postcss from 'postcss';
-import type { Page } from 'playwright';
+import type { Frame, Page } from 'playwright';
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import { isStackingArtifact } from './document-integrity.js';
 import { LEARNED_GEOMETRY_ATTRIBUTE } from './fluid-baseline.js';
@@ -27,12 +27,15 @@ export const INITIAL_SCROLL_CLASS_ATTRIBUTE = 'data-blocks-engine-capture-initia
  * the viewport width it was recorded at.
  */
 interface InitialAnchoredChrome { width: number; elements: WeakSet<Element> }
+/** A fixed or sticky element at the initial mark, kept off-DOM so its record outlives its node. */
+interface InitialFixedElement { node: Element; parent: Element | null; classes: string | null }
 
 type InitialClassState = {
 	__dlaInitialScrollBody?: HTMLElement;
 	/** Runtime-state baseline: each element's classes before script changed them after load. */
 	__dlaInitialClasses?: WeakMap<Element, string | null>;
 	__dlaInitialAnchoredChrome?: InitialAnchoredChrome;
+	__dlaInitialFixedElements?: InitialFixedElement[];
 	__dlaAuthoredClasses?: { get( element: Element ): string | null | undefined; stop(): void };
 };
 
@@ -109,6 +112,7 @@ export async function markInitialScrollClasses(page: Page): Promise<void> {
 		const authored = state.__dlaAuthoredClasses;
 		authored?.stop();
 		const anchored = new WeakSet<Element>();
+		const fixedElements: InitialFixedElement[] = state.__dlaInitialFixedElements = [];
 		const chrome = (state.__dlaInitialAnchoredChrome = { width: window.innerWidth, elements: new WeakSet() }).elements;
 		for (const node of document.querySelectorAll('html,body,body *')) {
 			const initial = node.getAttribute('class');
@@ -124,9 +128,36 @@ export async function markInitialScrollClasses(page: Page): Promise<void> {
 				anchored.add(node);
 				if (window.__dlaPage.visible(node, { opacity: 'ancestors', geometry: 'viewport-overlap' })) chrome.add(node);
 			}
+			if (fixed) fixedElements.push({ node, parent: node.parentElement, classes: initial });
 			if (!node.hasAttribute(attribute) && fixed) node.setAttribute(attribute, JSON.stringify(initial));
 		}
 	}, { attribute: INITIAL_SCROLL_CLASS_ATTRIBUTE, workKey: VIEWPORT_WORK_KEY, settleMs: DOCUMENT_WORK_SETTLE_MS });
+}
+
+/**
+ * Pass the initial mark on to an element the source rendered in place of a
+ * marked one. A runtime that re-renders during the lazy-load sweep builds the
+ * new element in its scrolled state, so its own classes are not load evidence.
+ * It is the same element when it has the same tag and id (or, without an id,
+ * the same parent) and still carries every load class; a replacement styled
+ * differently (a placeholder giving way to its widget) keeps its own classes.
+ */
+export async function markReplacedFixedElements(page: Page | Frame): Promise<void> {
+	await page.evaluate(attribute => {
+		const state = window as unknown as InitialClassState;
+		const replaced = (state.__dlaInitialFixedElements ?? []).filter(({ node }) => !node.isConnected);
+		if (!replaced.length) return;
+		for (const node of document.querySelectorAll(`body *:not([${attribute}])`)) {
+			const at = replaced.findIndex(({ node: before, parent, classes }) => before.tagName === node.tagName && before.id === node.id &&
+				(node.id !== '' || parent === node.parentElement) && (classes ?? '').split(/\s+/).every(name => !name || node.classList.contains(name)));
+			if (at < 0 || !['fixed', 'sticky'].includes(getComputedStyle(node).position)) continue;
+			const [{ node: before, classes }] = replaced.splice(at, 1);
+			node.setAttribute(attribute, JSON.stringify(classes));
+			state.__dlaInitialClasses?.set(node, state.__dlaInitialClasses.get(before) ?? classes);
+			if (state.__dlaInitialAnchoredChrome?.elements.has(before)) state.__dlaInitialAnchoredChrome.elements.add(node);
+			state.__dlaInitialFixedElements!.push({ node, parent: node.parentElement, classes });
+		}
+	}, INITIAL_SCROLL_CLASS_ATTRIBUTE);
 }
 
 type OpenedSurfaceState = InitialClassState & { __dlaOpenedSurfaces?: Map<Element, string | null> };
@@ -142,6 +173,7 @@ type OpenedSurfaceState = InitialClassState & { __dlaOpenedSurfaces?: Map<Elemen
  */
 export async function closeOpenedFixedSurfaces(page: Page): Promise<string[]> {
 	await ensurePageHelpers(page);
+	await markReplacedFixedElements(page);
 	return page.evaluate(attribute => {
 		const state = window as unknown as OpenedSurfaceState;
 		const anchored = state.__dlaInitialAnchoredChrome;

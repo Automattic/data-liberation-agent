@@ -1,16 +1,18 @@
 import { attributeSourceReplay } from '../browser-kit/source-traffic.js';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import * as cheerio from 'cheerio';
 import postcss from 'postcss';
 import { sourceSessionCookieHeader } from '../browser-kit/browser-kit.js';
 import { metadataImageReferences } from '../identity-resources.js';
+import { resourceContentType } from '../image-assets.js';
 import { cssUrlTokens } from '../css-url-escapes.js';
 import { srcsetCandidates } from '../srcset.js';
 import { portableSrcsetRepresentative } from '../portable-media-limits.js';
 import { BROWSER_IMAGE_ACCEPT, BROWSER_USER_AGENT, createSourceContext } from '../browser-kit/source-identity.js';
+import { boundFilename } from '../media-fetch/media.js';
 import { MAX_REDIRECTS, assertPublicHttpUrl, safeFetch, type SafeFetchResult } from '../media-fetch/safe-fetch.js';
 import { uniqueAssetPath } from '../portable-assets.js';
 import type { BrowserContext, Page, Request, Response } from 'playwright';
@@ -207,6 +209,8 @@ export interface CapturedResourceManifest {
 	failures: CapturedResourceFailure[];
 	/** Renditions deliberately represented by another URL, not failed downloads. */
 	omissions?: Array< { url: string; representative: string; reason: 'redundant-srcset-rendition' } >;
+	/** Files the browser drew in a responsive image slot at the widths a copy is compared at. */
+	selected?: string[];
 }
 
 export interface CapturedResourceReplay {
@@ -322,6 +326,14 @@ async function responseBodyWithTimeout(
 	}
 }
 
+/**
+ * A browser hands over a font declared as text or JSON decoded to UTF-8, with
+ * every invalid byte replaced: the file is damaged although the page drew it.
+ */
+function decodedFontBody( resourceType: string, body: Buffer ): boolean {
+	return resourceType === 'font' && body.includes( '\uFFFD' ) && ! resourceContentType( body, 'font' );
+}
+
 function pathWithin( root: string, candidate: string ): boolean {
 	const rel = relative( resolve( root ), resolve( candidate ) );
 	return rel === '' || ( ! rel.startsWith( `..${ sep }` ) && rel !== '..' );
@@ -351,6 +363,9 @@ function originRequestUrl( request: Request, fallback: URL ): URL {
 		return fallback;
 	}
 }
+
+/** Leaves room under the 255-byte name limit for the content hash `uniqueAssetPath` may add. */
+const MAX_SEGMENT_BYTES = 240;
 
 function resourcePath( url: URL, contentType = '', sourceOrigin?: string ): string {
 	let pathname: string;
@@ -388,11 +403,13 @@ function resourcePath( url: URL, contentType = '', sourceOrigin?: string ): stri
 	const pathWithSuffix = /\.[a-z0-9]+$/i.test( cleanPath )
 		? cleanPath.replace( /(\.[a-z0-9]+)$/i, `${ querySuffix }${ extension ?? '$1' }` )
 		: undefined;
-	const path =
+	const fullPath =
 		pathWithSuffix ??
 		( extension
 			? `${ cleanPath }${ querySuffix }${ extension }`
 			: `${ cleanPath }${ querySuffix }` );
+	// A URL segment can exceed the filesystem's name limit, as image proxy tokens do.
+	const path = fullPath.split( '/' ).map( segment => boundFilename( segment, segment, MAX_SEGMENT_BYTES ) ).join( '/' );
 	return sourceOrigin && url.origin !== sourceOrigin
 		? `external/${ createHash( 'sha256' )
 				.update( url.origin )
@@ -775,6 +792,8 @@ export class CapturedResourceStore {
 						new Promise<void>( resolve => setTimeout( resolve, 2000 ) ),
 					] ) );
 				}
+				const drawn = await probe.locator( 'img' ).evaluateAll( images => images.map( image => ( image as HTMLImageElement ).currentSrc ) );
+				this.manifest.selected = [ ...new Set( [ ...this.manifest.selected ?? [], ...drawn.filter( url => /^https?:/i.test( url ) ) ] ) ].sort();
 				await this.settle( probe );
 			} finally { await context.close(); }
 		} ) );
@@ -796,7 +815,9 @@ export class CapturedResourceStore {
 			await this.captureDeferredImages();
 			await Promise.all( [ ...this.captures.values(), ...this.replayCaptures.values() ] );
 			mkdirSync( dirname( this.manifestPath ), { recursive: true } );
-			writeFileSync( this.manifestPath, `${ JSON.stringify( this.manifest, null, 2 ) }\n` );
+			// Response completion order is not part of the URL index on disk.
+			const resources = Object.fromEntries( Object.keys( this.manifest.resources ).sort().map( url => [ url, this.manifest.resources[ url ] ] ) );
+			writeFileSync( this.manifestPath, `${ JSON.stringify( { ...this.manifest, resources }, null, 2 ) }\n` );
 		} finally {
 			if ( this.replayDir ) rmSync( this.replayDir, { recursive: true, force: true } );
 		}
@@ -823,7 +844,7 @@ export class CapturedResourceStore {
 	 * posters) and metadata images are reported instead of downloaded, unless
 	 * already captured; stylesheets, fonts and other dependencies still capture.
 	 */
-	async captureDomDependencies( html: string, documentUrl: string, options: { deferMedia?: ( url: string ) => void } = {} ): Promise< void > {
+	async captureDomDependencies( html: string, documentUrl: string, options: { deferMedia?: ( url: string ) => void; references?: readonly string[] } = {} ): Promise< void > {
 		const { deferMedia } = options;
 		const pending = new Map< string, string >();
 		const renditions = new Map< string, string >();
@@ -923,8 +944,9 @@ export class CapturedResourceStore {
 				if ( ! deferMedia ) add( reference, baseUrl, true, true );
 				else if ( url && ! this.manifest.resources[ url ] ) deferMedia( url );
 			}
-			$( 'a[href],area[href]' ).each( ( _, element ) => {
-				const href = $( element ).attr( 'href' ) ?? '';
+			// `references`: addresses the document names outside `href`, read like links.
+			const links = $( 'a[href],area[href]' ).toArray().map( element => $( element ).attr( 'href' ) ?? '' );
+			for ( const href of cssOnly ? links : [ ...links, ...( options.references ?? [] ) ] ) {
 				if ( isAudioLink( href, baseUrl ) || isDocumentDownloadLink( href, baseUrl ) ||
 					MEDIA_EXTENSION_RE.test( absolute( href, baseUrl )?.split( /[?#]/, 1 )[ 0 ] ?? '' ) ||
 					renditions.has( absolute( href, baseUrl ) ?? '' ) ) {
@@ -932,7 +954,7 @@ export class CapturedResourceStore {
 					if ( ! deferMedia ) add( href, baseUrl );
 					else if ( url && ! this.manifest.resources[ url ] ) deferMedia( url );
 				}
-			} );
+			}
 			if ( deferMedia && ! cssOnly ) $( '[style]' ).each( ( _, element ) => {
 				for ( const token of cssUrlTokens( $( element ).attr( 'style' ) ?? '' ) ) {
 					if ( ! token.url.trim() || token.url.startsWith( '#' ) ) continue;
@@ -1202,6 +1224,7 @@ export class CapturedResourceStore {
 			)
 				return;
 			const body = await responseBodyWithTimeout( response );
+			if ( decodedFontBody( response.request().resourceType(), body ) ) { this.markUncacheableReplay( url ); return; }
 			if (
 				body.length > MAX_CAPTURED_RESOURCE_BYTES ||
 				this.replayBytes + body.length > this.totalByteLimit
@@ -1347,12 +1370,15 @@ export class CapturedResourceStore {
 		if ( ! pathWithin( this.resourceDir, destination ) ) {
 			throw new Error( 'resource path escapes the capture directory' );
 		}
-		const body =
-			fetched?.body ??
-			( await responseBodyWithTimeout(
-				response,
-				resourceTimeoutMs( Number.isFinite( declaredBytes ) ? declaredBytes : byteCeiling )
-			) );
+		const timeoutMs = resourceTimeoutMs( Number.isFinite( declaredBytes ) ? declaredBytes : byteCeiling );
+		let body = fetched?.body ?? ( await responseBodyWithTimeout( response, timeoutMs ) );
+		if ( decodedFontBody( resourceType, body ) ) {
+			const original = await this.fetchMedia( requestedUrl.href, byteCeiling, timeoutMs );
+			if ( original.status < 200 || original.status >= 300 )
+				// failure-class: representability:asset
+				throw new Error( `HTTP ${ original.status }` );
+			body = original.body;
+		}
 		// Empty CSS is valid; other empty render dependencies remain failures.
 		if ( body.length === 0 && contentType !== 'text/css' ) {
 			// failure-class: representability:asset
@@ -1393,9 +1419,9 @@ export class CapturedResourceStore {
 		// Two different responses can share one declared-format name (`main.scss`
 		// and `main.css` both served as text/css; two CDN variants transcoded to
 		// WebP). Suffix the later one instead of overwriting the first.
-		const requestedPath = relativePath.replace( /\\/g, '/' );
+		const requestedPath = this.unblockedPath( relativePath.replace( /\\/g, '/' ) );
 		const storedPath = uniqueAssetPath( requestedPath, contentHash, this.storedPaths );
-		const target = storedPath === requestedPath ? destination : resolve( this.resourceDir, storedPath );
+		const target = storedPath === relativePath ? destination : resolve( this.resourceDir, storedPath );
 		this.reserveBytes( body.length, renderCritical );
 		mkdirSync( dirname( target ), { recursive: true } );
 		writeFileSync( target, body );
@@ -1404,6 +1430,20 @@ export class CapturedResourceStore {
 		this.storedContent.set( contentHash, { manifestPath, destination: target, contentType } );
 		this.manifest.resources[ url ] = { path: manifestPath, contentType };
 		this.replayResources.set( url, { path: target, contentType } );
+	}
+
+	/**
+	 * Image CDNs serve an original at `photo.png` and its renditions below it
+	 * (`photo.png/v1/fill/…`), which one disk path cannot be at once. Whichever
+	 * is stored second moves aside.
+	 */
+	private unblockedPath( path: string ): string {
+		const segments = path.split( '/' );
+		for ( let index = 0; index < segments.length - 1; index++ )
+			while ( this.storedPaths.has( segments.slice( 0, index + 1 ).join( '/' ) ) ) segments[ index ] += '-files';
+		const free = segments.join( '/' );
+		return statSync( resolve( this.resourceDir, free ), { throwIfNoEntry: false } )?.isDirectory()
+			? free.replace( /(\.[^./]+)?$/, '-original$1' ) : free;
 	}
 
 	/**

@@ -49,6 +49,8 @@ export function stylesheetsReferenceIds(
 				selectors.walkAttributes( attribute => {
 					const name = attribute.attribute.toLowerCase();
 					if ( name !== 'id' && ( scope !== 'all' || name !== 'for' ) ) return;
+					// A prefix no listed id starts with selects none of them.
+					if ( attribute.operator === '^=' && ! attribute.insensitive && attribute.value && ! [ ...ids ].some( id => id.startsWith( attribute.value! ) ) ) return;
 					if ( attribute.operator !== '=' || attribute.insensitive || ids.has( attribute.value ?? '' ) ) selects = true;
 				} );
 			} ).processSync( node.selector );

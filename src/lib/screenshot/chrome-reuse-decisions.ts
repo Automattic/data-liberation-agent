@@ -133,6 +133,8 @@ export interface SharedChromeProbe {
 	 * entrypoint evidence. Shared by every route of the profile.
 	 */
 	learned?: SharedChromeEvidence[];
+	/** Signatures of the entrypoint's footer buttons that did nothing (`probeInertFooterButtons`). */
+	inertFooterButtons?: string[];
 }
 
 /** Recorded per route and profile on the manifest. */
@@ -435,15 +437,18 @@ function linkedPage( href: string, base: string ): string | undefined {
 /**
  * Move a reused state's current-route marking from the entrypoint to the route.
  *
- * Probed markup marks the link to the page it was probed on (`aria-current`)
- * and often styles that link's item apart (a builder's `data-selected`, a
- * class). The marking is learned from the markup itself: the attributes in
- * which the current item's elements differ from their sibling items while the
- * siblings agree with each other (so per-item values such as `href` or an id
- * never count). The entrypoint's item takes the siblings' values and the item
+ * Probed markup marks the link to the page it was probed on, or an element of
+ * that link's item such as its `li` (`aria-current`), and often styles the item
+ * apart (a builder's `data-selected`, a class). The marking is learned from the
+ * markup itself: the attributes in which the current item's elements differ
+ * from their sibling items while the siblings agree with each other (so
+ * per-item values such as `href` or an id never count). Siblings are the items
+ * of the same list when it holds enough of them: a submenu's items may rest in
+ * another look. The entrypoint's item takes the siblings' values and the item
  * linking to the route takes the marking. Markup that marks no page is returned
- * as is. When the marking cannot be learned (fewer than two like siblings, or
- * the route's link sits in another structure), the result is `null` and the
+ * as is. When the marking cannot be learned (fewer than two like siblings, the
+ * route's link sits in another structure or rests in another look, or the
+ * marked element holds several links), the result is `null` and the
  * state must be probed on the route.
  */
 export function retargetCurrentRoute( html: string, from: string, to: string ): string | null {
@@ -451,11 +456,12 @@ export function retargetCurrentRoute( html: string, from: string, to: string ): 
 	const $ = load( html, null, false );
 	const links = $( 'a[href]' ).toArray();
 	const page = ( link: DomElement ) => linkedPage( $( link ).attr( 'href' )!, from );
-	const isCurrent = ( link: DomElement ) => { const value = $( link ).attr( 'aria-current' ); return value !== undefined && value !== 'false'; };
 	const route = linkedPage( to, to );
-	const current = links.filter( isCurrent );
-	const targets = route ? links.filter( link => ! isCurrent( link ) && page( link ) === route ) : [];
-	if ( ! current.length || ( ! targets.length && current.every( link => page( link ) === route ) ) ) return html;
+	const marks = $( '[aria-current]:not([aria-current="false"])' ).toArray();
+	// A marked element holding several links (a submenu parent's `li`) is no
+	// link's own item, so its marking cannot be moved; it names its first link.
+	const sections = marks.map( mark => $( mark ).find( 'a[href]' ).toArray() ).filter( held => held.length > 1 );
+	if ( sections.some( held => page( held[ 0 ]! ) !== route ) ) return null;
 	// A link's item: its outermost ancestor holding no other link.
 	const item = ( link: DomElement ): DomElement => {
 		let node = link;
@@ -463,10 +469,17 @@ export function retargetCurrentRoute( html: string, from: string, to: string ): 
 		return node;
 	};
 	const elements = ( root: DomElement ): DomElement[] => [ root, ...$( root ).find( '*' ).toArray() ];
+	const marked = new Set( marks );
+	const isCurrent = ( link: DomElement ) => elements( item( link ) ).some( node => marked.has( node ) );
+	const current = links.filter( isCurrent );
+	const targets = route ? links.filter( link => ! isCurrent( link ) && page( link ) === route ) : [];
+	if ( ! current.length || ( ! targets.length && current.every( link => page( link ) === route ) ) ) return html;
 	const shape = ( root: DomElement ) => elements( root ).map( node => node.name ).join( ' ' );
 	for ( const link of current ) {
 		const own = item( link );
-		const siblings = links.filter( other => ! isCurrent( other ) ).map( item ).filter( root => root !== own && shape( root ) === shape( own ) );
+		const alike = links.filter( other => ! isCurrent( other ) ).map( item ).filter( root => root !== own && shape( root ) === shape( own ) );
+		const listed = alike.filter( root => root.parent === own.parent );
+		const siblings = listed.length < 2 ? alike : listed;
 		if ( siblings.length < 2 ) return null;
 		const [ ownNodes, ...siblingNodes ] = [ own, ...siblings ].map( elements );
 		// Per element position: attribute → [marked value, unmarked value].
@@ -485,12 +498,30 @@ export function retargetCurrentRoute( html: string, from: string, to: string ): 
 				else node.attribs[ change[ 0 ] ] = value;
 			}
 		} );
-		const marked = targets.map( item );
-		if ( marked.some( root => shape( root ) !== shape( own ) ) ) return null;
+		const next = targets.map( item );
+		if ( next.some( root => shape( root ) !== shape( own ) ) ) return null;
+		const rests = ( nodes: DomElement[] ) => nodes.every( ( node, index ) => marking[ index ]!.every( ( [ name, , rest ] ) => node.attribs[ name ] === rest ) );
+		if ( ! next.every( root => rests( elements( root ) ) ) ) return null;
 		apply( ownNodes!, 2 );
-		for ( const root of marked ) apply( elements( root ), 1 );
+		for ( const root of next ) apply( elements( root ), 1 );
 	}
 	return $.html();
+}
+
+/**
+ * Keep each `htmlBytes` of a rewritten state true to its `html`. Consumers
+ * reject markup whose length differs from the recorded one as cut off. A length
+ * that did not match before the rewrite is left alone.
+ */
+function withHtmlBytes< T >( rewritten: T, observed: unknown ): T {
+	if ( ! rewritten || typeof rewritten !== 'object' || ! observed || typeof observed !== 'object' ) return rewritten;
+	const before = observed as Record< string, unknown >;
+	if ( Array.isArray( rewritten ) ) return rewritten.map( ( item, index ) => withHtmlBytes( item, before[ index ] ) ) as T;
+	const record = Object.fromEntries( Object.entries( rewritten ).map( ( [ key, item ] ) => [ key, withHtmlBytes( item, before[ key ] ) ] ) );
+	if ( typeof record.html === 'string' && typeof before.html === 'string' && before.htmlBytes === Buffer.byteLength( before.html ) ) {
+		record.htmlBytes = Buffer.byteLength( record.html );
+	}
+	return record as T;
 }
 
 /** Every `html` string of a state, retargeted to the route; `null` when one cannot be. */
@@ -568,7 +599,7 @@ export function chromeReuseCandidates( evidence: SharedChromeEvidence, landmarks
 			if ( 'outside' in anchor ) return 'id' in anchor.outside ? { outside: { id: translateChromeNames( `#${ anchor.outside.id }`, names ).slice( 1 ) } } : anchor;
 			return { root: matched.get( anchor.root )!, path: anchor.path };
 		} );
-		return state ? { state, expected } : undefined;
+		return state ? { state: withHtmlBytes( state, item.state ), expected } : undefined;
 	} );
 }
 
@@ -645,7 +676,7 @@ export function phoneProbeRoots( args: { evidence: SharedChromeEvidence; landmar
 
 /** Reused outcomes that replay a state, tagged with the evidence they came from. */
 export function replayedChromeStates( reused: readonly ChromeReuseCandidate[], url: string ): CapturedDialogInteraction[] {
-	return reused.filter( candidate => candidate.state.status === 'captured' || candidate.state.status === 'observed-incomplete' )
+	return reused.filter( candidate => candidate.state.status === 'captured' || candidate.state.status === 'observed-incomplete' || candidate.state.fieldReveal )
 		.map( candidate => ( { ...candidate.state, reusedFrom: url } ) );
 }
 

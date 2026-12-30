@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import * as cheerio from 'cheerio';
 import type { Browser, BrowserContext, Page, Route } from 'playwright';
-import { SOURCE_CONTEXT_POLICY } from '../browser-kit/source-identity.js';
+import { closeCrashedPages, SOURCE_CONTEXT_POLICY } from '../browser-kit/source-identity.js';
 import { installProbeIntrinsics } from '../browser-kit/probe-intrinsics.js';
 import { orElse } from '../failure-class.js';
 import { pathWithin } from '../portable-assets.js';
@@ -85,6 +85,7 @@ export function savedDocuments( outputDir: string, pageMs: number ): { observe( 
 		const key = JSON.stringify( options );
 		if ( ! contexts.has( key ) ) contexts.set( key, ( async () => {
 			const context = await browser.newContext( { ...options, ...SOURCE_CONTEXT_POLICY, bypassCSP: false } );
+			closeCrashedPages( context );
 			context.setDefaultTimeout( pageMs );
 			await installProbeIntrinsics( context );
 			return context;

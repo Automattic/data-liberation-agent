@@ -56,6 +56,20 @@ export function projectStylesheet<T>(project: () => T, onUnparseable?: Unparseab
   }
 }
 
+/**
+ * The start and length of a custom property declaration with whitespace inside
+ * its name (`--alpha -bg:1`) that holds `offset`. Browsers drop only that
+ * declaration. Values that could hide a `;` in a string or function don't match.
+ */
+function spacedCustomProperty(css: string, offset: number): [number, number] | undefined {
+  const before = css.slice(0, offset);
+  // Outside a block, `;` does not end an invalid statement.
+  if (before.lastIndexOf('{') <= before.lastIndexOf('}')) return undefined;
+  const start = Math.max(before.lastIndexOf(';'), before.lastIndexOf('{')) + 1;
+  const declaration = /^\s*--[\w-]+\s+[\w-][\w\s-]*:[^;{}"'()\\]*(?:;|(?=\}))/.exec(css.slice(start));
+  return declaration && start + declaration[0].length > offset ? [start, declaration[0].length] : undefined;
+}
+
 /** Parse captured CSS, recovering only proven browser-ignored fragments. */
 export function parseCss(css: string) {
   let recovered = css;
@@ -67,8 +81,12 @@ export function parseCss(css: string) {
       if (error.line === undefined || error.column === undefined) throw error;
       const offset = errorOffset(recovered, error.line, error.column);
       if (offset < 0) throw error;
+      let start = offset;
       let length: number;
-      if (/^Unknown word [)\]]$/.test(error.reason) && /[)\]]/.test(recovered[offset])) {
+      const property = spacedCustomProperty(recovered, offset);
+      if (property) {
+        [start, length] = property;
+      } else if (/^Unknown word [)\]]$/.test(error.reason) && /[)\]]/.test(recovered[offset])) {
         length = 1;
       } else if (/^Unknown word !important$/i.test(error.reason)
         && /[;{]\s*$/.test(recovered.slice(0, offset))
@@ -80,7 +98,7 @@ export function parseCss(css: string) {
       } else {
         throw error;
       }
-      recovered = recovered.slice(0, offset) + recovered.slice(offset + length);
+      recovered = recovered.slice(0, start) + recovered.slice(start + length);
     }
   }
 }

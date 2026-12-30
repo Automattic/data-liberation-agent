@@ -270,7 +270,8 @@ export async function renderedElementPaths( page: Page, mark?: { attribute: stri
 
 /**
  * `renderedElementPaths` plus the sorted, distinct class tokens of the same kept
- * elements below `<body>` (`<body>`'s own classes are `renderedBodyClasses`).
+ * elements below `<body>` (`<body>`'s own classes are `renderedBodyClasses`),
+ * without elements pinned over the page.
  * Two width-selected frames can share one tag tree and differ only in classes,
  * so the switch probe compares both.
  */
@@ -296,7 +297,11 @@ export async function renderedElementStructure( page: Page, mark?: { attribute: 
 		const emptyContainer = ( element: Element ) => ! element.hasChildNodes() && element.namespaceURI === 'http://www.w3.org/1999/xhtml' && ! contentless.has( element.tagName );
 		const paths: string[] = [];
 		const classes: string[][] = [];
-		const walk = ( element: Element, prefix: string ) => {
+		const total = document.body?.getElementsByTagName( '*' ).length ?? 0;
+		// A popup pinned over the page opens on a timer or a visit count, so its
+		// classes say nothing about the layout. A page inside a fixed scroller does.
+		const pinned = ( element: Element ) => element.getElementsByTagName( '*' ).length * 2 < total && getComputedStyle( element ).position === 'fixed';
+		const walk = ( element: Element, prefix: string, inPinned = false ) => {
 			const seen = new Map< string, number >();
 			for ( const child of Array.from( element.children ) ) {
 				if ( skipped.has( child.tagName ) || owned( child ) || hiddenFrame( child ) ) continue;
@@ -306,13 +311,14 @@ export async function renderedElementStructure( page: Page, mark?: { attribute: 
 				if ( ! empty ) seen.set( tag, position );
 				const path = empty ? `${ prefix }>${ tag }[]` : `${ prefix }>${ tag }[${ position }]`;
 				paths.push( path );
-				classes.push( child.parentElement && document.body?.contains( child.parentElement ) ? Array.from( child.classList ) : [] );
+				const overPage = inPinned || pinned( child );
+				classes.push( ! overPage && child.parentElement && document.body?.contains( child.parentElement ) ? Array.from( child.classList ) : [] );
 				if ( marked?.has( path ) ) child.setAttribute( mark!.attribute, '' );
 				// An empty container has no subtree, and its path is shared by its empty siblings.
 				if ( ! empty && ( child.matches( dialogSelector ) || vendor.test( `${ child.id } ${ className( child ) }` ) ) ) {
 					overlays.push( { path, element: { tag, id: child.id, className: className( child ), role: child.getAttribute( 'role' ), ariaModal: child.getAttribute( 'aria-modal' ) === 'true', ariaLabel: child.getAttribute( 'aria-label' ), text: ( child.textContent ?? '' ).slice( 0, 4000 ) } } );
 				}
-				walk( child, path );
+				walk( child, path, overPage );
 			}
 		};
 		paths.push( 'html' );
@@ -599,9 +605,6 @@ export function desktopDocumentFrom( decision: Pick< RouteDeviceDecision, 'mode'
 	return ( decision.middleLayout?.maxWidth ?? decision.switchWidth ?? phoneWidth ) + 1;
 }
 
-/** Each probe loads the phone identity once more; stop after the nearest few boundaries. */
-const SWITCH_PROBE_LIMIT = 4;
-
 /** What the phone identity rendered just above one boundary. */
 export type SwitchProbeRendering = 'phone' | 'desktop' | 'other';
 
@@ -654,11 +657,13 @@ export function switchProbeIdentity(
 /**
  * Where a dual route's phone document ends. Candidates are stylesheet width
  * boundaries between the phone and desktop capture widths. The phone identity
- * is loaded just above each one, nearest the phone first, and the first
- * boundary above which it no longer renders the phone document is the switch:
- * the source's own boundary, never a point between the two sampled widths.
+ * is loaded just above them, halving the remaining boundaries each time (a
+ * stylesheet can declare dozens), until one is left above which it no longer
+ * renders the phone document while it still does above the one before. That is
+ * the switch: the source's own boundary, never a point between the two sampled
+ * widths.
  * When that rendering is not the desktop document either, the source has a
- * middle layout. It ends at the first later boundary above which the phone
+ * middle layout. It ends at the later boundary, found the same way, above which the phone
  * identity stops rendering that middle rendering (`sameRendering`), whether or
  * not what follows matches the desktop identity exactly: a runtime can render
  * the desktop frame for the phone identity with its own injected styles or
@@ -674,21 +679,33 @@ export async function observeSwitchWidth< R >(
 ): Promise< ObservedSwitch | undefined > {
 	const widths = [ ...new Set( candidates ) ]
 		.filter( width => Number.isInteger( width ) && width >= range.phone && width < range.desktop )
-		.sort( ( a, b ) => a - b )
-		.slice( 0, SWITCH_PROBE_LIMIT );
-	for ( const [ index, width ] of widths.entries() ) {
-		const middle = await probe( width + 1 );
-		const boundary = decideResponsiveStrategy( 'switchBoundary', { rendered: middle.rendered } ).strategy;
-		if ( boundary === 'next-boundary' ) continue;
-		if ( boundary === 'switch' ) return { switchWidth: width };
-		for ( const wider of widths.slice( index + 1 ) ) {
-			const next = await probe( wider + 1 );
-			const range = decideResponsiveStrategy( 'middleRange', { rendered: next.rendered, get sameAsMiddle() { return sameRendering( middle.rendering, next.rendering ); } } );
-			if ( range.strategy === 'bounded' ) return { switchWidth: width, middleLayout: { minWidth: width + 1, maxWidth: wider } };
+		.sort( ( a, b ) => a - b );
+	const probes = new Map< number, SwitchProbe< R > >();
+	const above = async ( index: number ) => {
+		const known = probes.get( index ) ?? await probe( widths[ index ]! + 1 );
+		probes.set( index, known );
+		return known;
+	};
+	/** The lowest boundary from `from` up that has `changed`, or `widths.length`. */
+	const firstChange = async ( from: number, changed: ( probed: SwitchProbe< R > ) => boolean ) => {
+		let low = from, high = widths.length;
+		while ( low < high ) {
+			const middle = ( low + high - 1 ) >> 1;
+			if ( changed( await above( middle ) ) ) high = middle;
+			else low = middle + 1;
 		}
-		return { switchWidth: width, middleLayout: { minWidth: width + 1 } };
-	}
-	return undefined;
+		return low;
+	};
+	const boundary = ( { rendered }: SwitchProbe< R > ) => decideResponsiveStrategy( 'switchBoundary', { rendered } ).strategy;
+	const first = await firstChange( 0, probed => boundary( probed ) !== 'next-boundary' );
+	if ( first === widths.length ) return undefined;
+	const switchWidth = widths[ first ]!, start = await above( first );
+	if ( boundary( start ) === 'switch' ) return { switchWidth };
+	const end = await firstChange( first + 1, probed => decideResponsiveStrategy( 'middleRange', {
+		rendered: probed.rendered,
+		get sameAsMiddle() { return sameRendering( start.rendering, probed.rendering ); },
+	} ).strategy === 'bounded' );
+	return { switchWidth, middleLayout: { minWidth: switchWidth + 1, ...( end < widths.length ? { maxWidth: widths[ end ]! } : {} ) } };
 }
 
 /**

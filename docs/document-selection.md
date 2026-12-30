@@ -148,11 +148,42 @@ the browser-free decision test.
 The desktop and phone profiles normally send different user agents. Each must
 keep its own main-document response because the origin can use that identity to
 select different markup or a different URL. To avoid duplicating the whole page
-when those requests merely return a different list order, export accepts a
-permutation only when every sibling on both sides already has a one-to-one
-content match under the same matched parent. The single exported tree keeps
-desktop order; an unmatched or reparented sibling does not qualify for this
-exception.
+when those requests merely return a different list order, export keeps
+one tree in desktop order when the siblings both captures list match one to one
+under the same matched parent. An item only one capture lists ships for that
+capture's width; a phone-only item sits before the last desktop item, so the
+desktop list keeps its first and last item. A reparented sibling, or a one-sided item holding content the
+other capture placed elsewhere, does not qualify.
+
+Device documents (`kind: 'device'`) reconcile one component at a time, so a
+component one tree cannot serve ships once per device and the rest stays shared:
+
+- a sibling the device renders in another order, unless both stylesheets place it
+  themselves (a grid area, an absolute box);
+- a component whose viewport entrance differs in more than the pixel lengths each
+  canvas measured. Invalid entrance evidence still keeps the documents separate;
+- a component whose per-device class sizes a button it directly holds.
+
+Inside a header or footer that every device identifies, a component splits only
+at an authored `id` or at the header or footer itself. Other identifying
+attributes are unique on some routes and not on others, so splitting at them
+would make the same chrome differ from route to route.
+
+A captured fragment marker does not prevent splitting the default component
+around it when the other device's marker lands in shared content. The default
+marker keeps its position and the other device gets its own marker at the
+captured landing. A fragment without a proven landing still prevents the split.
+
+A form field whose id is regenerated on each load, with its label in another
+cell, takes the default's id when both forms list the same captioned controls in
+the same places. A wrapper only the default renders stays, without a box on the
+device.
+
+A still that a player hides beside its video (`opacity: 0`, sized inline) ships
+once. Its `srcset` holds the default's file and, for denser screens, the device's.
+
+An empty spacer that the device's own stylesheet selects by attribute joins the
+tree for that device only.
 
 ### Middle width ranges
 
@@ -229,8 +260,16 @@ from fresh loads (`src/lib/screenshot/load-geometry.ts`).
 
 The decision's `deviceMode.loadGeometry` records the loaded widths, time, and
 sampled values; the route's `loadGeometry.carried` lists the rules in its
-document. The time is part of the `device-check` phase. A write confined to
-widths between the phone and capture widths gives no signal and is not carried.
+document. The time is part of the `device-check` phase. An inline geometry write
+confined to widths between the phone and capture widths gives no signal and is
+not carried by this check.
+
+The separate root-class probe compares a fresh 768px desktop load with the
+resized desktop page. It carries stylesheet-backed classes on `<html>` or
+`<body>` only if they repeat on a second fresh load, and bounds the exported CSS
+by widths where the class was observed. Routes with the same proven runtime
+reuse the result. After three probes find nothing, new runtimes are no longer
+checked for load-only classes.
 
 ## Classic Wix coverage
 

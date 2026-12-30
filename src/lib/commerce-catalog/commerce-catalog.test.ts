@@ -491,6 +491,16 @@ describe( 'catalog assembly', () => {
 		expect( catalog!.omissions.map( omission => omission.reason ) ).toEqual( [ 'woocommerce_store_api_unavailable', 'sampled_from_captured_pages' ] );
 	} );
 
+	it( 'does not read the purchase panel of a declared product as a second product', async () => {
+		const panel = '<div><img src="/linen.jpg"><h2>Delivery details</h2><p>19,00 €</p><button>Add to cart</button></div>';
+		const related = '<div><a href="/products/wool-hat"><img src="/hat.jpg"><h3>Wool hat</h3></a><p>25,00 €</p><button>Add to cart</button></div>';
+		const declared = `<script type="application/ld+json">${ ld( { '@type': 'Product', name: 'Linen shirt', offers: { '@type': 'Offer', price: '19.00', priceCurrency: 'EUR' } } ) }</script>`;
+		const names = async ( html: string ) => ( await buildCommerceCatalog( { sourceUrl: 'https://shop.example/', detectedPlatform: 'wix', pages: [ { url: page, html: () => html } ], fetchJson: async () => null } ) )!.products.map( product => product.name ).sort();
+		expect( await names( `<body>${ declared }${ panel }${ related }</body>` ) ).toEqual( [ 'Linen shirt', 'Wool hat' ] );
+		// Without a declared product, the card is the only evidence and stays.
+		expect( await names( `<body>${ panel }</body>` ) ).toEqual( [ 'Delivery details' ] );
+	} );
+
 	it( 'merges an unlinked card into the JSON-LD record of the same title', () => {
 		const base = { sale_price: null, sku: null, categories: [], variants: [], description: null, available: null };
 		const { products, sources } = mergeProducts( [
