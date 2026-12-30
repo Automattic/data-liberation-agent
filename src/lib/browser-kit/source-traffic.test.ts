@@ -1,7 +1,10 @@
-import { createServer } from 'node:http';
+import { createServer, get } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
+import { launchChromium } from './browser-kit.js';
+import { startSourceProxy } from './source-proxy.js';
+import { runWithSourceResolver } from '../source-address.js';
 import { expect, it } from 'vitest';
 import { captureScreenshots } from '../screenshot/screenshotter.js';
 import { sourceRequestContext } from '../source-request-governor.js';
@@ -75,7 +78,7 @@ it.skipIf(skipBrowser)('captures all routes through a resetting origin and leave
     const started = Date.now();
     const loadedStyles: number[] = [];
     try {
-      const result = await captureScreenshots({
+      const result = await runWithTrustedOrigins([origin], () => captureScreenshots({
         urls: Array.from({ length: 3 }, (_, i) => `${origin}/page-${i}`),
         outputDir, governors, force: true, settleMs: 0, learnFluid: false,
         deviceMode: 'dual', concurrency: 3,
@@ -84,7 +87,7 @@ it.skipIf(skipBrowser)('captures all routes through a resetting origin and leave
           expect(await page.locator('h1').textContent()).toContain('Local fixture');
           loadedStyles.push(await page.evaluate(() => [...document.styleSheets].filter(sheet => { try { return sheet.cssRules.length > 0; } catch { return false; } }).length));
         },
-      });
+      }));
       process.stderr.write(JSON.stringify({ peakRssKiB: process.resourceUsage().maxRSS, rangeRequests, imageBytes, healthy, wallMs: Date.now() - started, captured: result.captured, failed: result.failed, resets, peak, loadedStyles, throttles: governors.forOrigin(origin).throttleEvents }) + '\n');
       expect(result).toMatchObject({ captured: 3, failed: 0 });
       expect(loadedStyles).toEqual([12, 12, 12]);
@@ -142,3 +145,78 @@ it.skipIf(skipBrowser)('accounts for a reflow capture and reuses document and or
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
 }, 60_000);
+
+it('requires the browser credentials on the loopback proxy', async () => {
+  const proxy = await startSourceProxy();
+  try {
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      get(proxy.proxy.server, response => { response.resume(); resolve(response.statusCode); }).on('error', reject);
+    });
+    expect(status).toBe(407);
+  } finally { proxy.close(); }
+});
+
+it.skipIf(skipBrowser)('checks the address used by fetches, frames, redirects and WebSockets', async () => {
+  let hits = 0;
+  const local = createServer((_req, res) => { hits++; res.end('local'); });
+  local.on('upgrade', (_req, socket) => { hits++; socket.destroy(); });
+  await new Promise<void>(resolve => local.listen(0, '127.0.0.1', resolve));
+  const { port } = local.address() as { port: number };
+  const urlFor = (kind: string) => `http://${kind}.localtest.me:${port}/`;
+  const kinds = ['fetch', 'frame', 'redirect', 'socket'];
+  const site = createServer((req, res) => {
+    if (req.url === '/redirect') res.writeHead(302, { location: urlFor('redirect') }).end();
+    else res.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>Fixture</title>');
+  });
+  await new Promise<void>(resolve => site.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${(site.address() as { port: number }).port}`;
+  const lookedUp: string[] = [];
+  const resolve = async (host: string) => {
+    const address = lookedUp.includes(host) ? '127.0.0.1' : '172.32.0.1';
+    lookedUp.push(host);
+    return [{ address, family: 4 }];
+  };
+  try {
+    // Each fixture name has already returned one address before the browser connects.
+    for (const kind of kinds) await resolve(new URL(urlFor(kind)).hostname);
+    const browser = await runWithTrustedOrigins([origin], () => runWithSourceResolver(resolve, () => launchChromium()));
+    try {
+      const page = await browser.newPage();
+      expect((await page.goto(origin))?.ok()).toBe(true);
+      expect(await page.evaluate(url => fetch(url).then(() => 'response', () => 'refused'), urlFor('fetch'))).toBe('refused');
+      const appendFrame = (url: string) => page.evaluate(src => {
+        const frame = document.createElement('iframe');
+        frame.src = src;
+        document.body.append(frame);
+      }, url);
+      for (const [url, finalUrl] of [[urlFor('frame'), urlFor('frame')], [`${origin}/redirect`, urlFor('redirect')]]) {
+        const response = page.waitForResponse(item => item.url() === finalUrl, { timeout: 5_000 });
+        await appendFrame(url);
+        expect((await response).status()).toBe(403);
+      }
+      const socketUrl = urlFor('socket').replace('http:', 'ws:');
+      expect(await page.evaluate(url => new Promise(resolve => {
+        const socket = new WebSocket(url);
+        socket.onerror = () => resolve('refused');
+        socket.onopen = () => { socket.close(); resolve('opened'); };
+      }), socketUrl)).toBe('refused');
+      expect(lookedUp.slice(4).sort()).toEqual(kinds.map(kind => new URL(urlFor(kind)).hostname).sort());
+      expect(hits).toBe(0);
+      const untrusted = `http://127.0.0.1:${port}/`;
+      const [refusal] = await Promise.all([
+        page.waitForResponse(response => response.url() === untrusted),
+        page.goto(untrusted).catch(() => undefined),
+      ]);
+      expect(refusal.status()).toBe(403);
+      expect(hits).toBe(0);
+      expect((await page.request.get(origin)).ok()).toBe(true);
+      await expect(page.request.get(`http://127.0.0.1:${port}`, { timeout: 3_000 })).rejects.toThrow();
+      expect(hits).toBe(0);
+    } finally { await browser.close(); }
+  } finally {
+    for (const server of [site, local]) {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  }
+}, 20_000);

@@ -1,3 +1,4 @@
+import { fetchSourceHttp } from './source-http.js';
 import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync } from 'fs';
 import { createHash } from 'crypto';
 import { sourceRequestContext } from '../source-request-governor.js';
@@ -293,7 +294,7 @@ async function fetchMediaResponse(rawUrl: string, preserveOriginal = false, dead
   let currentUrl = assertPublicHttpUrl(rawUrl).toString();
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const cookie = await sourceSessionCookieHeader(new URL(currentUrl).origin);
-    const request = () => fetch(currentUrl, {
+    const request = () => fetchSourceHttp(currentUrl, {
       signal: AbortSignal.timeout(Math.max(1, Math.min(30000, (deadline ?? Infinity) - Date.now()))),
       redirect: 'manual',
       headers: { 'User-Agent': sourceUserAgent(), accept: preserveOriginal ? '*/*' : BROWSER_IMAGE_ACCEPT, ...(cookie ? { cookie } : {}) },

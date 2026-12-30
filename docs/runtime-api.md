@@ -141,6 +141,8 @@ Each GitHub Release attaches the package's `npm pack` tarball, **`data-blocks-en
 
 ## Operations and failure behavior
 
+Capture checks the addresses used by Node and browser source connections. For a name with both public and internal addresses, only the public addresses are used unless the caller has vouched for the exact origin. Captured copies served by this process are available on their registered loopback ports while those servers are running.
+
 | Operation | Inputs | Result and failure contract |
 | --- | --- | --- |
 | `inspectSource(url, options?)` | Bounded discovery/rendering options; `rendered: false` selects HTTP-only | `SourceInspection`, including complexity factors, coverage, unknowns and issues. Missing browser support becomes `browser-unavailable` and unknown complexity. Invalid input or an unrecoverable entry request rejects. |

@@ -1,91 +1,11 @@
-//
-// SSRF guard + size-bounded fetch
-// ================================
-// Every downloader in this project pulls URLs parsed out of arbitrary
-// third-party source HTML/CSS (font `src`, logo `<img>`, `<img>`/`url()`
-// media references). Those URLs are attacker-controlled: a malicious source
-// site can point a font/logo/media URL at an internal address
-// (`http://169.254.169.254/...`, `http://localhost/...`, `http://10.0.0.1/...`)
-// to make our fetcher exfiltrate cloud metadata or probe an internal network
-// (SSRF), or 302-redirect a public URL to an internal host, or return a
-// multi-gigabyte body to OOM the process / fill the disk.
-//
-// `assertPublicHttpUrl(url)` rejects non-http(s) schemes and internal hosts.
-// `safeFetch(url, opts)` re-checks on every redirect (manual follow, capped),
-// and enforces a max body size via Content-Length pre-check AND a running
-// byte counter while reading. Every source-derived download path routes
-// through here.
-//
-// Caller-vouched origins (the capture context) are the one exception: the
-// caller that owns the source — a local development site on its own machine —
-// can name the origin(s) it vouches for, and exactly those origins bypass the
-// internal-host checks. The decision lives here and nowhere else, keyed on
-// exact `URL.origin` equality; every caller of the guard reaches it through
-// the context set by {@link runWithTrustedOrigins}, not a global or an
-// environment variable. Redirects re-run the same check per hop, so a trusted
-// origin that redirects to another internal host is still blocked.
-//
 import { sourceRequestContext, type SourceRequestGovernors, type SourceRequestCategory } from '../source-request-governor.js';
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { isIP } from 'node:net';
 import { checkServerIdentity, connect as tlsConnect } from 'node:tls';
 import { sourceUserAgent } from '../browser-kit/source-identity.js';
+import { assertPublicHttpUrl, sourceConnection, SsrfBlockedError } from '../source-address.js';
+import { fetchSourceHttp } from './source-http.js';
 
-/** The empty trust set every run starts with. Never mutated. */
-const NO_TRUSTED_ORIGINS: ReadonlySet<string> = new Set();
-
-/**
- * The capture context: origins the current run's caller vouched for, visible
- * to every guard check made under {@link runWithTrustedOrigins} — capture,
- * media, screenshots, sitemap, HTTP acquisition, inspect, source navigation
- * and browser request routing alike. Scoped to the async execution of one
- * run, never a module global.
- */
-const trustedOriginsStore = new AsyncLocalStorage<ReadonlySet<string>>();
-
-/**
- * Normalize caller-supplied vouched origins to exact `URL.origin` strings.
- * Each entry must be an absolute http(s) URL (`http://localhost:8884/`); its
- * origin (scheme, host, port) is what the guard compares against. Throws on a
- * malformed entry so a caller learns about it before any work starts.
- */
-export function normalizeTrustedOrigins( origins: readonly string[] | undefined ): ReadonlySet<string> {
-	if ( origins === undefined || origins.length === 0 ) return NO_TRUSTED_ORIGINS;
-	const trusted = new Set<string>();
-	for ( const raw of origins ) {
-		let parsed: URL;
-		try {
-			parsed = new URL( raw );
-		} catch {
-			// A malformed entry is a caller input bug, rejected before any work starts.
-			throw new Error( `trustedOrigins entry is not a valid URL: ${ JSON.stringify( String( raw ) ) }` ); // failure-class: programmer
-		}
-		if ( parsed.protocol !== 'http:' && parsed.protocol !== 'https:' ) {
-			throw new Error( `trustedOrigins entry must be an http(s) URL: ${ JSON.stringify( String( raw ) ) }` ); // failure-class: programmer
-		}
-		trusted.add( parsed.origin );
-	}
-	return trusted;
-}
-
-/**
- * Run `fn` with `origins` vouched for by the caller. Every
- * {@link assertPublicHttpUrl} check inside `fn` — the entry URL, discovered
- * routes, subresources, media, sitemap, browser request routing and every
- * redirect hop — allows exactly these origins through the internal-host
- * checks and nothing else. An empty or undefined list runs `fn` unchanged,
- * so default behavior is byte-for-byte identical.
- */
-export function runWithTrustedOrigins<T>( origins: readonly string[] | undefined, fn: () => T ): T {
-	const trusted = normalizeTrustedOrigins( origins );
-	if ( trusted.size === 0 ) return fn();
-	return trustedOriginsStore.run( trusted, fn );
-}
-
-/** The origins vouched for in the current (async) capture context, if any. */
-function currentTrustedOrigins(): ReadonlySet<string> {
-	return trustedOriginsStore.getStore() ?? NO_TRUSTED_ORIGINS;
-}
+export { assertPublicHttpUrl, normalizeTrustedOrigins, runWithTrustedOrigins, SsrfBlockedError } from '../source-address.js';
 
 /** Max bytes any single download may produce. Bounds OOM (buffered) + disk-fill (streamed). */
 export const MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024; // 25 MB
@@ -94,139 +14,11 @@ export const MAX_REDIRECTS = 5;
 /** Default per-request timeout. */
 const DEFAULT_TIMEOUT_MS = 30_000;
 
-export class SsrfBlockedError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'SsrfBlockedError';
-  }
-}
-
 export class BodyTooLargeError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'BodyTooLargeError';
   }
-}
-
-/**
- * Parse a host string into its literal-IP form when it is one, else null.
- * Strips IPv6 brackets. Returns the normalized string for range checks.
- */
-function literalIp(host: string): { kind: 'ipv4' | 'ipv6'; value: string } | null {
-  let h = host;
-  // IPv6 in URL form is bracketed: [::1], [fe80::1]
-  if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
-  // Strip a zone id (fe80::1%eth0)
-  const pct = h.indexOf('%');
-  if (pct >= 0) h = h.slice(0, pct);
-
-  // IPv4: four dotted decimal octets.
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) {
-    const parts = h.split('.').map((p) => Number(p));
-    if (parts.every((n) => n >= 0 && n <= 255)) return { kind: 'ipv4', value: h };
-  }
-  // IPv6: contains a colon and only hex/colon chars (best-effort literal detection).
-  if (h.includes(':') && /^[0-9a-fA-F:]+$/.test(h)) {
-    return { kind: 'ipv6', value: h.toLowerCase() };
-  }
-  return null;
-}
-
-/** Is a literal IPv4 address in a loopback / private / link-local / unspecified range? */
-function isInternalIpv4(ip: string): boolean {
-  const [a, b] = ip.split('.').map((p) => Number(p));
-  if (a === 0) return true; // 0.0.0.0/8 "this network" (incl. 0.0.0.0)
-  if (a === 127) return true; // 127.0.0.0/8 loopback
-  if (a === 10) return true; // 10.0.0.0/8 private
-  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 private
-  if (a === 192 && b === 168) return true; // 192.168.0.0/16 private
-  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local (incl. 169.254.169.254 metadata)
-  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 carrier-grade NAT
-  if (a >= 224) return true; // 224.0.0.0/4 multicast + 240/4 reserved
-  return false;
-}
-
-/** Is a literal IPv6 address loopback / unique-local / link-local / unspecified / IPv4-mapped-internal? */
-function isInternalIpv6(ip: string): boolean {
-  const v = ip.toLowerCase();
-  if (v === '::1') return true; // loopback
-  if (v === '::' || v === '0:0:0:0:0:0:0:0') return true; // unspecified
-  if (v.startsWith('fc') || v.startsWith('fd')) return true; // fc00::/7 unique-local
-  if (v.startsWith('fe8') || v.startsWith('fe9') || v.startsWith('fea') || v.startsWith('feb')) {
-    return true; // fe80::/10 link-local
-  }
-  // IPv4-mapped (::ffff:a.b.c.d) — check the embedded v4.
-  const mapped = v.match(/::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
-  if (mapped) return isInternalIpv4(mapped[1]);
-  return false;
-}
-
-/**
- * Throw {@link SsrfBlockedError} when `rawUrl` is not a fetchable PUBLIC
- * http(s) URL. Rejects:
- *   - non-http(s) schemes (file:, ftp:, data:, gopher:, etc.)
- *   - literal loopback/private/link-local/unspecified IPs (v4 + v6)
- *   - `localhost`, `*.local`, and bare single-label hostnames (no dot)
- *
- * One exception: an origin the caller vouched for via
- * {@link runWithTrustedOrigins} (its own machine — a local development site)
- * bypasses the internal-host checks, keyed on exact `URL.origin` equality
- * (scheme, host, port). Every redirect hop re-runs this function, so a
- * trusted origin that redirects to an untrusted internal host stays blocked.
- *
- * Hostname (non-literal) resolution is best-effort by design — we block the
- * literal-IP and localhost/.local/bare-host cases without a DNS lookup so the
- * check stays synchronous and side-effect-free. Returns the parsed URL.
- */
-export function assertPublicHttpUrl(rawUrl: string): URL {
-  let url: URL;
-  try {
-    url = new URL(rawUrl);
-  } catch {
-    throw new SsrfBlockedError(`unparseable URL: ${String(rawUrl).slice(0, 200)}`);
-  }
-
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw new SsrfBlockedError(`disallowed URL scheme "${url.protocol}" (only http/https)`);
-  }
-
-  // Caller-vouched origin (the capture context): a source the caller owns on
-  // this machine. Exact origin equality only — another port, another loopback
-  // host or an internal IP is still untrusted. Redirects re-check here.
-  if (currentTrustedOrigins().has(url.origin)) {
-    return url;
-  }
-
-  const host = url.hostname.toLowerCase();
-  if (!host) {
-    throw new SsrfBlockedError('URL has no host');
-  }
-
-  // Literal IP? Check it against the internal ranges directly.
-  const lit = literalIp(host);
-  if (lit) {
-    const internal = lit.kind === 'ipv4' ? isInternalIpv4(lit.value) : isInternalIpv6(lit.value);
-    if (internal) {
-      throw new SsrfBlockedError(`internal/loopback IP address not allowed: ${host}`);
-    }
-    return url;
-  }
-
-  // Hostname (not a literal IP).
-  if (host === 'localhost' || host.endsWith('.localhost')) {
-    throw new SsrfBlockedError(`loopback hostname not allowed: ${host}`);
-  }
-  if (host.endsWith('.local')) {
-    throw new SsrfBlockedError(`mDNS/.local hostname not allowed: ${host}`);
-  }
-  // Bare single-label hostnames (no dot) resolve to internal names on most
-  // networks (e.g. `intranet`, `metadata`, a container/service name). A real
-  // public site always has a dot. Best-effort block.
-  if (!host.includes('.')) {
-    throw new SsrfBlockedError(`bare single-label hostname not allowed: ${host}`);
-  }
-
-  return url;
 }
 
 export interface SafeFetchOpts {
@@ -282,7 +74,7 @@ export async function safeFetch(rawUrl: string, opts: SafeFetchOpts = {}): Promi
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxBytes = opts.maxBytes ?? MAX_DOWNLOAD_BYTES;
   const maxRedirects = opts.maxRedirects ?? MAX_REDIRECTS;
-  const doFetch = opts.fetchImpl ?? fetch;
+  const doFetch = opts.fetchImpl && opts.fetchImpl !== fetch ? opts.fetchImpl : fetchSourceHttp;
   const requestSignal = opts.signal
     ? AbortSignal.any([opts.signal, AbortSignal.timeout(timeoutMs)])
     : AbortSignal.timeout(timeoutMs);
@@ -307,7 +99,7 @@ export async function safeFetch(rawUrl: string, opts: SafeFetchOpts = {}): Promi
       const governor = (opts.governors === null ? undefined : opts.governors ?? sourceRequestContext.getStore())?.forOrigin(currentUrl);
       res = governor ? (await governor.run(request, { category: opts.category ?? 'document', signal: requestSignal, attribution: { ...opts.attribution, url: currentUrl } })).response : await request();
     } catch (error) {
-      const expired = !opts.fetchImpl && error instanceof TypeError && (error.cause as TlsFailureCause | undefined)?.code === 'CERT_HAS_EXPIRED';
+      const expired = doFetch === fetchSourceHttp && error instanceof TypeError && (error.cause as TlsFailureCause | undefined)?.code === 'CERT_HAS_EXPIRED';
       const failure = withNetworkCause(error, expired ? await otherHostCertificate(currentUrl, requestSignal) : undefined);
       throw failure; // failure-class: operational
     }
@@ -395,10 +187,11 @@ function shownHost(value: unknown): string | undefined {
  * connection that sends no request, and return the mismatch Node would report.
  */
 function otherHostCertificate(url: string, signal: AbortSignal): Promise<TlsFailureCause | undefined> {
-  const { hostname, port } = new URL(url);
-  const host = hostname.replace(/^\[|\]$/g, '');
-  return new Promise((resolve) => {
-    const socket = tlsConnect({ host, port: Number(port || 443), servername: isIP(host) ? undefined : host, rejectUnauthorized: false, timeout: 5000 });
+  const target = new URL(url);
+  const { host, lookup } = sourceConnection(target);
+  const { port } = target;
+  return new Promise((resolve, reject) => {
+    const socket = tlsConnect({ host, lookup, port: Number(port || 443), servername: isIP(host) ? undefined : host, rejectUnauthorized: false, timeout: 5000 });
     const finish = (found?: TlsFailureCause) => {
       signal.removeEventListener('abort', abort);
       socket.destroy();
@@ -406,7 +199,10 @@ function otherHostCertificate(url: string, signal: AbortSignal): Promise<TlsFail
     };
     const abort = () => finish();
     signal.addEventListener('abort', abort, { once: true });
-    socket.on('error', abort).once('timeout', abort);
+    socket.on('error', error => {
+      if (error instanceof SsrfBlockedError) reject(error); // failure-class: operational
+      abort();
+    }).once('timeout', abort);
     socket.once('secureConnect', () => finish(checkServerIdentity(host, socket.getPeerCertificate())));
     if (signal.aborted) abort();
   });
