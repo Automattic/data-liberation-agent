@@ -21,7 +21,8 @@ export async function setObservationViewport( page: Page, viewport: { width: num
 	await page.setViewportSize( viewport );
 }
 
-export interface FullPageRaster { png: Buffer; reduction: number }
+/** `lateVideos` names the media of videos whose first frame did not arrive in time. */
+export interface FullPageRaster { png: Buffer; reduction: number; lateVideos: string[] }
 
 export async function captureFullPageScreenshot( page: Page, excludedMotion: string[] = [], mobile = false ): Promise<Buffer> {
 	return ( await captureFullPageRaster( page, excludedMotion, mobile ) ).png;
@@ -36,7 +37,7 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
  * requested one means the host or the page's size did not allow it.
  */
 export async function captureFullPageRaster( page: Page, excludedMotion: string[] = [], mobile = false, requested?: number ): Promise<FullPageRaster> {
-	await holdVideoFrames( page );
+	const lateVideos = await holdVideoFrames( page );
 	// Use the same authored-rest/terminal-entrance pose as geometry measurement.
 	const hidden = await page.evaluateHandle( selectors => selectors.flatMap( selector => [ ...document.querySelectorAll<HTMLElement>( selector ) ] ).map( element => {
 		const visibility = element.style.visibility;
@@ -259,7 +260,7 @@ export async function captureFullPageRaster( page: Page, excludedMotion: string[
 				raster.data.copy( normalized.data, ( y * viewport.width + x ) * 4, source, source + 4 );
 			}
 		}
-		return { png: PNG.sync.write( normalized ), reduction };
+		return { png: PNG.sync.write( normalized ), reduction, lateVideos };
 	} finally {
 		await unrenderedNoscript.evaluate( entries => {
 			for ( const { element, display, priority } of entries ) element.style.setProperty( 'display', display, priority );
