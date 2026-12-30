@@ -210,6 +210,32 @@ it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('replays what a container cla
 	expect(await page.locator('.bar').getAttribute('class')).toBe('bar rest');
 });
 
+it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('retries a missed press and replays the proven neighbour disclosure', async ({ newPage }) => {
+	const viewport = { id: 'mobile', width: 390, height: 844 };
+	const page = await newPage({ viewport });
+	const html = `<!doctype html><section><button id="options">Show options</button><div id="choices" hidden><a href="/details">Details</a></div></section>`;
+	await page.setContent(html);
+	await page.evaluate(() => {
+		const button = document.querySelector<HTMLButtonElement>('#options')!;
+		const panel = document.querySelector<HTMLElement>('#choices')!;
+		let ready = false;
+		button.onclick = () => {
+			// The first activation warms the runtime but does not reach its handler.
+			if (ready) panel.hidden = !panel.hidden;
+			ready = true;
+		};
+	});
+	const components = await exploreComponents(page, await snapshotComponents(page), undefined, [viewport]);
+	expect(components).toMatchObject([{ selector: '#options', panel: '#choices', kind: 'disclosure', status: 'captured' }]);
+	expect(await page.locator('#choices').isVisible()).toBe(false);
+
+	await page.setContent(wireCapturedComponents(html, components));
+	await page.locator('#options').click();
+	expect(await page.locator('#choices').isVisible()).toBe(true);
+	await page.locator('#options').click();
+	expect(await page.locator('#choices').isVisible()).toBe(false);
+});
+
 const collapse = (label: string, text: string) => `<li><button type="button" aria-expanded="false" class="toggle"><h2>${label}</h2><i>+</i></button><div style="height:0;overflow:hidden" aria-hidden="true" class="fold"><div style="display:none"><p>${text}</p></div></div></li>`;
 /** Page-side: a collapse library that animates the panel's height and only then lets it size itself. */
 const runCollapses = () => {
