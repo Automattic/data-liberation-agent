@@ -1917,7 +1917,10 @@ async function closedMenus( page: Page, triggers: readonly TriggerDescriptor[] )
 		if ( ! selector || ! parentSelector ) return [];
 		let parentDepth = 0;
 		if ( menu.parentElement!.contains( trigger ) ) for ( let node: Element | null = trigger; node !== menu.parentElement; node = node!.parentElement ) parentDepth++;
-		return [ { probeSelector, menu: { selector, html: menu.outerHTML, slot: { parentSelector, parentDepth, beforeSelector: selectorOf( menu.nextElementSibling ) } } } ];
+		// The same content a press records, so that the two can be compared.
+		const copy = menu.cloneNode( true ) as Element;
+		window.__dlaPage.replayContent( copy );
+		return [ { probeSelector, menu: { selector, html: copy.outerHTML, slot: { parentSelector, parentDepth, beforeSelector: selectorOf( menu.nextElementSibling ) } } } ];
 	} ), triggers.map( ( { probeSelector, ariaControls } ) => ( { probeSelector, ariaControls } ) ) ).catch( orElse( [] ) );
 	if ( ! Array.isArray( menus ) ) return {};
 	return Object.fromEntries( menus.filter( ( { menu } ) => ! boundHtml( menu.html ).truncated ).map( ( { probeSelector, menu } ) => [ probeSelector, menu ] ) );
@@ -2432,19 +2435,7 @@ async function snapshotDialog(
 					if ( value && value !== moved.getPropertyValue( name ) && value === own.getPropertyValue( name ) ) clone.style.setProperty( name, value );
 				}
 			}
-			for ( const unsafe of Array.from( clone.querySelectorAll( 'script,style,noscript,iframe' ) ) )
-				unsafe.remove();
-			const retained = [ clone, ...Array.from( clone.querySelectorAll( '*' ) ) ];
-			for ( const element of retained ) {
-				// Replay content is not a box-tree node map. Baseline serialization
-				// may have stamped this DOM, unlike the entry chrome probe. Empty
-				// presentation attributes can also be left behind by capture probes.
-				element.removeAttribute( 'data-blocks-engine-node-id' );
-				for ( const attribute of Array.from( element.attributes ) ) {
-					if ( /^on/i.test( attribute.name ) ||
-						[ 'style', 'class' ].includes( attribute.name ) && !attribute.value.trim() ) element.removeAttribute( attribute.name );
-				}
-			}
+			const retained = window.__dlaPage.replayContent( clone );
 			const html = clone.outerHTML;
 			// Only the detached clone is numbered, after its markup is taken, so
 			// neither the page nor the recorded markup changes.
