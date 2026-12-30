@@ -35,6 +35,47 @@ describe( 'Wix hydration', () => {
 		expect( await waitForWixHydration( page, 5_000 ) ).toBe( 'ready' );
 	} );
 
+	// A phone document has no marker, and its sections hydrate after the root.
+	it( 'waits for React to take over a page without the marker, and for its sections', async ( { newPage } ) => {
+		const page = await newPage();
+		const store = ( script: string ) => `<script type="application/json" id="wix-viewer-model">{}</script>
+			<div id="SITE_CONTAINER"><div><!--$--><nav><a href="/"></a></nav><!--/$--></div></div><script>${ script }</script>`;
+		await page.setContent( store( `setTimeout(()=>{
+			document.getElementById('SITE_CONTAINER').__reactContainer$a1={};
+			setTimeout(()=>{document.querySelector('nav').__reactFiber$a1={};
+				setTimeout(()=>{document.querySelector('a').textContent='Back to Home'},400)},400);
+		},300)` ) );
+		expect( await waitForWixHydration( page, 5_000 ) ).toBe( 'hydrated' );
+		expect( await page.locator( 'a' ).textContent() ).toBe( 'Back to Home' );
+		await page.setContent( store( '' ) );
+		expect( await waitForWixHydration( page, 300 ) ).toBe( 'pending' );
+	} );
+
+	it( 'loads a page again when it did not hydrate the first time', async ( { serve } ) => {
+		let loads = 0;
+		const { origin } = await serve( ( _request, response ) => {
+			response.setHeader( 'Content-Type', 'text/html' );
+			// The runtime does not arrive for the device check and the first capture.
+			const runtime = ++loads <= 2 ? '' : `<script>document.getElementById('SITE_CONTAINER').__reactContainer$a1={};document.querySelector('nav a').textContent='Back to Home'</script>`;
+			response.end( `<!doctype html><html><head><meta charset="utf-8"><title>Mug</title></head><body><script type="application/json" id="wix-viewer-model">{}</script>
+				<div id="SITE_CONTAINER"><div><nav><a href="/"></a></nav>${ content( 'mug' ) }</div></div>${ runtime }</body></html>` );
+		} );
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const outputDir = mkdtempSync( join( process.cwd(), '.tmp-test/wix-hydration-' ) );
+		try {
+			const url = origin + '/mug';
+			const result = await captureScreenshots( {
+				urls: [ url ], outputDir, concurrency: 1, settleMs: 0, learnFluid: false, captureImages: false,
+				viewports: [ { id: 'mobile', width: 390, height: 844 } ], prepareCapture: capture.prepare,
+			} );
+			expect( result.failed ).toBe( 0 );
+			const { entries } = JSON.parse( readFileSync( result.manifestPath, 'utf8' ) );
+			expect( readFileSync( join( outputDir, entries[ url ].mobileHtml ), 'utf8' ) ).toContain( 'Back to Home' );
+		} finally {
+			rmSync( outputDir, { recursive: true, force: true } );
+		}
+	}, 120_000 );
+
 	it( 'shows an image still holding its blurred placeholder to the runtime', async ( { newPage } ) => {
 		const page = await newPage();
 		const media = 'https://static.wixstatic.com/media/a1b2c3_photo.jpg/v1/fill';
