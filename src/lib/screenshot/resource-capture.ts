@@ -844,7 +844,7 @@ export class CapturedResourceStore {
 	 * posters) and metadata images are reported instead of downloaded, unless
 	 * already captured; stylesheets, fonts and other dependencies still capture.
 	 */
-	async captureDomDependencies( html: string, documentUrl: string, options: { deferMedia?: ( url: string ) => void } = {} ): Promise< void > {
+	async captureDomDependencies( html: string, documentUrl: string, options: { deferMedia?: ( url: string ) => void; references?: readonly string[] } = {} ): Promise< void > {
 		const { deferMedia } = options;
 		const pending = new Map< string, string >();
 		const renditions = new Map< string, string >();
@@ -944,8 +944,9 @@ export class CapturedResourceStore {
 				if ( ! deferMedia ) add( reference, baseUrl, true, true );
 				else if ( url && ! this.manifest.resources[ url ] ) deferMedia( url );
 			}
-			$( 'a[href],area[href]' ).each( ( _, element ) => {
-				const href = $( element ).attr( 'href' ) ?? '';
+			// `references`: addresses the document names outside `href`, read like links.
+			const links = $( 'a[href],area[href]' ).toArray().map( element => $( element ).attr( 'href' ) ?? '' );
+			for ( const href of cssOnly ? links : [ ...links, ...( options.references ?? [] ) ] ) {
 				if ( isAudioLink( href, baseUrl ) || isDocumentDownloadLink( href, baseUrl ) ||
 					MEDIA_EXTENSION_RE.test( absolute( href, baseUrl )?.split( /[?#]/, 1 )[ 0 ] ?? '' ) ||
 					renditions.has( absolute( href, baseUrl ) ?? '' ) ) {
@@ -953,7 +954,7 @@ export class CapturedResourceStore {
 					if ( ! deferMedia ) add( href, baseUrl );
 					else if ( url && ! this.manifest.resources[ url ] ) deferMedia( url );
 				}
-			} );
+			}
 			if ( deferMedia && ! cssOnly ) $( '[style]' ).each( ( _, element ) => {
 				for ( const token of cssUrlTokens( $( element ).attr( 'style' ) ?? '' ) ) {
 					if ( ! token.url.trim() || token.url.startsWith( '#' ) ) continue;
