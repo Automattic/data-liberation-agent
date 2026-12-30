@@ -282,6 +282,7 @@ describe( 'decidePageFacts → completeMeasurement', () => {
 		fontFaces: [],
 		textNodes: [],
 		bodyText: ' Title  text ',
+		drawnText: '',
 		title: 'Home',
 		animations: [ 'b', 'a' ],
 		animationsBefore: [],

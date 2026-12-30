@@ -352,6 +352,20 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		const textNodes: TextNodeFact[] = [];
 		const closedSelect = ( element: Element ): element is HTMLSelectElement =>
 			element instanceof HTMLSelectElement && ! element.multiple && element.size <= 1;
+		// Text a stylesheet draws reads the same as text in the page, but innerText
+		// leaves it out. Pictures drawn with a character do not count, as a copy may
+		// draw them another way: icon-font glyphs, symbols and list bullets.
+		const generatedText = ( element: Element ): string => [ '::before', '::after' ].map( pseudo => {
+			const style = getComputedStyle( element, pseudo );
+			if ( ! style.content.includes( '"' ) || style.display === 'none' || style.visibility !== 'visible' || Number.parseFloat( style.opacity ) === 0 ||
+				Number.parseFloat( style.fontSize ) === 0 || colorless( style.webkitTextFillColor ) || style.fontFamily !== paintStyle( element ).fontFamily ) return '';
+			// Strings up to the slash that starts the alternative text.
+			const drawn = style.content.replace( /url\("(?:[^"\\]|\\.)*"\)/g, '' ).match( /^(?:[^"/]|"(?:[^"\\]|\\.)*")*/ )?.[ 0 ] ?? '';
+			const label = [ ...drawn.matchAll( /"((?:[^"\\]|\\.)*)"/g ) ].map( match => match[ 1 ].replace( /\\(.)/g, '$1' ) ).join( '' )
+				.replace( /[^\p{L}\p{M}\p{N}\p{P}|\s]|\u2022/gu, '' );
+			return label.trim() && paintedTextRects( element, element ).length ? label : '';
+		} ).join( '' );
+		let drawnText = '';
 		const textWalker = document.createTreeWalker( document.body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT );
 		let candidateText: Node | null;
 		while ( ( candidateText = textWalker.nextNode() ) ) {
@@ -368,7 +382,7 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 					const defaultLabel = candidateText.type === 'submit' ? 'Submit' : candidateText.type === 'reset' ? 'Reset' : '';
 					const label = candidateText.getAttribute( 'value' ) ?? defaultLabel;
 					if ( label ) textNodes.push( { text: null, clipped: ! paintedTextRects( candidateText, candidateText ).length, replacement: label } );
-				}
+				} else drawnText += generatedText( candidateText );
 				continue;
 			}
 			const select = candidateText.parentElement?.closest( 'select' );
@@ -390,7 +404,7 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 			const rendered = transform === 'uppercase' ? value.toLocaleUpperCase( lang ) : transform === 'lowercase' ? value.toLocaleLowerCase( lang ) : value;
 			textNodes.push( { text: rendered.length === value.length ? rendered : value, clipped: ! painted, caseless: transform === 'capitalize' } );
 		}
-		return { typography, fontFaceRules, fontFaces, textNodes };
+		return { typography, fontFaceRules, fontFaces, textNodes, drawnText };
 	};
 	const effects = document.getAnimations().flatMap( animation =>
 		animation.effect instanceof KeyframeEffect ? [ { animation, effect: animation.effect, frames: animation.effect.getKeyframes() } ] : [] );

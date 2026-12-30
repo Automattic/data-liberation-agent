@@ -97,6 +97,8 @@ export interface PageFacts {
 	fontFaceRules: FontFaceRuleFact[];
 	fontFaces: FontFaceFact[];
 	textNodes: TextNodeFact[];
+	/** Text drawn with CSS `content`, which innerText leaves out. */
+	drawnText: string;
 	bodyText: string;
 	title: string;
 	/** Finite CSS animation names played or still present at measurement. */
@@ -537,7 +539,7 @@ export function menuButtons( controls: MenuButtonFact[] ): ImageBox[] {
 		.map( ( { x, y, width, height } ) => ( { x: Math.round( x ), y: Math.round( y ), width: Math.round( width ), height: Math.round( height ) } ) );
 }
 
-export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWidestImage: number | null; socialIcons: SocialIcon[]; menuButtons: ImageBox[] } {
+export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWidestImage: number | null; socialIcons: SocialIcon[]; menuButtons: ImageBox[]; drawnTextChars: number } {
 	const images = measuredImages( facts.images, facts.innerHeight, facts.location );
 	const backgrounds = paintedBackgrounds( facts.backgrounds );
 	const vectors = paintedVectors( facts.vectors );
@@ -545,6 +547,7 @@ export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWid
 	return {
 		title: facts.title,
 		textChars: visibleTextChars( facts.bodyText, facts.textNodes ),
+		drawnTextChars: visibleTextChars( facts.drawnText, [] ),
 		widestImage: widestImage( images.filter( painted ), backgrounds.filter( painted ), vectors.filter( painted ) ),
 		layoutWidestImage: widestImage( images, backgrounds, vectors ),
 		socialIcons: socialIcons( facts.vectors, facts.location ),
