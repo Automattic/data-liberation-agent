@@ -7,6 +7,7 @@
 import { learnClipPath, parseClipPath } from './fluid-clip-path.js';
 import {
 	breakpointsFrom,
+	endsInFalseCap,
 	followSamples,
 	learnFluidModel,
 	learnOffsetModel,
@@ -300,30 +301,55 @@ export function translationSegments( x: GeometrySample[], y: GeometrySample[], c
 		if ( ! xs.length || ! ys.length ) continue;
 		const fit = ( samples: GeometrySample[] ) => learnFluidModel( samples.map( ( { viewport, value } ) => ( { viewport, value } ) ) );
 		const xm = fit( xs ), ym = fit( ys );
-		if ( xm.kind !== 'breakpoint' && ym.kind !== 'breakpoint' ) {
+		const pairs = paired( xs );
+		const first = observed.findIndex( pair => pair.horizontal === pairs[ 0 ]?.horizontal );
+		const horizontals = observed.map( pair => pair.horizontal ), verticals = observed.map( pair => pair.vertical );
+		const falseCap = ( xModel: FluidModel, yModel: FluidModel, end: number ) =>
+			endsInFalseCap( xModel, horizontals, first + end, learnOffsetModel ) || endsInFalseCap( yModel, verticals, first + end, learnOffsetModel );
+		if ( xm.kind !== 'breakpoint' && ym.kind !== 'breakpoint' && ! falseCap( xm, ym, pairs.length ) ) {
 			result.push( { minWidth, maxWidth, model: { kind: 'constant', value: 0, css: `translate(${ followSamples( xm, xs ).css }, ${ followSamples( ym, ys ).css })${ suffix }` } } );
 			continue;
 		}
 		// No single fit: follow each stretch whose samples share a line, and hold
 		// the other bands' own measured pair, not desktop inline geometry. Even a
 		// single observation must have a complete declaration.
-		const pairs = paired( xs );
-		for ( let start = 0, end = 0; start < pairs.length; start = end ) {
-			let css: string | undefined;
+		const fitRun = ( from: number, to: number ) => {
+			const run = pairs.slice( from, to );
+			const [ xRun, yRun ] = [ run.map( pair => pair.horizontal ), run.map( pair => pair.vertical ) ];
+			const xModel = learnOffsetModel( xRun );
+			const yModel = xModel && learnOffsetModel( yRun );
+			if ( ! xModel || ! yModel ) return null;
+			return {
+				kinds: `${ xModel.kind } ${ yModel.kind }`, falseCap: falseCap( xModel, yModel, to ),
+				css: `translate(${ followSamples( xModel, xRun ).css }, ${ followSamples( yModel, yRun ).css })${ suffix }`,
+			};
+		};
+		for ( let start = 0, end = 0, fitted = false; start < pairs.length; start = end ) {
+			let run: ReturnType< typeof fitRun > = null;
+			// The slope below a false cap was observed, even by two samples alone.
+			let sloped = false;
 			for ( end = pairs.length; end > start + 1; end-- ) {
-				const run = pairs.slice( start, end );
-				const xRun = learnOffsetModel( run.map( pair => pair.horizontal ) );
-				const yRun = xRun && learnOffsetModel( run.map( pair => pair.vertical ) );
-				if ( ! xRun || ! yRun ) continue;
-				css = `translate(${ followSamples( xRun, run.map( pair => pair.horizontal ) ).css }, ${ followSamples( yRun, run.map( pair => pair.vertical ) ).css })${ suffix }`;
-				break;
+				run = fitRun( start, end );
+				if ( ! run ) continue;
+				if ( ! run.falseCap ) break;
+				sloped = true;
+				run = null;
 			}
+			// Two fitted runs meet at the last sample they share.
+			const met = run && fitted ? fitRun( start - 1, end ) : null;
+			fitted = run !== null;
+			if ( met && met.kinds === run!.kinds ) {
+				run = met;
+				start--;
+				result.at( -1 )!.maxWidth = pairs[ start ]!.horizontal.viewport - 1;
+			}
+			let css = run?.css;
 			const { horizontal, vertical } = pairs[ start ]!;
 			// A curve has no line of its own at a lone sample; the next one shows
 			// where it goes, also past a cut a sibling's wrap put there.
 			const at = observed.findIndex( pair => pair.horizontal === horizontal );
 			const next = css === undefined ? observed[ at + 1 ] : undefined;
-			if ( next && [ 'horizontal' as const, 'vertical' as const ].every( axis => continuesCurve( observed.map( pair => pair[ axis ] ), at ) ) )
+			if ( next && ( sloped || [ 'horizontal' as const, 'vertical' as const ].every( axis => continuesCurve( observed.map( pair => pair[ axis ] ), at ) ) ) )
 				css = `translate(${ offsetBetween( horizontal, next.horizontal ) }, ${ offsetBetween( vertical, next.vertical ) })${ suffix }`;
 			result.push( {
 				minWidth: start === 0 ? minWidth : horizontal.viewport,
@@ -334,7 +360,6 @@ export function translationSegments( x: GeometrySample[], y: GeometrySample[], c
 	}
 	return result;
 }
-
 
 /**
  * Bounded rules for a custom property that no single relationship describes:
