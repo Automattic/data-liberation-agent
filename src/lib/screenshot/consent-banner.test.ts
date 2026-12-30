@@ -465,11 +465,19 @@ it.skipIf(process.env.SKIP_BROWSER_TESTS)('records nested insets, the fixed butt
   expect(layout.at(-1)!.close).not.toHaveProperty('top');
 }, 30_000);
 
-it.skipIf(process.env.SKIP_BROWSER_TESTS)('leaves the insets of a width-capped container unrecorded', async ({ newPage }) => {
+for (const { name, margin, phone, desktop } of [
+  // The strip's own side padding stays visible beside the container only on narrower screens.
+  { name: 'centred', margin: '0 auto', phone: '24px 26px 24px 26px', desktop: { padding: '24px 26px 24px 26px', content_max_width: 1168 } },
+  { name: 'left-aligned', margin: '0', phone: '24px 26px 24px 26px', desktop: {} },
+]) it.skipIf(process.env.SKIP_BROWSER_TESTS)(`records a ${name} width-capped container`, async ({ newPage }) => {
   const page = await newPage({ viewport: { width: 1440, height: 900 } });
   await page.setContent(`<!doctype html><style>body{margin:0}</style><main style="min-height:1400px"><h1>Page</h1><p>This page explains what the site offers and how visitors can find their way around.</p></main>
-    <div id="cookie-consent" style="position:fixed;left:0;right:0;bottom:0;background:#fff"><div style="display:flex;justify-content:space-between;max-width:1200px;margin:auto;padding:24px 16px">
+    <div id="cookie-consent" style="position:fixed;left:0;right:0;bottom:0;background:#fff;padding:0 10px"><div style="box-sizing:border-box;display:flex;justify-content:space-between;max-width:1200px;margin:${margin};padding:24px 16px">
     <span>This example uses cookies to measure how visitors use its pages.</span><button onclick="this.closest('#cookie-consent').remove()">Accept</button></div></div>`);
-  const banner = (await dismissOverlays(page)).find(item => item.consentBanner)?.consentBanner;
-  expect(banner!.presentation!.layout![0]).not.toHaveProperty('padding');
+  const banner = (await dismissOverlays(page, { consentViewports: [{ width: 390, height: 844 }] })).find(item => item.consentBanner)?.consentBanner;
+  const layout = banner!.presentation!.layout!;
+  expect(layout[0]).toMatchObject({ padding: phone });
+  expect(layout[0]).not.toHaveProperty('content_max_width');
+  const { padding, content_max_width } = layout.at(-1)!;
+  expect({ padding, content_max_width }).toEqual({ padding: undefined, content_max_width: undefined, ...desktop });
 }, 30_000);

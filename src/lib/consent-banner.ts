@@ -23,6 +23,11 @@ export interface ConsentBannerLayout {
    * It already includes the outer margins of the text and the button.
    */
   padding?: string;
+  /**
+   * Recorded with `padding` when a centred container caps the content's width, in
+   * CSS pixels: beyond it, the panel's side insets are the space left on each side.
+   */
+  content_max_width?: number;
   /** Recorded with `padding`: the space between the text and the button, their margins included. */
   gap?: string;
   /** Where the close control's icon (or its text) rests in the panel, in CSS pixels. Without `top` it is vertically centred. */

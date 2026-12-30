@@ -182,8 +182,8 @@ export interface ConsentGeometryFacts {
 	/** Boxes of the accept, reject and settings controls, accept first. */
 	actions: ConsentBox[];
 	close: { box: ConsentBox; color: string } | null;
-	/** Computed `max-width` of the containers between the surface and the controls. */
-	maxWidths: string[];
+	/** Boxes and computed `max-width` of the containers between the surface and the controls, innermost first. */
+	containers: { box: ConsentBox; maxWidth: string }[];
 }
 
 /** Which banner elements (by index) to measure, and the computed properties to read from each. */
@@ -230,6 +230,6 @@ export function collectConsentGeometry( probe: ConsentBannerProbe, request: Cons
 		leaves: request.leaves.map( box ),
 		actions: request.actions.map( box ),
 		close: request.close && { box: box( request.close.mark ), color: getComputedStyle( elements[ request.close.control ]! ).color },
-		maxWidths: request.containers.map( index => getComputedStyle( elements[ index ]! ).maxWidth ),
+		containers: request.containers.map( index => ( { box: box( index ), maxWidth: getComputedStyle( elements[ index ]! ).maxWidth } ) ),
 	};
 }

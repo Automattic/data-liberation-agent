@@ -170,7 +170,7 @@ describe( 'consentBannerFromFacts', () => {
 		content: { box: box( 0, 800, 1440, 100 ), style: {
 			rowGap: 'normal', columnGap: '12px', alignItems: 'center', flexDirection: 'row', borderLeftWidth: '0px', paddingLeft: '24px', borderRightWidth: '0px', paddingRight: '40px',
 		} },
-		prose: box( 24, 830, 1000, 40 ), title: null, link: null, leaves: [], actions: [ box( 1300, 830, 100, 40 ) ], close: null, maxWidths: [], ...overrides,
+		prose: box( 24, 830, 1000, 40 ), title: null, link: null, leaves: [], actions: [ box( 1300, 830, 100, 40 ) ], close: null, containers: [], ...overrides,
 	} );
 	interface Case {
 		name: string;

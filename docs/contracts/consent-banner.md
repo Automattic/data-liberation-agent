@@ -41,8 +41,13 @@ own padding and the text and button margins do not explain its rendered insets
   control excluded. It already includes the outer text and button margins.
 - `gap`: the space between the text and the buttons, margins included.
 
-A content container capped by a pixel `max-width` narrower than the panel records
-neither, because its inset is free space that grows with the viewport.
+- `content_max_width`: the content's width in CSS pixels, where a centred container
+  with a pixel `max-width` caps it inside a full-width panel. The side `padding`
+  then leaves out the free space beside that container, so each side inset is
+  `max(padding, (panel width - content_max_width) / 2)`.
+
+A capped container that is not centred, sits in an inset panel, or shares the panel
+with a close control records none of these.
 `close` places the close control's icon, or the control itself when it has no
 image: `width`, `height`, `left` or `right` from the nearer inline edge, and
 `top` unless it is vertically centred. `colors.close` is its colour.
