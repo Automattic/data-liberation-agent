@@ -15,6 +15,52 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.67.0] - 2026-12-30
+
+### Added
+- preserve scripted media playback actions
+
+### Fixed
+- leave out reply links that only move the hosted comment form
+- size phone page backgrounds to the viewport they follow
+- remove the mobile app invitation from every captured view
+
+## [0.66.8] - 2026-12-30
+
+### Fixed
+- record consent banner insets, fixed button height, close and settings
+
+## [0.66.7] - 2026-12-30
+
+### Fixed
+- keep menu routes whose router changes the URL late
+
+## [0.66.6] - 2026-12-30
+
+### Changed
+- Ship a form once when its component library changes between device captures
+- look for Google Map owners from the maps on the page
+
+### Fixed
+- give a scripted dropdown the choices of its phone select
+- open repeated menus the probe had no time to press
+- record a button that shows and focuses a field already in the page
+- keep a phone-only list item where the phone shows it
+- bring back a header its script left hidden in body
+- export order and feedback forms instead of an empty iframe
+- step oversized Playable videos down to an exportable quality
+- learn layers the page corrects while it loads
+
+## [0.66.5] - 2026-12-30
+
+### Fixed
+- open menus whose buttons repeat an id
+
+## [0.66.4] - 2026-12-30
+
+### Fixed
+- mark buttons inert after two quiet presses
+
 ## [0.66.3] - 2026-12-30
 
 ### Fixed

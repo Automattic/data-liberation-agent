@@ -17,7 +17,7 @@ import { preserveWixCollections } from './collections.js';
 import { markMemberLoginControls, MEMBER_LOGIN_ATTRIBUTE, MEMBER_LOGIN_CLASS_PREFIX } from '../../lib/member-login.js';
 import { emptyEngagementStats } from '../../lib/engagement-stats.js';
 import { portWixRuntimeEmbeds, WIX_AI_ASSISTANT_LAYER, WIX_CHAT_LAUNCHER_LAYER } from './embeds.js';
-import { portWixVideoPlayers, portWixBackgroundVideos } from './video.js';
+import { portWixVideoPlayers, portWixBackgroundVideos, portWixPlayableVideos } from './video.js';
 import { frameWixFillRenditions, loadWixPlaceholderImages, normalizeWixImageGeometry, normalizeWixImageSources, ORIGINAL_SRC_ATTRIBUTE, restoreWixBlurredImageSources, revealWixLoadedImages } from './image-geometry.js';
 import { normalizeWixGalleryStrips } from './gallery-strip-geometry.js';
 import { staticWixRepeaters } from './repeater-grid.js';
@@ -957,6 +957,12 @@ export const capture: LiberationHooks = {
     { id: 'wix-free-banner', category: 'source-attribution', selector: '#WIX_ADS',
       reclaimVariables: ['--wix-ads-height', '--wix-ads-top-height', '--sticky-offset'] },
     ...providerCreditRules('wix', ['wix.com'], 'Wix'),
+    // Wix's own invitation to open the site in its mobile app: a fixed bar over
+    // the header on phones, or a drawer inside a full-screen click catcher. The
+    // script inserts it after load and hides the bar again 18 seconds later, so
+    // whether a view shows it depends on when the view is recorded.
+    { id: 'wix-app-banner', category: 'advertisement',
+      selector: '#drawerBackdrop:has(> [data-hook="wix-app-banner"]), [data-hook="wix-app-banner"]' },
     // Wix Members login. It only works against Wix's own member accounts, so a
     // copy can only ship it as a dead form. On a members-only page the runtime
     // replaces the whole site container with it behind a blocking layer: that
@@ -1410,6 +1416,9 @@ export const capture: LiberationHooks = {
 		// `<video>`'s rendition is re-pointed at one a portable website can
 		// carry (see video.ts).
 		await portWixBackgroundVideos( page ).catch( () => 0 );
+		// The Playable player publishes no rendition list; a file too large to
+		// export steps down to a quality that is not (see video.ts).
+		await portWixPlayableVideos( page ).catch( () => 0 );
 		// Revealing a slideshow scrolls, so the chrome is settled after it.
 		await settleScrollReactiveChrome( page );
 		// Horizontal gallery strips re-lay out too late for the sweep to learn

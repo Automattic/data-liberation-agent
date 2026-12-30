@@ -8,6 +8,8 @@ import { readAssets, type AssetRecord } from './image-assets.js';
 import { readDocument } from './parsed-documents.js';
 import { canonicalLinkHref, entrypointCanonicalHost, rebaseCanonicalUrl } from './route-aliases.js';
 import { assembleDeviceDocuments, installDeviceSelection, type DocumentSelection } from './document-selection.js';
+import { withDeviceSelectChoices } from './device-select-choices.js';
+import { popupInteractionLosses } from './static-dialogs.js';
 import type { AccessGateEvidence } from './access-gate.js';
 import { capturedStyleHoistContext, type StyleHoistContext } from './shared-stylesheets.js';
 import type { RouteDiagnostic } from './capture-export-routes.js';
@@ -530,6 +532,15 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 		sourceDocuments[ key ] = withRecordedEntranceStartup( outputDir, url, key, lowerScriptedLinks( withoutPlatformDefaultIcons( resolveDocumentReferences( markFrames( readFileSync( path, 'utf8' ), key ), documentUrl?.url ?? url, documentUrl?.baseUrl, documentReferences ), documentUrl?.url ?? url ), entry.scriptedLinks?.[ key ] ) );
 	}
 	const selection = resolveDocumentSelection?.( sourceDocuments );
+	const defaultDocument = selection?.kind === 'device' ? selection.defaultDocument : 'desktop';
+	const choices = withDeviceSelectChoices( sourceDocuments, defaultDocument, entry.interactions?.states ?? [] );
+	const interactions: InteractionStatesReport | undefined = choices.triggers.length
+		? { schema: INTERACTION_STATES_SCHEMA, sourceUrl: url, viewport: { width: 0, height: 0 }, capturedAt: '', ...entry.interactions, states: choices.states }
+		: entry.interactions;
+	// The route's merged states can leave out one its profile recorded.
+	const unopened = [ ...entry.interactions?.states ?? [], ...entry.profiles?.[ defaultDocument ]?.interactions?.states ?? [] ]
+		.filter( state => state.status !== 'captured' && choices.triggers.some( trigger => trigger.selector === state.trigger.selector ) );
+	const recoveredLosses = new Set( popupInteractionLosses( unopened ).map( loss => loss.reason ) );
 	if ( selection?.kind === 'width' ) {
 		if ( ! Number.isInteger( selection.switchWidth ) || selection.switchWidth <= 0 || ! selection.evidence ) throw new IntegrityError( 'Invalid observed document switch' );
 		result.widthSelections.push( { url, ...selection } );
@@ -676,7 +687,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 	const degraded = stageFailures.filter( failure => ! uncapturedProfiles.includes( failure.profile ) );
 	if ( degraded.length ) result.diagnostics.push( { code: 'route_capture_degraded', url, reason: degraded.map( failure => failure.reason ).join( '; ' ), unit: 'route', severity: 'warning', metrics: { failedStages: degraded.length } } );
 	// Evidence blocks capture lost while it still saved the page.
-	for ( const loss of entry.blockLosses ?? [] ) result.diagnostics.push( { ...loss, url } );
+	for ( const loss of entry.blockLosses ?? [] ) if ( loss.profile !== defaultDocument || ! recoveredLosses.has( loss.reason ) ) result.diagnostics.push( { ...loss, url } );
 	const phoneMerged = ( deviceAssembly?.evidence?.devices.mobile ?? assembly.evidence )?.outcome === 'collapsed-identity-subset';
 	// Both are serialized documents, so an id is always written this way.
 	const hasId = ( document: string, id: string ) => document.includes( ` id="${ id }"` );
@@ -701,7 +712,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 		canonicalLinkUrl: canonicalMetadataUrl( canonicalLinkHref( desktopHtml, url ), url, routeScope, sourceUrl, canonicalHost ),
 		canonicalUrl: canonicalMetadataUrl( entry.metadata?.openGraph?.[ 'og:url' ] ?? openGraphUrl( html ), url, routeScope, sourceUrl, canonicalHost ),
 		sourceData: sanitized.sourceData,
-		interactions: entry.interactions,
+		interactions,
 		scrollStates: routeScrollStates( entry, phoneMerged
 			? { mergedOwnId: id => hasId( html, id ) && ! hasId( desktopHtml, id ) }
 			: assembly.hasMobileDocument ? 'shipped' : 'none' ),

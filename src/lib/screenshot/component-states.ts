@@ -18,6 +18,8 @@ export interface CapturedComponent {
 	accordion?: import('./accordion-components.js').AccordionEvidence;
 	/** Activation turns `selector` between two resting transforms, showing content that faced away. */
 	transformToggle?: import('./transform-toggles.js').TransformToggleEvidence;
+	/** Activating `selector` shows and focuses a text field that is already in the page. */
+	fieldReveal?: import('./field-reveal.js').FieldReveal;
 	function?: 'slideshow';
 	slideshow?: Slideshow;
 	collection?: import('./collection-capture.js').CollectionEvidence;
@@ -392,6 +394,15 @@ export function popupComponents(states: CapturedDialogInteraction[], initial: Ca
 	const result = [...initial];
 	for (const state of states) {
 		if (state.kind && state.kind !== 'dialog') continue;
+		if (state.fieldReveal) {
+			const selector = state.trigger.selector;
+			if (!result.some(component => component.selector === selector && component.fieldReveal)) result.push({
+				selector, kind: 'disclosure', initial: 'closed', fieldReveal: state.fieldReveal, status: 'captured',
+				states: [{ id: 'closed', html: '' }, { id: 'open', html: '' }],
+				transitions: [{ from: 'closed', to: 'open', trigger: { selector, action: 'click' } }],
+			});
+			continue;
+		}
 		if (state.status === 'no-dialog' && !state.dialog) {
 			// A classified popup whose trigger opened nothing holds only its resting state.
 			const unopened = result.find(component => ['menu', 'dialog', 'listbox'].includes(component.kind) && component.status === 'captured' && !component.transitions.length &&
@@ -411,6 +422,7 @@ export function popupComponents(states: CapturedDialogInteraction[], initial: Ca
 		node.kind = kind;
 		node.status = 'captured';
 		if (state.status !== 'captured') { node.status = 'partial'; node.reason = state.error ?? state.status; continue; }
+		delete node.reason;
 		if (node.initial !== 'open' && !node.states.some(item => item.id === 'open')) node.states.push({ id: 'open', html: state.dialog?.html ?? '', evidence: state });
 		else if (node.initial === 'open') node.states[0].evidence = state;
 		if (!node.transitions.some(edge => edge.to === 'open')) node.transitions.push({ from: 'closed', to: 'open', trigger: { selector, action: 'click' } });

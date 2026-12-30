@@ -4,12 +4,20 @@
  * see `test/settle-windows.ts`.
  */
 export const SETTLE_WINDOWS = {
+	/** Further wait for a navigation control's click to change the URL before the next control is clicked. */
+	lateNavigationMs: 1_000,
+	/** Total of those further waits one route probe spends on controls that never navigate. */
+	lateNavigationTotalMs: 5_000,
+	/** Observe a scripted link or button through delayed effects and page transitions. */
+	scriptedPressMs: 1_200,
 	/** Wait for a neighbouring disclosure panel to answer a press. */
 	neighbourDisclosureMs: 500,
 	/** Unchanged markup needed before an opened neighbouring panel counts as at rest. */
 	neighbourQuietMs: 100,
 	/** A debounced resize handler's quiet period before a box-tree width is read. */
 	resizeQuietMs: 400,
+	/** Unchanged consent banner facts needed before a banner width counts as laid out. */
+	consentLayoutQuietMs: 50,
 	/** Unchanged root classes needed before a width counts as observed. */
 	rootClassQuietMs: 500,
 	/** Lets a debounced resize handler answer before a load-width value counts as unmoved. */
@@ -19,10 +27,6 @@ export const SETTLE_WINDOWS = {
 	/** Interval and quiet period of the switch probe: widgets a runtime mounts after `load` arrive seconds apart. */
 	switchPollMs: 500,
 	switchQuietMs: 4_000,
-	/** How long the second press of a button that did nothing may take to show an effect. */
-	inertButtonMs: 2_000,
-	/** Lets a page finish what scrolling it started (lazy images, entrances) before that press. */
-	inertScrollMs: 1_500,
 };
 
 /** The longest capture waits for source content that never finishes. */

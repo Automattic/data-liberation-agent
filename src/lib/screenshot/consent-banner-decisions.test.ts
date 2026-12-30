@@ -16,7 +16,7 @@ const TRANSPARENT = { backgroundColor: 'rgba(0, 0, 0, 0)', borderStyle: 'none', 
 const element = ( overrides: Partial< ConsentElementFacts > = {} ): ConsentElementFacts => ( {
 	parent: 0, visible: true, visuallyHidden: false, ownText: 0, display: 'block', paint: TRANSPARENT,
 	href: null, control: false, clickable: false, heading: false, inControl: false, proseExcluded: false, nonProse: false,
-	button: false, anchor: false, innerText: '', ariaLabel: '', value: '', ...overrides,
+	button: false, anchor: false, media: false, innerText: '', ariaLabel: '', value: '', ...overrides,
 } );
 const root = () => element( { parent: -1 } );
 const button = ( innerText: string, parent = 0 ) => element( { parent, control: true, button: true, inControl: true, proseExcluded: true, display: 'inline-block', innerText } );
@@ -45,7 +45,12 @@ describe( 'chooseConsentControls', () => {
 		{
 			name: 'an unlabelled control falls back to the first non-dismissal control',
 			elements: [ root(), button( 'Settings' ), button( 'Weiter' ) ],
-			expected: { links: [], controls: [ 1, 2 ], accept: 2 },
+			expected: { links: [], controls: [ 1, 2 ], settings: [ 1 ], accept: 2 },
+		},
+		{
+			name: 'a close and a settings control are neither accept nor reject',
+			elements: [ root(), button( 'Preferences' ), button( 'Accept' ), { ...button( '' ), ariaLabel: 'Close' } ],
+			expected: { links: [], controls: [ 1, 2, 3 ], close: 3, settings: [ 1 ], accept: 2 },
 		},
 		{
 			name: 'without controls, a non-policy link accepts',
@@ -160,12 +165,12 @@ describe( 'consentBannerFromFacts', () => {
 		button: { box: box( 1300, 830, 100, 40 ), style: {
 			borderRadius: '4px', padding: '8px 16px', borderStyle: 'none', borderWidth: '0px', borderColor: 'rgb(0, 0, 0)', fontSize: '14px', fontFamily: 'Inter',
 			lineHeight: 'normal', fontWeight: '600', letterSpacing: 'normal', minHeight: '39.6px', margin: '0px', backgroundColor: 'rgb(0, 0, 255)', color: 'rgb(255, 255, 255)',
-		} },
+		}, textHeight: 17 },
 		typography: { fontFamily: 'Inter', fontSize: '14px', lineHeight: '20px', margin: '0px', color: 'rgb(0, 0, 0)' },
 		content: { box: box( 0, 800, 1440, 100 ), style: {
 			rowGap: 'normal', columnGap: '12px', alignItems: 'center', flexDirection: 'row', borderLeftWidth: '0px', paddingLeft: '24px', borderRightWidth: '0px', paddingRight: '40px',
 		} },
-		prose: box( 24, 830, 1000, 40 ), title: null, link: null, ...overrides,
+		prose: box( 24, 830, 1000, 40 ), title: null, link: null, leaves: [], actions: [ box( 1300, 830, 100, 40 ) ], close: null, maxWidths: [], ...overrides,
 	} );
 	interface Case {
 		name: string;

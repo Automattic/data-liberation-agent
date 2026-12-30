@@ -1,15 +1,16 @@
 import { createServer } from 'node:http';
-import { observeWindowOpens, suppressProbeWindows } from './screenshot/probe-guards.js';
+import { installReadOnlyProbeGuard, observeWindowOpens, suppressProbeWindows, withReadOnlyProbes } from './screenshot/probe-guards.js';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as cheerio from 'cheerio';
 import { expect, it, vi } from 'vitest';
 import { captureWebsite } from '../index.js';
 import { exportWebsiteCapture } from './capture-export.js';
+import { captureScreenshots } from './screenshot/screenshotter.js';
 import { readResolvedPage } from './site-includes.js';
-import { useShippedSettleWindows } from '../../test/settle-windows.js';
 import { it as browserTest } from '../../test/browser.js';
-import { lowerScriptedLinks, probeInertFooterButtons, probeScriptedLinks, stampScriptedLinkCandidates } from './screenshot/scripted-links.js';
+import { useShippedSettleWindows } from '../../test/settle-windows.js';
+import { lowerScriptedLinks, probeScriptedLinks, stampScriptedLinkCandidates } from './screenshot/scripted-links.js';
 
 // A client-routed site whose links are scripted click targets (#1465): the
 // router renders from its own state, so a cancelled pushState still replaces
@@ -24,7 +25,8 @@ function render() {
 	app.innerHTML = '<h1>Page ' + current + '</h1>' +
 		'<div role="link" tabindex="0" id="push" class="card">Work</div>' +
 		'<div role="link" tabindex="0" id="assign" class="card" aria-label="About me"><span>About</span></div>' +
-		'<div role="link" tabindex="0" id="control" class="card">Nothing</div>';
+		'<div role="link" tabindex="0" id="control" class="card">Nothing</div>' +
+		'<button type="button" id="inert">Static button</button>';
 	app.querySelector('#push').onclick = () => setTimeout(() => { current = '/work'; history.pushState({}, '', '/work'); render(); }, 150);
 	app.querySelector('#assign').onclick = () => location.assign('/about');
 	app.querySelector('#control').onclick = () => { document.body.dataset.clicked = 'yes'; };
@@ -46,7 +48,7 @@ document.addEventListener('click', event => {
 	if (button.id === 'share-two') { const handle = window.open('', '_blank'); setTimeout(() => handle.location = href, 50); }
 	if (button.id === 'share-three') window.open('about:blank').location.href = href;
 });
-</script><footer><button type="button" id="place">Place</button></footer></body></html>`;
+</script></body></html>`;
 
 it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'exports scripted role=link destinations as anchors to the portable routes through the public capture API', async () => {
 	const parent = join( process.cwd(), '.tmp-test' );
@@ -96,11 +98,7 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'exports scripted role=l
 			} );
 			expect( link.find( 'svg' ).length ).toBe( 1 );
 		}
-		// The shared-chrome probe pressed the footer button; both captured routes carry its mark.
-		for ( const route of [ '', 'work' ] ) {
-			const button = cheerio.load( readResolvedPage( website, join( website, route, 'index.html' ) ) )( 'button#place' );
-			expect( button.attr( 'data-blocks-engine-capture-inert-control' ), route ).toBe( 'true' );
-		}
+		expect( $( 'button#inert' ).attr( 'data-blocks-engine-capture-inert-control' ) ).toBe( 'true' );
 		const action = 'data-blocks-engine-capture-action';
 		expect( $( 'button#page-address' ).attr( action ) ).toBe( 'copy-page-address' );
 		expect( $( 'button#print-page' ).attr( action ) ).toBe( 'print' );
@@ -198,6 +196,7 @@ browserTest( 'reads the address when the source froze window.open before the pro
 }, 20_000 );
 
 browserTest( 'judges each button on its own press, on a page an earlier popup left out of the tab order', async ( { newPage, serve } ) => {
+	useShippedSettleWindows();
 	const { origin } = await serve( ( _request, response ) => {
 		response.setHeader( 'Content-Type', 'text/html' );
 		// The first button is gone at probe time; the second leaves an effect that ends during the next press.
@@ -215,7 +214,8 @@ browserTest( 'judges each button on its own press, on a page an earlier popup le
 	} );
 	const evidence = await probeScriptedLinks( page, signatures );
 	expect( evidence.links ).toEqual( { 2: `${ origin }/external` } );
-	expect( evidence.reasons ).toMatchObject( { missing: 1, 'no-navigation': 1, 'page-effect': 1 } );
+	expect( evidence.reasons ).toMatchObject( { missing: 1, 'page-effect': 2 } );
+	expect( evidence.inertControls ).toBeUndefined();
 }, 20_000 );
 
 browserTest( 'records clipboard text, the normalized page address and print without replacing the buttons', async ( { newPage, serve } ) => {
@@ -257,7 +257,7 @@ browserTest( 'leaves ambiguous or mixed button effects unresolved', async ( { ne
 			<button onclick="navigator.clipboard.writeText('one'); navigator.clipboard.writeText('two')">Two writes</button>
 			<button onclick="navigator.clipboard.writeText('')">Empty text</button>
 			<button onclick="print(); print()">Two prints</button>
-			<button onclick="navigator.clipboard.writeText('one'); document.querySelector('form').requestSubmit()">Copy and submit</button>
+			<button onclick="navigator.clipboard.writeText('one'); document.querySelector('form').requestSubmit()">Copy and act</button>
 			<button onclick="print(); document.querySelector('dialog').show()">Print and dialog</button>
 		</main>` );
 	} );
@@ -270,47 +270,82 @@ browserTest( 'leaves ambiguous or mixed button effects unresolved', async ( { ne
 	expect( page.url() ).toBe( `${ origin }/` );
 }, 12_000 );
 
-browserTest( 'marks a button inert only after a second press also does nothing', async ( { newPage, serve } ) => {
-	useShippedSettleWindows();
+browserTest( 'marks only individually observed inert buttons, retrying after an unrelated entrance', async ( { newPage, serve } ) => {
 	const { origin } = await serve( ( _request, response ) => {
 		response.setHeader( 'Content-Type', 'text/html' );
-		response.end( `<!doctype html><style>main{height:3000px}</style><main>
-			<section><button id="top" onclick="scrollTo(0, 0)">To the top</button></section>
-			<section><button id="late" onclick="setTimeout(() => document.body.dataset.late = '1', 1800)">Late</button></section>
-			<section><button id="pointer">Pointer</button></section>
-			<section><button id="request" onclick="send('/ping')">Request</button></section>
-			<section><button id="answer">Next question</button><input></section>
-			<section><button id="previous">Previous</button><button id="next" onclick="this.dataset.count = '1'">Next</button></section>
-		</main><footer><div><button type="button" id="place" aria-label="Place"><svg width="9" height="9"></svg>Place</button></div></footer>
-		<script>window.send = window.fetch; Object.defineProperty(window, 'fetch', { value: window.fetch, writable: false, configurable: false });
-		document.querySelector('#pointer').addEventListener('pointerdown', () => { document.body.dataset.opened = '1'; });
-		addEventListener('scroll', () => { document.body.className = 'scrolled'; setTimeout(() => { document.body.className = ''; }, 3000); });
-		document.querySelector('#place').addEventListener('click', () => { window.presses = (window.presses || 0) + 1; });</script>` );
+		response.end( `<!doctype html><main>
+			<button id="animated" type="button">Details</button><div id="entrance"></div>
+			<button type="button">More</button><button type="button">More</button>
+			<button id="blocked" onclick="event.preventDefault()">Blocked</button>
+			<button id="refused" onclick="window.unsafePressed = true">Delete</button>
+			<button id="disabled" disabled>Disabled</button><button id="hidden" hidden>Hidden</button>
+			<button id="recorded" data-clipboard-text="already captured">Copy</button>
+			<script>
+				window.presses = 0;
+				document.querySelectorAll('button')[1].onclick = () => window.presses++;
+				document.querySelectorAll('button')[2].onclick = () => document.body.dataset.changed = 'true';
+				window.detailsPresses = 0;
+				document.querySelector('#animated').onclick = () => window.detailsPresses++;
+			</script></main>` );
 	} );
-	const probe = async ( budgetMs?: number, known?: string[] ) => {
-		const page = await newPage();
-		await page.goto( origin );
-		const signatures = await stampScriptedLinkCandidates( page );
-		const html = await page.content();
-		const evidence = await probeScriptedLinks( page, signatures, budgetMs, undefined, known );
-		const $ = cheerio.load( lowerScriptedLinks( html, evidence ) );
-		return { evidence, presses: await page.evaluate( () => ( window as { presses?: number } ).presses ?? 0 ),
-			inert: $( '[data-blocks-engine-capture-inert-control="true"]' ).toArray().map( node => $( node ).attr( 'id' ) ) };
-	};
-	const first = await probe( 60_000 );
-	expect( first.inert ).toEqual( [ 'place' ] );
-	expect( first.presses ).toBe( 2 );
-	expect( first.evidence ).toMatchObject( { resolved: 0, reasons: { inert: 1, 'no-navigation': 5, 'page-effect': 2 } } );
-	// The chrome probe presses footer buttons once; a route marks its own only from that result.
 	const page = await newPage();
 	await page.goto( origin );
-	const dead = await probeInertFooterButtons( page );
-	expect( dead ).toHaveLength( 1 );
-	expect( await probe( 60_000, dead ) ).toMatchObject( { inert: [ 'place' ], presses: 0 } );
-	expect( await probe( 60_000, [] ) ).toMatchObject( { inert: [], presses: 0 } );
-	// Without time for a press, or for the second one, nothing is claimed.
-	expect( ( await probe( 1_000 ) ).inert ).toEqual( [] );
-}, 90_000 );
+	const signatures = await stampScriptedLinkCandidates( page );
+	const html = await page.content();
+	await page.locator( '#entrance' ).evaluate( entrance => {
+		entrance.animate( [ { opacity: 0 }, { opacity: 1 } ], 330 ).onfinish = () => {
+			( entrance as HTMLElement ).dataset.done = 'true';
+		};
+	} );
+	const evidence = await probeScriptedLinks( page, signatures );
+	const $ = cheerio.load( lowerScriptedLinks( html, evidence ) );
+	const inert = 'data-blocks-engine-capture-inert-control';
+	expect( $( 'button' ).eq( 1 ).attr( inert ) ).toBe( 'true' );
+	expect( $( 'button' ).eq( 2 ).attr( inert ) ).toBeUndefined();
+	expect( $( '#animated' ).attr( inert ) ).toBe( 'true' );
+	expect( $( `[${ inert }]` ).length ).toBe( 2 );
+	expect( await page.evaluate( () => [ Reflect.get( window, 'presses' ), Reflect.get( window, 'detailsPresses' ), Reflect.get( window, 'unsafePressed' ) ] ) ).toEqual( [ 2, 3, undefined ] );
+	expect( await page.locator( '#entrance' ).getAttribute( 'data-done' ) ).toBe( 'true' );
+	expect( ( await probeScriptedLinks( page, signatures, 100 ) ).inertControls ).toBeUndefined();
+}, 20_000 );
+
+browserTest( 'does not mark buttons with observable effects, even when a request is blocked', async ( { newPage, serve } ) => {
+	const effects = [
+		"history.pushState({}, '', '/account')", "window.open('/popup')", "navigator.clipboard.writeText('hello')", 'print()',
+		"fetch('/account', {method:'POST'})", "alert('Sign in first')", "document.querySelector('dialog').showModal()", 'window.scrollTo(0, 100)',
+		"document.querySelector('#scroller').scrollTop = 20", "document.querySelector('input').focus()", "document.querySelector('input').checked = true",
+		"this.setAttribute('aria-pressed', 'true')", "setTimeout(() => document.querySelector('output').textContent = 'changed', 25)",
+		"const video = document.querySelector('video'); video.srcObject = document.querySelector('canvas').captureStream(); video.play()",
+	];
+	const { origin } = await serve( ( _request, response ) => {
+		response.setHeader( 'Content-Type', 'text/html' );
+		response.end( `<!doctype html><main style="height:200vh">
+			<input type="checkbox"><dialog>Account needed</dialog><output></output><video muted></video><canvas></canvas>
+			<div id="scroller" style="overflow:auto;height:20px"><div style="height:500px"></div></div>
+		</main>` );
+	} );
+	const page = await newPage();
+	const blocked = vi.fn();
+	await installReadOnlyProbeGuard( page, blocked );
+	// Two groups keep the probe's production button cap in force.
+	for ( let offset = 0; offset < effects.length; offset += 7 ) {
+		await page.goto( origin );
+		await page.evaluate( handlers => handlers.forEach( ( code, index ) => {
+			const button = document.createElement( 'button' );
+			button.type = 'button';
+			button.textContent = `Option ${ index }`;
+			button.onclick = new Function( `window.effects = (window.effects || 0) + 1; ${ code }` ) as GlobalEventHandlers['onclick'];
+			document.querySelector( 'main' )!.append( button );
+		} ), effects.slice( offset, offset + 7 ) );
+		const signatures = await stampScriptedLinkCandidates( page );
+		const html = await page.content();
+		const evidence = await withReadOnlyProbes( page, () => probeScriptedLinks( page, signatures ) );
+		expect( evidence.inertControls ).toBeUndefined();
+		expect( lowerScriptedLinks( html, evidence ) ).not.toContain( 'data-blocks-engine-capture-inert-control' );
+		expect( await page.evaluate( () => Reflect.get( window, 'effects' ) ) ).toBe( 7 );
+	}
+	expect( blocked ).toHaveBeenCalledWith( expect.objectContaining( { code: 'interaction_request_blocked' } ) );
+}, 30_000 );
 
 it( 'applies observed button actions to their matching device documents', () => {
 	const parent = join( process.cwd(), '.tmp-test' );
@@ -355,6 +390,157 @@ browserTest( 'reserves the bounded button slots for a share row after unrelated 
 		expect( await page.locator( '[role="group"] button[data-blocks-engine-capture-scripted-link]' ).count() ).toBe( 5 );
 	}
 } );
+
+const mediaFixture = readFileSync( new URL( './screenshot/fixtures/background-video.webm', import.meta.url ) );
+const mediaAttributes = {
+	action: 'data-blocks-engine-capture-action', target: 'data-blocks-engine-capture-action-media',
+	key: 'data-blocks-engine-capture-media-key', cover: 'data-blocks-engine-capture-media-cover',
+};
+const playerStyles = `<style>
+	.player { position: relative; width: 220px; height: 120px; }
+	.player video, .cover, .overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
+	.overlay { display: grid; place-items: center; }
+</style>`;
+const coveredPlayer = ( id: string ) => `<section class="player" id="${ id }"><div><video playsinline preload="none" src="/clip.webm"></video></div>
+	<div class="cover"><picture><img alt="Poster"></picture><div class="overlay"><button type="button">Play</button></div></div></section>`;
+
+browserTest( 'exports lazy covered playback with the same key in three device documents', async ( { serve } ) => {
+	const { origin } = await serve( ( request, response ) => {
+		if ( request.url === '/clip.webm' ) { response.setHeader( 'Content-Type', 'video/webm' ); response.end( mediaFixture ); return; }
+		response.setHeader( 'Content-Type', 'text/html' );
+		response.end( `<!doctype html><meta name="viewport" content="width=device-width">${ playerStyles }
+			<main><h1></h1>${ Array.from( { length: 9 }, ( _, i ) => `<button type="button" aria-label="Copy ${ i }"></button>` ).join( '' ) }
+			<div style="height:110vh"></div><div><div><div id="mount" style="height:120px"></div>
+			<button type="button">Another choice</button></div><p>Shared text</p></div></main><script>
+			const width = innerWidth;
+			document.querySelector('h1').textContent = width > 1000 ? 'Desktop' : width > 550 ? 'Tablet' : 'Phone';
+			const mount = document.querySelector('#mount');
+			new IntersectionObserver(([entry], observer) => {
+				if (!entry.isIntersecting) return;
+				observer.disconnect();
+				mount.innerHTML = ${ JSON.stringify( coveredPlayer( 'lazy' ) ) };
+				const video = mount.querySelector('video');
+				video.controls = width < 550;
+				mount.querySelector('button').onclick = () => {
+					mount.querySelector('.cover').remove();
+					video.play().catch(() => {});
+				};
+			}).observe(mount);
+		</script>` );
+	} );
+	const parent = join( process.cwd(), '.tmp-test' );
+	mkdirSync( parent, { recursive: true } );
+	const outputDir = mkdtempSync( join( parent, 'scripted-media-devices-' ) );
+	const sourceUrl = `${ origin }/`;
+	try {
+		const viewports = [ { id: 'desktop', width: 1440, height: 900 }, { id: 'mobile', width: 402, height: 681 }, { id: 'tablet', width: 768, height: 900 } ];
+		const result = await captureScreenshots( { urls: [ sourceUrl ], outputDir, viewports, settleMs: 0, captureImages: false, learnFluid: false } );
+		expect( result.failed ).toBe( 0 );
+		exportWebsiteCapture( {
+			outputDir, sourceUrl, platform: 'generic', summary: {}, failures: [],
+			resolveDocumentSelection: () => ( { kind: 'device', id: 'media', defaultDocument: 'desktop', documents: viewports.map( v => v.id ),
+				rules: [ { userAgent: 'Mobile', document: 'mobile' }, { userAgent: 'Tablet', document: 'tablet' } ], evidence: 'Fixture device identities' } ),
+		} );
+		const website = join( outputDir, 'website' );
+		const $ = cheerio.load( readResolvedPage( website, join( website, 'index.html' ) ) );
+		const keys = new Set< string >();
+		const players = $( 'section.player' );
+		expect( players.length ).toBe( 3 );
+		players.each( ( _, node ) => {
+			const player = $( node );
+			const button = player.find( 'button' );
+			const key = button.attr( mediaAttributes.target );
+			expect( button.attr( mediaAttributes.action ) ).toBe( 'play-media' );
+			expect( key ).toBeTruthy();
+			keys.add( key! );
+			expect( player.find( 'video' ).attr( mediaAttributes.key ) ).toBe( key );
+			expect( player.find( '.cover' ).attr( mediaAttributes.cover ) ).toBe( key );
+			expect( player.find( '.overlay' ).attr( mediaAttributes.cover ) ).toBeUndefined();
+		} );
+		expect( keys.size ).toBe( 1 );
+	} finally {
+		rmSync( outputDir, { recursive: true, force: true } );
+	}
+}, 90_000 );
+
+browserTest( 'records one playback target per press and restores removed and hidden covers', async ( { newPage, serve } ) => {
+	// Two seconds of silent PCM; the audio test can seek without a codec dependency.
+	const wav = Buffer.alloc( 44 + 32_000 );
+	wav.write( 'RIFF', 0 ); wav.writeUInt32LE( wav.length - 8, 4 ); wav.write( 'WAVEfmt ', 8 );
+	wav.writeUInt32LE( 16, 16 ); wav.writeUInt16LE( 1, 20 ); wav.writeUInt16LE( 1, 22 );
+	wav.writeUInt32LE( 8_000, 24 ); wav.writeUInt32LE( 16_000, 28 ); wav.writeUInt16LE( 2, 32 ); wav.writeUInt16LE( 16, 34 );
+	wav.write( 'data', 36 ); wav.writeUInt32LE( wav.length - 44, 40 );
+	const { origin } = await serve( ( request, response ) => {
+		if ( request.url === '/clip.webm' ) { response.setHeader( 'Content-Type', 'video/webm' ); response.end( mediaFixture ); return; }
+		if ( request.url === '/background.webm' ) { response.setHeader( 'Content-Type', 'video/webm' ); response.end( mediaFixture ); return; }
+		response.setHeader( 'Content-Type', 'text/html' );
+		response.end( `<!doctype html>${ playerStyles }<main>
+			${ coveredPlayer( 'first' ) }${ coveredPlayer( 'second' ) }
+			<video id="background" autoplay muted loop src="/background.webm"></video>
+			<audio id="audio" preload="auto" src="data:audio/wav;base64,${ wav.toString( 'base64' ) }"></audio><button id="listen">Listen</button>
+			<button id="two">Two targets</button><button id="navigate">Navigate too</button>
+			<video id="broken" preload="none" src="data:video/webm,invalid"></video><button id="reject">Broken video</button>
+			<button id="autoplay">Background playback</button><button id="mixed">Play and open dialog</button><dialog>Dialog</dialog>
+		</main><script>
+			const presses = [];
+			const play = node => node.play().catch(() => {});
+			const byId = id => document.getElementById(id);
+			for (const id of ['first', 'second']) {
+				const root = byId(id);
+				const video = root.querySelector('video');
+				video.muted = true;
+				root.querySelector('button').onclick = () => {
+					presses.push(id);
+					const cover = root.querySelector('.cover');
+					if (id === 'first') cover.remove(); else cover.hidden = true;
+					video.muted = false;
+					play(video);
+				};
+			}
+			byId('audio').addEventListener('loadeddata', () => { byId('audio').currentTime = 0.5; }, { once: true });
+			byId('listen').onclick = () => { presses.push('listen'); play(byId('audio')); };
+			byId('two').onclick = () => { play(byId('first').querySelector('video')); play(byId('second').querySelector('video')); };
+			byId('navigate').onclick = () => { play(byId('first').querySelector('video')); history.pushState({}, '', '/other'); };
+			byId('reject').onclick = () => play(byId('broken'));
+			byId('autoplay').onclick = () => play(byId('background'));
+			byId('mixed').onclick = () => { play(byId('audio')); const dialog = document.querySelector('dialog'); dialog.showModal(); dialog.close(); };
+		</script>` );
+	} );
+	const page = await newPage();
+	await page.goto( origin );
+	await expect.poll( () => page.locator( '#background' ).evaluate( node => ( node as HTMLMediaElement ).paused ) ).toBe( false );
+	await expect.poll( () => page.locator( '#audio' ).evaluate( node => ( node as HTMLMediaElement ).currentTime ) ).toBe( 0.5 );
+	const signatures = await stampScriptedLinkCandidates( page );
+	const html = await page.content();
+	const evidence = await probeScriptedLinks( page, signatures );
+	const $ = cheerio.load( lowerScriptedLinks( html, evidence ) );
+	const keys = [ 'first', 'second' ].map( id => {
+		const root = $( `#${ id }` );
+		const key = root.find( 'button' ).attr( mediaAttributes.target );
+		expect( root.find( 'button' ).attr( mediaAttributes.action ) ).toBe( 'play-media' );
+		expect( key ).toBeTruthy();
+		expect( root.find( 'video' ).attr( mediaAttributes.key ) ).toBe( key );
+		expect( root.find( '.cover' ).attr( mediaAttributes.cover ) ).toBe( key );
+		return key;
+	} );
+	expect( new Set( keys ).size ).toBe( 2 );
+	expect( $( '#listen' ).attr( mediaAttributes.action ) ).toBe( 'play-media' );
+	expect( $( '#audio' ).attr( mediaAttributes.key ) ).toBe( $( '#listen' ).attr( mediaAttributes.target ) );
+	expect( $( '#two,#navigate,#reject,#autoplay,#mixed' ).filter( `[${ mediaAttributes.action }]` ).length ).toBe( 0 );
+	expect( $( '[data-blocks-engine-capture-media-probe],[data-blocks-engine-capture-media-cover-probe]' ).length ).toBe( 0 );
+	expect( $( '#background' ).attr( mediaAttributes.key ) ).toBeUndefined();
+	expect( await page.locator( '.cover:not([hidden])' ).count() ).toBe( 2 );
+	expect( await page.locator( '.player video' ).evaluateAll( nodes => nodes.map( node => {
+		const video = node as HTMLVideoElement;
+		return [ video.paused, video.muted, video.currentTime ];
+	} ) ) ).toEqual( [ [ true, true, 0 ], [ true, true, 0 ] ] );
+	expect( await page.locator( '#audio' ).evaluate( node => {
+		const audio = node as HTMLMediaElement;
+		return [ audio.paused, audio.currentTime ];
+	} ) ).toEqual( [ true, 0.5 ] );
+	expect( await page.evaluate( 'presses' ) ).toEqual( [ 'first', 'second', 'listen' ] );
+	expect( page.url() ).toBe( `${ origin }/` );
+}, 20_000 );
 
 browserTest( 'only stamps a bounded number of distinct plain buttons', async ( { newPage } ) => {
 	const page = await newPage();

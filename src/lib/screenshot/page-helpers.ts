@@ -33,7 +33,7 @@ import { orElse } from '../failure-class.js';
 import { sourceRequestHeld, sourceRequestHeldMs, sourceRequestReleasedAt } from '../browser-kit/source-traffic.js';
 import { watchClosedWorkerRequests, type ClosedWorkerRequests } from './closed-worker-requests.js';
 import { HELD_REQUESTS_KEPT, type HeldRequest } from './phase-ledger.js';
-import { SOURCE_DEADLINES } from './settle-windows.js';
+import { SETTLE_WINDOWS, SOURCE_DEADLINES } from './settle-windows.js';
 
 /** Slack given to an in-page step beyond its own budget before Node gives up on it. */
 const EVALUATE_GRACE_MS = 5_000;
@@ -1378,8 +1378,41 @@ async function untilHiddenAtTop({ key, timeoutMs }: { key: string; timeoutMs: nu
   if (stuck.size > 0) owner[key] = owner[key]!.filter((element) => !stuck.has(element));
 }
 
-/** Restore the same top-of-document state used by baseline artifacts and probes. */
+/**
+ * Restore the same top-of-document state used by baseline artifacts and probes.
+ *
+ * A compact header that a script moves into <body> goes home when its fade ends.
+ * On a busy page the top is reached before the header was painted, so no fade
+ * runs and it stays there, hidden, until the visitor scrolls again. Scroll once
+ * more at a pace its script can follow (down, a step up, back to the top).
+ */
 export async function restoreTopScrollState(page: Page | Frame): Promise<void> {
+  await returnToTop(page);
+  for (const pose of ['down', 'up'] as const) {
+    if (!await page.evaluate(scrollForStrayed, { pose }).catch(orElse(false))) return;
+    await settleDocument(page, 'scroll-restore', { quietMs: SCROLL_REACTION_MS, timeoutMs: 2_000, animations: true });
+  }
+  await returnToTop(page);
+  await page.evaluate(scrollForStrayed, { pose: 'done' as const }).catch(orElse(false));
+}
+
+/**
+ * In-page: scroll for the elements a script left hidden outside their parent.
+ * Those a scroll did not bring home (`done`) rest there and are not tried again.
+ */
+function scrollForStrayed({ pose }: { pose: 'down' | 'up' | 'done' }): boolean {
+  const scope = window as typeof window & { __dlaEntrances?: { strayed: Element[] }; __dlaRestsAway?: WeakSet<Element> };
+  const restsAway = scope.__dlaRestsAway ??= new WeakSet();
+  const strayed = pose === 'up' ? [] : (scope.__dlaEntrances?.strayed ?? []).filter((element) => !restsAway.has(element));
+  if (pose === 'done') for (const element of strayed) restsAway.add(element);
+  const bottom = document.documentElement.scrollHeight - window.innerHeight;
+  if (pose === 'done' || bottom <= 0 || (pose === 'down' && strayed.length === 0)) return false;
+  window.scrollTo({ top: pose === 'down' ? bottom : Math.max(bottom - window.innerHeight / 2, bottom / 2), behavior: 'instant' });
+  return true;
+}
+
+/** Scroll to the top and wait for what the page's scroll handlers do about it. */
+async function returnToTop(page: Page | Frame): Promise<void> {
   // One evaluate, issued first: if the driver stops waiting for it, the page
   // still runs it, in order, before any later measurement.
   const quietMs = await withEvaluateTimeout(page.evaluate(({ poseKey, reactionMs }) => {
@@ -2167,7 +2200,20 @@ export async function dismissOverlays(
             resizes++;
             opts.onConsentResize?.();
             await withEvaluateTimeout(page.setViewportSize(viewport), Math.max(1, deadline - Date.now()));
-            const sample = await withEvaluateTimeout(readConsentBanner(page, t), Math.max(1, deadline - Date.now()));
+            // A framework can move the banner to its new layout a few frames after
+            // the resize event, which is dispatched with the next frame: a sample
+            // counts once a later read agrees with it.
+            await withEvaluateTimeout(page.evaluate(() => new Promise<void>((resolve) => {
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            })), Math.max(1, deadline - Date.now()));
+            const read = () => withEvaluateTimeout(readConsentBanner(page, t), Math.max(1, deadline - Date.now()));
+            let sample = await read();
+            for (let settled = false; !settled && Date.now() < deadline;) {
+              await page.waitForTimeout(SETTLE_WINDOWS.consentLayoutQuietMs);
+              const next = await read();
+              settled = JSON.stringify(next) === JSON.stringify(sample);
+              sample = next;
+            }
             const layout = sample?.presentation?.layout?.[0];
             if (layout) layouts.push(layout);
             return layout;

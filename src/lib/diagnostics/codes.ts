@@ -259,6 +259,8 @@ export type CaptureCode =
 export type InteractionCode =
 	/** A probing phase exceeded its budget; remaining probes were skipped. */
 	| 'interaction_phase_budget_exceeded'
+	/** Navigation controls were left unprobed, so routes only they reach may be missing. */
+	| 'route_probe_incomplete'
 	/** A platform-runtime region was excluded from probing. */
 	| 'interaction_probe_region_excluded'
 	/** A state-changing request was blocked during probing. */

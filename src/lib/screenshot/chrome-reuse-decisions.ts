@@ -133,8 +133,6 @@ export interface SharedChromeProbe {
 	 * entrypoint evidence. Shared by every route of the profile.
 	 */
 	learned?: SharedChromeEvidence[];
-	/** Signatures of the entrypoint's plain footer buttons that did nothing (`scripted-links.ts`); routes mark theirs without a press. */
-	inertFooterButtons?: string[];
 }
 
 /** Recorded per route and profile on the manifest. */
@@ -676,7 +674,7 @@ export function phoneProbeRoots( args: { evidence: SharedChromeEvidence; landmar
 
 /** Reused outcomes that replay a state, tagged with the evidence they came from. */
 export function replayedChromeStates( reused: readonly ChromeReuseCandidate[], url: string ): CapturedDialogInteraction[] {
-	return reused.filter( candidate => candidate.state.status === 'captured' || candidate.state.status === 'observed-incomplete' )
+	return reused.filter( candidate => candidate.state.status === 'captured' || candidate.state.status === 'observed-incomplete' || candidate.state.fieldReveal )
 		.map( candidate => ( { ...candidate.state, reusedFrom: url } ) );
 }
 
