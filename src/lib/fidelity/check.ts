@@ -1283,7 +1283,8 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					const candidateFullPage = sourceFullPage ? await captureFullPageRaster( page, excludedMotion, entry.browserProfile.isMobile && entry.fullPageDeviceLayout, reduction ) : undefined;
 					const candidatePng = candidateFullPage?.png ?? ( options.screenshots ? await captureViewportScreenshot( page ) : undefined );
 					const pixelsUnmeasured = unpainted ? 'Full-page pixels unmeasured: this older reference may be missing parts of a page this tall; capture the source again to compare them'
-						: candidateFullPage && candidateFullPage.reduction !== reduction ? `Full-page pixels unmeasured: the candidate could not be rastered at the reference's density (reduced ${ candidateFullPage.reduction }x, reference ${ reduction }x)` : undefined;
+						: candidateFullPage && candidateFullPage.reduction !== reduction ? `Full-page pixels unmeasured: the candidate could not be rastered at the reference's density (reduced ${ candidateFullPage.reduction }x, reference ${ reduction }x)`
+						: candidateFullPage?.lateVideos.length ? `Full-page pixels unmeasured: video still loading: ${ candidateFullPage.lateVideos.join( ', ' ) }` : undefined;
 					const pixelFailures = candidateFullPage && ! pixelsUnmeasured ? await attributedPixelRegionFailures( page, sourcePng, candidateFullPage.png, regionLabel ) : [];
 					const checked = await runFidelityChecks( { ...attribution, sourceUrl: stage === 'capture' ? `frozen:${ entries[0]!.observation!.path }` : local, candidateUrl: candidate, source, candidate: liberated, evidenceDir } );
 					// The foreign document is outside scope, but authored links to the
@@ -1315,7 +1316,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 						checked.notes.push( 'score' in pixels ? `pixel evidence → ${ pixels.diffPath }` : pixels.error );
 					}
 					score = { ...attribution, source, liberated, pass: ! checked.failures.length, failures: checked.failures, notes: checked.notes };
-					return { score, ...( pixelsUnmeasured ? { pending: { ...attribution, reason: pixelsUnmeasured, evidence: 'pixels' as const } } : {} ) };
+					return { score, ...( pixelsUnmeasured ? { pending: { ...attribution, reason: pixelsUnmeasured, evidence: 'pixels' as const } } : {} ), ...( candidateFullPage?.lateVideos.length ? { lateVideo: true } : {} ) };
 				} finally { await page.context().close(); }
 			} catch ( error ) { return { score, pending: { ...attribution, reason: String( error ) } }; }
 		};
@@ -1323,13 +1324,13 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 		// A busy machine can leave an image undecoded or part of a page unpainted
 		// in one load. Check failed cells again, alone: only what a second load
 		// shows too is a difference. Many failures are no accident of one load.
-		const failed = cellResults.flatMap( ( result, index ) => result.score?.pass === false ? [ index ] : [] );
+		const failed = cellResults.flatMap( ( result, index ) => result.score?.pass === false || 'lateVideo' in result ? [ index ] : [] );
 		if ( failed.length <= MAX_RECHECKED_CELLS ) for ( const index of failed ) {
 			const first = cellResults[ index ]!.score!;
 			options.log?.( `[compare] ${ stage } ${ first.route } @ ${ first.viewport }px failed; checking it again` );
 			const again = await checkCell( required[ index ]! );
 			if ( ! again.score || again.pending ) continue;
-			if ( again.score.pass ) again.score.notes.push( `failed once, not on a second load: ${ first.failures.join( '; ' ) }` );
+			if ( again.score.pass ) again.score.notes.push( `failed once, not on a second load: ${ first.failures.join( '; ' ) || cellResults[ index ]!.pending!.reason }` );
 			cellResults[ index ] = again;
 		}
 		// Publication is input-ordered, never completion-ordered. Every cell catches

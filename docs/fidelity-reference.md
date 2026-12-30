@@ -43,6 +43,12 @@ refused are also listed in `diagnostics.json` `referenceDiagnostics` with code
 measuring parity against the interstitial. They are not retried: re-requesting
 a challenge immediately does not clear it.
 
+A frame the adapter declares in `contentFrameSelectors` is exported as its
+content, not as an iframe. A cell's document holds the same content, read from
+the frame in that cell's own page, never from the export. A frame that cell
+cannot read stays an iframe, and the cell records a `content_frame_unproven`
+diagnostic, so the difference from the export stays visible.
+
 ## Deferred reference stage
 
 Without `--reference-sample`, capture keeps reference cells off its critical

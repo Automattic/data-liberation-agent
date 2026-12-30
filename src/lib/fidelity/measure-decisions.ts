@@ -84,7 +84,14 @@ export interface TextNodeFact {
 }
 
 /** One painted control, in document coordinates. `navigates` is a link to another place. */
-export interface MenuButtonFact extends ImageBox { name: string; navigates: boolean }
+export interface MenuButtonFact extends ImageBox {
+	name: string;
+	navigates: boolean;
+	/** The core Navigation block's open button, whose name WordPress translates. */
+	coreOpener: boolean;
+	/** Shows no text and declares a closed panel that holds a navigation. */
+	iconOpensNavigation: boolean;
+}
 
 export interface LinkFact { href: string; rendered: boolean; tab?: boolean }
 export interface AnchorFact { id: string; name: string | null }
@@ -568,9 +575,10 @@ export function unresolvedFragments( hashTargets: HashTarget[] ): string[] {
 /** A control that says it opens the site menu, and nothing else: not a submenu, a close button or a page called Menu. */
 const MENU_BUTTON_NAME = /^(?:(?:open|toggle|show|the|site|main|primary|mobile|navigation|nav|hamburger)\s+)*(?:menu|navigation|nav|hamburger)(?:\s+(?:button|toggle|icon))?$/i;
 
+/** Names are in the site's language, so what a control is or opens identifies it too. */
 export function menuButtons( controls: MenuButtonFact[] ): ImageBox[] {
 	return controls
-		.filter( control => ! control.navigates && MENU_BUTTON_NAME.test( control.name.replace( /\s+/g, ' ' ).trim() ) )
+		.filter( control => ! control.navigates && ( control.coreOpener || control.iconOpensNavigation || MENU_BUTTON_NAME.test( control.name.replace( /\s+/g, ' ' ).trim() ) ) )
 		.map( ( { x, y, width, height } ) => ( { x: Math.round( x ), y: Math.round( y ), width: Math.round( width ), height: Math.round( height ) } ) );
 }
 

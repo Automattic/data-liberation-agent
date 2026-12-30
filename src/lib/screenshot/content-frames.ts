@@ -26,7 +26,10 @@ export function contentFrameScopeClass( id: string ): string {
 	return `${ FRAME_SCOPE_CLASS_PREFIX }${ id.replace( /[^A-Za-z0-9_-]/g, '_' ) }`;
 }
 
-export async function captureContentFrames( page: Page, selectors: readonly string[], resources: CapturedResourceStore, diagnostics?: ProfileDiagnostic[] ): Promise<Map<string, string>> {
+/** Where a frame's linked stylesheets are read from. */
+type StylesheetReader = Pick<CapturedResourceStore, 'readPageStylesheet'>;
+
+export async function captureContentFrames( page: Page, selectors: readonly string[], resources: StylesheetReader, diagnostics?: ProfileDiagnostic[] ): Promise<Map<string, string>> {
 	const snapshots = new Map<string, string>();
 	const handles = await page.$$( selectors.join( ',' ) );
 	for ( const handle of handles ) {
@@ -201,6 +204,28 @@ async function projectFrame( id: string, html: string, base: string, height: num
 		const resolved = absolute( url, base );
 		return resolved === url ? url : resolved.replace( /&/g, '&amp;' ).replace( /["']/g, quote => quote === '"' ? '%22' : '%27' );
 	}, text => text );
+}
+
+/**
+ * The live page's markup with its declared frames spliced in, for a document
+ * capture has not marked. A frame that cannot be read stays an iframe.
+ */
+export async function readPageWithContentFrames( page: Page, selectors: readonly string[], resources: StylesheetReader, diagnostics?: ProfileDiagnostic[] ): Promise<string> {
+	if ( !selectors.length ) return page.content();
+	// Frames are matched by node id. A page capture already marked keeps its own.
+	const mark = { selector: selectors.join( ',' ), name: NODE_ID_ATTRIBUTE, prefix: 'reference-frame-' };
+	await page.evaluate( ( { selector, name, prefix } ) => {
+		for ( const [ index, frame ] of document.querySelectorAll( selector ).entries() ) if ( !frame.hasAttribute( name ) ) frame.setAttribute( name, `${ prefix }${ index }` );
+	}, mark );
+	try {
+		const snapshots = await captureContentFrames( page, selectors, resources, diagnostics );
+		const html = inlineContentFrames( await page.content(), snapshots );
+		return html.replace( new RegExp( ` ${ mark.name }="${ mark.prefix }\\d+"`, 'g' ), '' );
+	} finally {
+		await page.evaluate( ( { name, prefix } ) => {
+			for ( const frame of document.querySelectorAll( `[${ name }^="${ prefix }"]` ) ) frame.removeAttribute( name );
+		}, mark ).catch( orElse( undefined ) );
+	}
 }
 
 export function inlineContentFrames( html: string, snapshots: ReadonlyMap<string, string> ): string {
