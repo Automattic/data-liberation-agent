@@ -235,6 +235,8 @@ export interface RoutePoolConfig {
 	waitForPendingRoute?: () => Promise< void > | undefined;
 	/** Group newly discovered links before frontier admission, then rank pending work. */
 	groupLinkedRoutes?: ( urls: string[] ) => Promise< readonly import('../route-aliases.js').CanonicalRouteAlias[] | void >;
+	/** Filter proven platform-generated pages before linked-route admission. */
+	filterLinkedRouteOmissions?: ( urls: string[] ) => Promise< string[] >;
 	/** Prove frontier aliases before budget admission, independently of grouping. */
 	probeLinkedRouteAliases?: ( urls: string[] ) => Promise< readonly import('../route-aliases.js').CanonicalRouteAlias[] >;
 }

@@ -92,7 +92,7 @@ export function screenshotPhaseConfig( opts: ScreenshotOpts ): ScreenshotPhaseCo
 		},
 		pool: {
 			prioritizePendingRoutes: opts.prioritizePendingRoutes, deferRoute: opts.deferRoute, deferredDocument: opts.deferredDocument, pendingRoute: opts.pendingRoute, sourceAbsentStatus: opts.sourceAbsentStatus,
-			waitForPendingRoute: opts.waitForPendingRoute, groupLinkedRoutes: opts.groupLinkedRoutes, probeLinkedRouteAliases: opts.probeLinkedRouteAliases,
+			waitForPendingRoute: opts.waitForPendingRoute, groupLinkedRoutes: opts.groupLinkedRoutes, probeLinkedRouteAliases: opts.probeLinkedRouteAliases, filterLinkedRouteOmissions: opts.filterLinkedRouteOmissions,
 		},
 	};
 }

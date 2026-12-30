@@ -18,7 +18,8 @@ import { IntegrityError, isIntegrityError } from './failure-class.js';
 import type { SourceDataScript } from './source-data.js';
 import { sameHttpSite } from './screenshot/same-origin.js';
 import { normalizedUrl, documentRequestUrl } from './url/route-key.js';
-import { budgetOmittedRoutes } from './capture-usability.js';
+import { budgetOmittedRoutes, platformOmittedRoutes } from './capture-usability.js';
+import { OMITTED_ROUTE_REASON } from './route-budget.js';
 import { routeInScope, scopedRouteKey } from './url/route-scope.js';
 import type { SiteRouteScope, StructuredContentSource, StructuredContentEntry } from '../platform/types.js';
 import { indexPortableMediaReferences, mediaReferenceMatched, type PortableMediaCandidate } from './portable-media-plan.js';
@@ -334,7 +335,7 @@ export interface MediaCandidates {
 export interface RouteLinks {
  routes: Array<{ url: string; path: string; accessGate?: AccessGateEvidence }>; sourceRouteLinks: Map<string, string>; portableServedPaths: Set<string>;
  unresolvedAnchors: Array<{ sourceUrl: string; reason: string; fragment?: string; targetCount?: number; url?: string }>;
- boundaryRoutes: Set<string>; capturedRouteKeys: Set<string>; absentRoutes: Set<string>; absentRouteKeys: Set<string>; omittedRouteKeys: Set<string>; resourceInputKeys: Set<string>;
+ boundaryRoutes: Set<string>; capturedRouteKeys: Set<string>; absentRoutes: Set<string>; absentRouteKeys: Set<string>; omittedRouteKeys: Map<string, string>; resourceInputKeys: Set<string>;
  verifiedRouteObservations: NonNullable<InteractionStatesReport['routeNavigation']>;
 }
 /**
@@ -1130,9 +1131,14 @@ export function collectRouteLinks( { retainedEntries, routePathOf, structuredCon
 	const linkedCoverageDiagnostics = existsSync( linkedCoveragePath )
 		? ( JSON.parse( readFileSync( linkedCoveragePath, 'utf8' ) ) as { diagnostics?: Array< { code?: unknown; url?: unknown } > } ).diagnostics ?? []
 		: [];
-	const omittedRouteKeys = new Set( budgetOmittedRoutes( [ ...( discoveryDiagnostics ?? [] ), ...linkedCoverageDiagnostics ] ).map( url => scopedRouteKey( url, routeScope ) ) );
+	const routeDiagnostics = [ ...( discoveryDiagnostics ?? [] ), ...linkedCoverageDiagnostics ];
+	const omittedRouteKeys = new Map( budgetOmittedRoutes( routeDiagnostics ).map( url => [ scopedRouteKey( url, routeScope ), OMITTED_ROUTE_REASON ] ) );
+	for ( const url of platformOmittedRoutes( routeDiagnostics ) ) omittedRouteKeys.set( scopedRouteKey( url, routeScope ), 'target route is a platform-generated page omitted from capture' );
 	// A link to a canonical alias is a link to its canonical route, omitted when that route was.
-	for ( const { url, canonicalUrl } of preCaptureAliases ) if ( omittedRouteKeys.has( scopedRouteKey( canonicalUrl, routeScope ) ) ) omittedRouteKeys.add( scopedRouteKey( url, routeScope ) );
+	for ( const { url, canonicalUrl } of preCaptureAliases ) {
+		const reason = omittedRouteKeys.get( scopedRouteKey( canonicalUrl, routeScope ) );
+		if ( reason ) omittedRouteKeys.set( scopedRouteKey( url, routeScope ), reason );
+	}
 	// A link to a non-document resource is not a missing page: the capture
 	// downloaded it as media, or discovery already classified it as a resource.
 	const nonDocumentUrls = [ ...( discoveryDiagnostics ?? [] ), ...linkedCoverageDiagnostics ]

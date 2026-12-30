@@ -54,6 +54,12 @@ export interface LiberationHooks {
   engagementStats?: import('../lib/engagement-stats.js').EngagementStats;
   /** CSS selectors removed from the DOM before portable artifacts are produced. */
   removeSelectors?: string[];
+  /** Confirm a platform-owned route from its own served HTML before admission.
+   * `candidate` only limits probes; it is never evidence for omission. */
+  routeOmission?: {
+    candidate(url: URL): boolean;
+    inspect(html: string, url: string): { reason: string; relatedUrls?: string[] } | undefined;
+  };
   /** Acquire a platform-declared virtual route under its requested URL.
    * Return undefined for ordinary server routes. The returned HTML must retain
    * the source asset base; capture still applies normal navigation safeguards. */

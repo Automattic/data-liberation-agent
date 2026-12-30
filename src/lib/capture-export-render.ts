@@ -31,7 +31,6 @@ import * as cheerio from 'cheerio';
 import type { Element } from 'domhandler';
 import type { SiteRouteScope } from '../platform/types.js';
 import { normalizedUrl, documentRequestUrl } from './url/route-key.js';
-import { OMITTED_ROUTE_REASON } from './route-budget.js';
 import { routeInScope, scopedRouteKey } from './url/route-scope.js';
 import { pathWithin } from './portable-assets.js';
 import { IntegrityError } from './failure-class.js';
@@ -626,7 +625,7 @@ function uncapturedRouteAnchors(
 	sourceUrl: string,
 	capturedRoutes: Set< string >,
 	absentRoutes: Set< string >,
-	omittedRoutes: Set< string >,
+	omittedRoutes: Map< string, string >,
 	resourceInputs: Set< string >,
 	routeScope?: SiteRouteScope,
 	boundaryRoutes: Set<string> = new Set()
@@ -644,7 +643,7 @@ function uncapturedRouteAnchors(
 		.map( ( { url, key } ) => ( {
 		sourceUrl,
 		url,
-		reason: absentRoutes.has( key ) ? 'target route is absent at source' : omittedRoutes.has( key ) ? OMITTED_ROUTE_REASON : stateChangingAction( url ) ? ACTION_URL_REASON : UNCAPTURED_ROUTE_REASON,
+		reason: absentRoutes.has( key ) ? 'target route is absent at source' : omittedRoutes.get( key ) ?? ( stateChangingAction( url ) ? ACTION_URL_REASON : UNCAPTURED_ROUTE_REASON ),
 	} ) );
 }
 
@@ -654,7 +653,7 @@ export function renderRoutePages( { retainedEntries, capturedEntries, respell, w
  /** Every collected route, including aliases that ship no page but do ship interaction evidence. */
  capturedEntries: CaptureEntry[]; respell: RespellCapturedUrls; websiteDir: string; resourceReplacements: Map<string, string>; portableUrlByFamily: Map<string, string>; queuedOutsizes: QueuedOutsizes; mixedSrcsetReferences: MediaCandidates['mixedSrcsetReferences']; portableMediaReplacements: Map<string, string>;
  replaceResources: ReturnType<typeof preparePortableReplacements>; replaceMedia: ReturnType<typeof preparePortableReplacements>; mediaMetadataPathsBySource: Map<string, string>; portablePathsBySource: Map<string, string>; routePathOf: (url: string) => string;
- capturedRouteKeys: Set<string>; absentRouteKeys: Set<string>; omittedRouteKeys: Set<string>; resourceInputKeys: Set<string>; routeScope?: SiteRouteScope; boundaryRoutes: Set<string>; verifiedRouteObservations: RouteLinks['verifiedRouteObservations']; sourceRouteLinks: Map<string, string>; portableServedPaths: Set<string>;
+ capturedRouteKeys: Set<string>; absentRouteKeys: Set<string>; omittedRouteKeys: Map<string, string>; resourceInputKeys: Set<string>; routeScope?: SiteRouteScope; boundaryRoutes: Set<string>; verifiedRouteObservations: RouteLinks['verifiedRouteObservations']; sourceRouteLinks: Map<string, string>; portableServedPaths: Set<string>;
 } ): RenderedRoutes {
  const unresolvedAnchors: RouteLinks['unresolvedAnchors'] = [], diagnostics: RouteDiagnostic[] = [];
 	const responsiveIdentities = { ids: new Map<string, string | string[]>(), namedAliases: false, svgIds: new Set<string>() };

@@ -17,7 +17,8 @@ import type { RuntimeEmojiHooks } from '../../adapters/page-actions.js';
 import { REFERENCE_WIDTHS, replayBrowserIdentity } from '../screenshot/capture-profiles.js';
 import { createSourcePage, launchChromium, sourceContextOptions } from '../browser-kit/browser-kit.js';
 import { load } from 'cheerio';
-import { documentRequestUrl } from '../url/route-key.js';
+import { documentRequestUrl, normalizedUrl as sourceRouteKey } from '../url/route-key.js';
+import { platformOmittedRoutes } from '../capture-usability.js';
 import { spreadSample } from '../route-budget.js';
 import { boundaryIdentity, validateExternalBoundary, type ExternalBoundary } from '../source-navigation.js';
 import type { CapturedRouteNavigation } from '../screenshot/interaction-capture.js';
@@ -256,6 +257,7 @@ export interface FidelityReport {
 
 interface CaptureReceipt {
 	sourceOutcomes?: ExternalBoundary[];
+	discoveryDiagnostics?: Array< { code?: unknown; url?: unknown } >;
 	cleanup?: { policy: CleanupPolicy; complete: boolean; evidencePath?: string };
 	sourceInteractivity?: { schema: string; path: string; unreproduced_route_count: number };
 	source?: { url?: string; platform?: string };
@@ -1131,8 +1133,9 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 	}
 	// Discovery failures cannot disappear simply because no portable route was written.
 	let missingRequired = 0;
+	const omitted = new Set( invalid ? [] : platformOmittedRoutes( receipt.discoveryDiagnostics ).map( sourceRouteKey ) );
 	for ( const url of options.routes ? [] : manifest?.scope?.sourceUrls ?? [] ) {
-		if ( [ ...sources.values() ].includes( url ) || receiptCoversSourceUrl( receipt, url ) ) continue;
+		if ( [ ...sources.values() ].includes( url ) || receiptCoversSourceUrl( receipt, url ) || omitted.has( sourceRouteKey( url ) ) ) continue;
 		// A bounded reference sample deliberately leaves unsampled source URLs
 		// without frozen evidence; they are uncompared scope, not unproven failures.
 		if ( manifest?.scope.referenceSample !== undefined && ! manifest.scope.cells?.some( cell => cell.sourceUrl === url ) ) continue;

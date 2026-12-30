@@ -193,6 +193,8 @@ registerPlatform({
 });
 ```
 
+`liberation.routeOmission` can exclude platform-generated pages before route selection, including routes found later through links. `candidate(url)` limits server-HTML probes; only `inspect(html, url)` returning a reason for the requested document excludes it. The hook may offer related URLs for independent confirmation, such as tabs linked only from an omitted page. An unsuccessful probe keeps the document eligible for capture, and the entrypoint is never excluded by this hook.
+
 `liberation.runtimeWidgetSelectors` optionally declares platform-owned runtime
 islands for template-cluster derivation. Matching server islands must map to both
 the representative capture and member document through the existing slot anchors.

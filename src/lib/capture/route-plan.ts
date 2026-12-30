@@ -31,6 +31,7 @@ import { NON_DOCUMENT_URL } from '../screenshot/linked-frontier.js';
 import { RouteSpellings, routeInScope } from '../url/route-scope.js';
 import type { RoutePlanConfig } from './config.js';
 import type { EntrySource } from './entry-source.js';
+import { routeOmissionProbe } from './route-omissions.js';
 import type { CaptureProgressClock } from './progress.js';
 
 type StructuredContentSource = NonNullable< PlatformAdapter['structuredContent'] >;
@@ -58,6 +59,7 @@ export interface DiscoveredRoutes {
 	aliases: CanonicalRouteAlias[];
 	/** The published address each route is requested at; later phases add the links they find. */
 	spellings: RouteSpellings;
+	probeOmissions?: ReturnType< typeof routeOmissionProbe >;
 }
 
 export interface RoutePlan extends DiscoveredRoutes {
@@ -125,7 +127,7 @@ export async function discoverRoutes( config: RoutePlanConfig, source: EntrySour
 	const spellings = new RouteSpellings( routeScope, [
 		sourceUrl, ...contentEntries.map( entry => entry.permalink ), ...( inventory.urls ?? [] ).map( entry => entry.url ),
 	] );
-	const inventoryUrls = await normalizeDiscoveredRoutes( [
+	const candidates = await normalizeDiscoveredRoutes( [
 		sourceUrl,
 		...contentEntries.map( entry => entry.permalink ),
 		...( contentSource ? structuredTermArchiveUrls( contentEntries, contentSource ) : [] ),
@@ -150,6 +152,10 @@ export async function discoverRoutes( config: RoutePlanConfig, source: EntrySour
 				return true;
 			} ),
 	].map( url => spellings.of( url ) ) );
+	const probeOmissions = routeOmissionProbe( source, governors );
+	const omissions = await probeOmissions?.( candidates ) ?? [];
+	const omitted = new Set( omissions.map( row => documentRequestUrl( row.url ) ) );
+	const inventoryUrls = candidates.filter( url => ! omitted.has( documentRequestUrl( url ) ) );
 	// Structured content already declares each entry's canonical permalink. Do
 	// not fetch every entry merely to rediscover that identity before derivation.
 	const feedPermalinks = new Set( contentEntries.map( entry => entry.permalink ) );
@@ -160,7 +166,8 @@ export async function discoverRoutes( config: RoutePlanConfig, source: EntrySour
 	}
 	return {
 		title: inventory.siteMeta?.title,
-		diagnostics: [ ...inventory.diagnostics, ...excludedActions.values() ],
+		diagnostics: [ ...inventory.diagnostics, ...excludedActions.values(), ...omissions ],
+		probeOmissions,
 		contentSource, structuredContent, contentEntries, inventoryUrls,
 		prunedInventoryUrls: aliasProbe.aliases.length
 			? inventoryUrls.filter( url => ! aliasKeys.has( documentRequestUrl( url ) ) )
