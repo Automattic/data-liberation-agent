@@ -68,6 +68,23 @@ describe( 'wix beforeFluid image geometry', () => {
 		}
 	}, 30_000 );
 
+	it( 'carries a phone page background at the viewport height it follows, not the captured pixels', async ({ newPage }) => {
+		// The page is taller than the screen; the runtime sizes the background to the viewport plus 80px.
+		const html = `<!doctype html>${ page( 'fill' ) }`
+			.replace( '<section id="comp-a">', '<main style="height:2300px"></main><section id="comp-a" data-media-height-override-type="viewport" style="position:absolute;top:0;height:2300px">' )
+			.replace( 'height:40vw', 'height:100%' )
+			.replace( 'Math.round( box.height )', '( document.documentElement.clientHeight + 80 )' );
+		const tab = await newPage( { viewport: { width: 390, height: 660 } } );
+		await tab.setContent( html );
+		await tab.waitForFunction( () => document.querySelector( 'img' )?.style.height === '740px' );
+		await wixAdapter.liberation!.beforeFluid!( tab, { url: 'https://example.com/', viewport: 'mobile' } );
+		await learnAndApplyFluidGeometry( tab, { settleMs: 10 } );
+		for ( const [ width, height ] of [ [ 390, 900 ], [ 768, 500 ], [ 390, 660 ] ] as const ) {
+			await tab.setViewportSize( { width, height } );
+			expect( await tab.locator( 'img' ).evaluate( image => [ image.clientWidth, image.clientHeight ] ) ).toEqual( [ width, height + 80 ] );
+		}
+	} );
+
 	it( 'keeps the container-relative box when the runtime rewrites pixels from a timer queued before it', async ({ newPage }) => {
 		const tab = await newPage( { viewport: { width: 1440, height: 900 } } );
 		try {
