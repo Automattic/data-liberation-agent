@@ -15,6 +15,51 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.67.21] - 2026-12-30
+
+### Fixed
+- keep a page's box tree when a content frame is inlined
+
+## [0.67.20] - 2026-12-30
+
+### Fixed
+- read a video's start before the page's own handler
+- keep text moving past a width that only looked like a maximum
+- ask once more when the connection dies under a source document
+- match a picture the export saved under another upload's name
+- ask for a background's whole photo without trusting its declared size
+- keep the whole photo behind a background aligned to an edge
+- end a large media download when it stalls, not when it is slow
+- place boxes where the source had them at measured widths
+- let a background video start before it is held
+- freeze declared content frames as their live content
+- recognise a menu button in any language
+
+## [0.67.19] - 2026-12-30
+
+### Fixed
+- centre a card list's columns as the source does
+- compare a repeated menu without the capture's own numbering
+
+## [0.67.18] - 2026-12-30
+
+### Fixed
+- show a held video's first frame when its file cannot seek
+- keep a form dropdown on phones that draw it as a native select
+
+## [0.67.17] - 2026-12-30
+
+### Fixed
+- open gallery photos instead of capturing a page for each
+- freeze a timed prompt inside a fixed surface closed
+- measure a fixed image from the viewport edge it keeps
+
+## [0.67.16] - 2026-12-30
+
+### Fixed
+- pair product shots by their subject, not their padding or file name
+- mark open post comment composers for import
+
 ## [0.67.15] - 2026-12-30
 
 ### Fixed

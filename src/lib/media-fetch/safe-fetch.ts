@@ -238,6 +238,12 @@ export interface SafeFetchOpts {
   authorizeUrl?: ( url: string ) => void;
   /** Per-request timeout in ms. Defaults to {@link DEFAULT_TIMEOUT_MS}. */
   timeoutMs?: number;
+  /**
+   * Judge a body by whether it is arriving instead of by `timeoutMs`, which
+   * then bounds only the wait for the response: a body is given up when no
+   * bytes arrive for `idleMs`, or `maxMs` after the request started.
+   */
+  body?: { idleMs: number; maxMs: number };
   /** Max body bytes. Defaults to {@link MAX_DOWNLOAD_BYTES}. */
   maxBytes?: number;
   /** Max redirects to follow. Defaults to {@link MAX_REDIRECTS}. */
@@ -283,9 +289,18 @@ export async function safeFetch(rawUrl: string, opts: SafeFetchOpts = {}): Promi
   const maxBytes = opts.maxBytes ?? MAX_DOWNLOAD_BYTES;
   const maxRedirects = opts.maxRedirects ?? MAX_REDIRECTS;
   const doFetch = opts.fetchImpl ?? fetch;
-  const requestSignal = opts.signal
-    ? AbortSignal.any([opts.signal, AbortSignal.timeout(timeoutMs)])
-    : AbortSignal.timeout(timeoutMs);
+  const startedAt = Date.now();
+  // The body's own limits replace `timeoutMs` once the response is here.
+  const bodyWait = opts.body && new AbortController();
+  const expire = () => bodyWait!.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+  // Unreferenced, like `AbortSignal.timeout`: one left over after the body ended aborts nothing.
+  let waiting = bodyWait && setTimeout(expire, timeoutMs).unref();
+  const timeout = bodyWait?.signal ?? AbortSignal.timeout(timeoutMs);
+  const requestSignal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
+  const arrived = opts.body && (() => {
+    clearTimeout(waiting);
+    waiting = setTimeout(expire, Math.max(0, Math.min(opts.body!.idleMs, startedAt + opts.body!.maxMs - Date.now()))).unref();
+  });
 
   let currentUrl = assertPublicHttpUrl(rawUrl).toString();
   // Hosts only: a redirect target's query can carry tokens.
@@ -355,7 +370,8 @@ export async function safeFetch(rawUrl: string, opts: SafeFetchOpts = {}): Promi
 
     let body: Buffer;
     try {
-      body = await readCapped(res, maxBytes, requestSignal);
+      arrived?.();
+      body = await readCapped(res, maxBytes, requestSignal, arrived);
     } catch (error) {
       throw withNetworkCause(error);
     }
@@ -468,6 +484,7 @@ async function readCapped(
   res: { body?: unknown; arrayBuffer: () => Promise<ArrayBuffer> },
   maxBytes: number,
   signal?: AbortSignal,
+  onBytes?: () => void,
 ): Promise<Buffer> {
   signal?.throwIfAborted();
   const stream = res.body as ReadableStream<Uint8Array> | null | undefined;
@@ -482,6 +499,7 @@ async function readCapped(
         const { done, value } = await reader.read();
         if (done) break;
         if (value) {
+          onBytes?.();
           total += value.byteLength;
           if (total > maxBytes) {
             try { await reader.cancel(); } catch { /* ignore */ }
@@ -490,6 +508,8 @@ async function readCapped(
           chunks.push(value);
         }
       }
+      // A cancelled read ends like a finished one; a cut-off body is not a body.
+      signal?.throwIfAborted();
     } finally {
       signal?.removeEventListener('abort', cancel);
       try { reader.releaseLock(); } catch { /* ignore */ }

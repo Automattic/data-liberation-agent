@@ -19,6 +19,7 @@ import { actionUrlExclusion, platformRuntimeExclusion } from '../url/action-url.
 import { documentRequestUrl, normalizedUrl } from '../url/route-key.js';
 import { safeFetch } from '../media-fetch/safe-fetch.js';
 import { probeCanonicalRouteAliases } from '../route-aliases.js';
+import { NON_DOCUMENT_URL } from '../screenshot/linked-frontier.js';
 import type { ScreenshotOpts } from '../screenshot/types.js';
 import type { SourceRequestGovernors } from '../source-request-governor.js';
 import { decide, frontierGroupingLimits as templateFrontierLimits, frontierRoundLimits, frontierRouteAllowance, rankTemplateClusterRoutes, templateClusterRankingGroups, templateSampleRefusal, TEMPLATE_DECISION_TABLE } from '../template-grouping/decisions.js';
@@ -27,7 +28,7 @@ import type { BrowserPassConfig } from './config.js';
 import type { EntrySource } from './entry-source.js';
 import { canonicalAliasDiagnostic, entryIsDocument, provenNonDocument, type RoutePlan } from './route-plan.js';
 
-type LinkedRouteHooks = Pick< ScreenshotOpts, 'filterLinkedRouteOmissions' | 'probeLinkedRouteAliases' | 'linkedCanonicalAliases' | 'limit' | 'templateSample' | 'nonDocument' | 'groupLinkedRoutes' | 'prioritizePendingRoutes' >;
+type LinkedRouteHooks = Pick< ScreenshotOpts, 'filterLinkedRouteOmissions' | 'probeLinkedRouteAliases' | 'linkedCanonicalAliases' | 'limit' | 'templateSample' | 'nonPage' | 'groupLinkedRoutes' | 'prioritizePendingRoutes' >;
 
 export function linkedRouteHooks( config: BrowserPassConfig, source: EntrySource, plan: RoutePlan, governors: SourceRequestGovernors ): LinkedRouteHooks {
 	const { sourceUrl, adapter, routeScope } = source;
@@ -68,8 +69,9 @@ export function linkedRouteHooks( config: BrowserPassConfig, source: EntrySource
 		...( config.routeLimit === 'templates' ? { templateSample: templateSampleAdmission( plan, config.templateClusters ) }
 			: config.routeLimit !== undefined ? { limit: config.routeLimit } : {} ),
 		...frontierGrouping( config, source, plan, governors ),
-		// Grouping (inventory or frontier) proved these files, not pages (#2598).
-		...( plan.templateGrouping?.report ? { nonDocument: ( url: string ) => provenNonDocument( plan.templateGrouping?.report, source )?.( url ) ?? false } : {} ),
+		// Grouping (inventory or frontier) proved these files (#2598) or image views, not pages.
+		...( plan.templateGrouping?.report ? { nonPage: ( url: string ) => provenNonDocument( plan.templateGrouping?.report, source )?.( url )
+			? { code: NON_DOCUMENT_URL, reason: 'source response is not an HTML document' } : plan.imageViews?.diagnostic( url ) } : {} ),
 		...( config.timeBudget?.projectAdmission || config.templateClusters ? {
 			prioritizePendingRoutes: ( pending: string[] ) => {
 				if ( config.templateClusters ) return rankTemplateClusterRoutes( pending, sourceUrl, plan.clusterRankingGroups, plan.navigationTargets, plan.contentSource?.termName.bind( plan.contentSource ), plan.catalog );
@@ -130,7 +132,7 @@ function frontierGrouping( config: BrowserPassConfig, source: EntrySource, plan:
 			try {
 				const { extendTemplateGroups } = await import( '../template-grouping/fingerprint.js' );
 				await extendTemplateGroups( report, {
-					sourceUrl, urls, routeScope, governors, entryIsDocument: entryIsDocument( source ),
+					sourceUrl, urls, routeScope, governors, entryIsDocument: entryIsDocument( source ), imageViews: plan.imageViews,
 					styleNormalization: adapter.templateStyleNormalization, templateIdentity: adapter.templateIdentity, runtimeStateClasses: adapter.runtimeStateClasses,
 					limits: {
 						...frontierRoundLimits( limits, urls.length, deadline, Date.now() ),

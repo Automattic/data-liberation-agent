@@ -32,7 +32,7 @@ describe( 'wixRepeaterGridStyle', () => {
  * every resize and removes when it is disconnected.
  */
 const page = `<style>body{margin:0}.repeater{margin:0 20px}
-	.list{display:flex;flex-wrap:wrap;position:relative}.list>*{margin:20px}
+	.list{display:flex;flex-wrap:wrap;position:relative;margin:0 -10px}.list>*{margin:20px}
 	.card{width:315px;height:200px;background:#999}</style>
 	<div id="comp-cards" class="repeater"><div id="comp-cards_wrapper">
 		<fluid-columns-repeater horizontal-gap="20" vertical-gap="20" justify-content="center" container-id="comp-cards_wrapper" items="3" class="list" role="list" direction="ltr">
@@ -97,7 +97,7 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'wix columns repea
 	};
 
 	it( 'captures the repeater as a static grid with no learned offsets for its cards', async ( { newPage } ) => {
-		const { frozen, results } = await frozenAt( { newPage }, [ 390, 1000, 1440 ] );
+		const { frozen, results } = await frozenAt( { newPage }, [ 390, 1000, 1440, 1900 ] );
 		expect( frozen ).toContain( 'grid-template-columns: repeat(auto-fill, minmax(315px, 1fr))' );
 		expect( frozen ).not.toContain( 'comp-cards_wrapper-styles-' );
 		expect( frozen ).not.toContain( RUNTIME_SHEET_RULES_ATTRIBUTE );
@@ -106,5 +106,13 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'wix columns repea
 		expect( results[ 390 ]!.map( ( [ , top ] ) => top ) ).toEqual( [ 20, 260, 500 ] );
 		expect( results[ 1000 ]!.map( ( [ , top ] ) => top ) ).toEqual( [ 20, 20, 260 ] );
 		expect( results[ 1440 ]!.map( ( [ , top ] ) => top ) ).toEqual( [ 20, 20, 20 ] );
+		// The columns are centred with the runtime's gaps, not spread over the width.
+		const lefts = ( width: number ) => results[ width ]!.map( ( [ left ] ) => left );
+		const near = ( actual: number[], expected: number[] ) => expected.forEach( ( left, index ) => expect( Math.abs( actual[ index ]! - left ), `${ actual }` ).toBeLessThanOrEqual( 1 ) );
+		near( lefts( 390 ), [ 27, 27, 27 ] );
+		near( lefts( 1000 ), [ 155, 510, 155 ] );
+		near( lefts( 1440 ), [ 198, 553, 908 ] );
+		// More room than three cards need.
+		near( lefts( 1900 ), [ 428, 783, 1138 ] );
 	}, 60_000 );
 } );

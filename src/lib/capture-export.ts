@@ -115,6 +115,8 @@ export interface ExportCaptureOptions {
 	platform: string;
 	/** Idempotent platform projection, also applied after interaction wiring. */
 	canonicalizeHtml?: ( html: string ) => string;
+	/** Points a page's links to image views at the images they show (`ImageViews.linkImages`). */
+	linkImages?: ( html: string, documentUrl: string ) => string;
 	title?: string;
 	summary: Record< string, unknown >;
 	failures: Array< { url: unknown; error: unknown } >;
@@ -469,6 +471,12 @@ function buildExportCapture(
 		const html = readFileSync( entry.htmlPath, 'utf8' );
 		const canonical = options.canonicalizeHtml( html );
 		if ( canonical !== html ) writeFileSync( entry.htmlPath, canonical );
+	}
+	// Before media is collected too: the image a link now names is a media reference.
+	if ( options.linkImages ) for ( const entry of retainedEntries ) {
+		const html = readFileSync( entry.htmlPath, 'utf8' );
+		const linked = options.linkImages( html, entry.url );
+		if ( linked !== html ) writeFileSync( entry.htmlPath, linked );
 	}
 	// An adapter's replacement source ships only when its bytes were verified;
 	// otherwise the image keeps the source it was captured with.

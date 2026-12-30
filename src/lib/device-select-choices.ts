@@ -57,6 +57,22 @@ export function withDeviceSelectChoices(
 	return { states: [ ...states.filter( state => ! replaced.has( state ) ), ...recorded ], triggers: recorded.map( state => state.trigger ) };
 }
 
+/**
+ * The default document's scripted dropdown is the only control a merged page
+ * ships for a field this device draws as a native select: the same caption
+ * names both, and the select is not in the merged tree. Hiding the dropdown on
+ * this device would leave the field without a control there.
+ */
+export function standsInForSelect( $default: cheerio.CheerioAPI, node: Element, $device: cheerio.CheerioAPI, $merged: cheerio.CheerioAPI ): boolean {
+	if ( ! $default( node ).is( DROPDOWN ) ) return false;
+	const field = node.attribs[ 'aria-labelledby' ]!;
+	const selects = ( $: cheerio.CheerioAPI ) => $( 'select' ).filter( ( _i, select ) => select.attribs[ 'aria-labelledby' ] === field );
+	const own = selects( $device );
+	if ( ! own.length || selects( $merged ).length ) return false;
+	const caption = fieldCaption( $default, field, node );
+	return caption !== undefined && caption === fieldCaption( $device, field, own.get( 0 )! );
+}
+
 /** The choices every other document's select of the field states, when they agree. */
 function deviceChoices( documents: Readonly< Record< string, string > >, defaultDocument: string, field: string, node: Element ): Choices | undefined {
 	const caption = fieldCaption( readDocument( documents[ defaultDocument ]! ), field, node );

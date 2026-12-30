@@ -16,6 +16,7 @@ import {
 	decide, feedCohort, feedPostSamples, frontierGroupingLimits, frontierRoundLimits, maxDerivedMembers, postCaptureFrontierBounds,
 	TEMPLATE_DECISION_TABLE, TEMPLATE_DEFERRAL_LIMITS, TEMPLATE_CLUSTER_LIMITS, templateGroupingLimits, templateVerificationMember, clusterRepresentative, runtimeRenderBudgetMs, sourceNonDocument, templateClusterUnits, templateRepresentatives, templateSelectionCoverage, TEMPLATE_SAMPLE_OMISSION,
 } from './decisions.js';
+import type { ImageViews } from './image-views.js';
 import type { TemplateGroupsReport, TemplateIdentity, TemplateStyleNormalization } from './fingerprint.js';
 import type { EscalatedMember, EscalationFallback } from './fallback.js';
 import type { RenderProfile, TemplateClusterDeferral } from './deferral.js';
@@ -34,7 +35,7 @@ import type { DiagnosticCode, TemplateGateCode } from '../diagnostics/codes.js';
  * failure yields one `template_grouping_unavailable` discovery diagnostic and
  * no representatives, so the budget falls back to discovery order.
  */
-export async function groupInventoryTemplates( input: { contentEntries?: StructuredContentEntry[]; sourceUrl: string; urls: string[]; routeScope?: SiteRouteScope; styleNormalization?: TemplateStyleNormalization; templateIdentity?: TemplateIdentity; runtimeStateClasses?: readonly RegExp[]; outputDir: string; timeBudgetMs?: number; wholeInventory: boolean; entryIsDocument?: boolean; governors: SourceRequestGovernors } ): Promise< {
+export async function groupInventoryTemplates( input: { contentEntries?: StructuredContentEntry[]; sourceUrl: string; urls: string[]; routeScope?: SiteRouteScope; styleNormalization?: TemplateStyleNormalization; templateIdentity?: TemplateIdentity; runtimeStateClasses?: readonly RegExp[]; outputDir: string; timeBudgetMs?: number; wholeInventory: boolean; entryIsDocument?: boolean; imageViews?: ImageViews; governors: SourceRequestGovernors } ): Promise< {
 	report?: TemplateGroupsReport;
 	representatives?: string[];
 	diagnostic?: { code: DiagnosticCode; url: string; reason: string };
@@ -50,7 +51,7 @@ export async function groupInventoryTemplates( input: { contentEntries?: Structu
 		const feedUrls = input.urls.filter( url => feedPosts.has( url ) );
 		const postSamples = feedPostSamples( feedUrls );
 		const groupingUrls = input.urls.filter( url => ! feedPosts.has( url ) || postSamples.includes( url ) );
-		let report = await buildTemplateGroups( { sourceUrl: input.sourceUrl, urls: groupingUrls, routeScope: input.routeScope, limits: templateGroupingLimits( input ), governors: input.governors, entryIsDocument: input.entryIsDocument, templateIdentity: input.templateIdentity, runtimeStateClasses: input.runtimeStateClasses, ...( input.styleNormalization ? { styleNormalization: input.styleNormalization } : {} ) } );
+		let report = await buildTemplateGroups( { sourceUrl: input.sourceUrl, urls: groupingUrls, routeScope: input.routeScope, limits: templateGroupingLimits( input ), governors: input.governors, entryIsDocument: input.entryIsDocument, imageViews: input.imageViews, templateIdentity: input.templateIdentity, runtimeStateClasses: input.runtimeStateClasses, ...( input.styleNormalization ? { styleNormalization: input.styleNormalization } : {} ) } );
 		const sampled = ( group: { members: string[] } ) => postSamples.filter( url => group.members.includes( url ) ).length;
 		const stopped = report.throttle.events > 0;
 		const cohort = stopped ? undefined : feedCohort( report.groups, postSamples );
@@ -69,7 +70,7 @@ export async function groupInventoryTemplates( input: { contentEntries?: Structu
 			}
 			report.unfingerprinted = input.urls.flatMap( url => unfingerprinted.get( url ) ?? [] );
 		} else if ( ! cohort && groupingUrls.length !== input.urls.length ) {
-			report = await buildTemplateGroups( { sourceUrl: input.sourceUrl, urls: input.urls, routeScope: input.routeScope, limits: templateGroupingLimits( input ), governors: input.governors, entryIsDocument: input.entryIsDocument, templateIdentity: input.templateIdentity, runtimeStateClasses: input.runtimeStateClasses, styleNormalization: input.styleNormalization } );
+			report = await buildTemplateGroups( { sourceUrl: input.sourceUrl, urls: input.urls, routeScope: input.routeScope, limits: templateGroupingLimits( input ), governors: input.governors, entryIsDocument: input.entryIsDocument, imageViews: input.imageViews, templateIdentity: input.templateIdentity, runtimeStateClasses: input.runtimeStateClasses, styleNormalization: input.styleNormalization } );
 		}
 		if ( cohort ) {
 			cohort.representative = postSamples.find( url => cohort.members.includes( url ) )!;
@@ -190,6 +191,8 @@ export async function deriveTemplateClusterMembers( input: {
 	aliasUrls?: ReadonlySet< string >;
 	/** `TemplateGroupingInput.entryIsDocument`. */
 	entryIsDocument?: boolean;
+	/** The run's image views; routes proven here are neither derived nor omitted, and their images are queued. */
+	imageViews?: ImageViews;
 	governors: SourceRequestGovernors;
 	styleNormalization?: TemplateStyleNormalization;
 	templateIdentity?: TemplateIdentity;
@@ -317,18 +320,25 @@ export async function deriveTemplateClusterMembers( input: {
 				}
 			}
 		}
-		const candidates = [ ...targets ].filter( url => canDerive( url ) && ! input.aliasUrls?.has( normalizedUrl( url ) ) && ! grouped.has( url ) && ! offered.has( url ) ).slice( 0, remainingRoutes );
+		const candidates = [ ...targets ].filter( url => canDerive( url ) && ! input.imageViews?.get( url ) && ! input.aliasUrls?.has( normalizedUrl( url ) ) && ! grouped.has( url ) && ! offered.has( url ) ).slice( 0, remainingRoutes );
 		for ( const url of targets ) if ( ! linkedTargets.has( normalizedUrl( url ) ) ) linkedTargets.set( normalizedUrl( url ), url );
 		for ( const url of candidates ) offered.add( url );
 		remainingRoutes -= candidates.length;
 		if ( decide( TEMPLATE_DECISION_TABLE.grouping.frontierRound, { candidates: candidates.length, round, maxRounds, now: Date.now(), deadline: lateDeadline, requiresCluster: true, hasCluster: input.report.groups.some( group => group.size >= 2 ) } ).outcome === 'extend' ) {
 			await extendTemplateGroups( input.report, {
-				sourceUrl: input.sourceUrl, urls: candidates, routeScope: input.routeScope, entryIsDocument: input.entryIsDocument,
+				sourceUrl: input.sourceUrl, urls: candidates, routeScope: input.routeScope, entryIsDocument: input.entryIsDocument, imageViews: input.imageViews,
 				templateIdentity: input.templateIdentity, runtimeStateClasses: input.runtimeStateClasses, styleNormalization: input.styleNormalization, governors: input.governors,
 				// Never use the whole-inventory override for extra frontier work:
 				// retain the default route/byte caps and the capture-budget fraction.
 				limits: frontierRoundLimits( lateLimits, candidates.length, lateDeadline, Date.now() ),
 			} );
+			// Section media ran before these views were known: the media stage fetches their images.
+			for ( const url of candidates ) {
+				const view = input.imageViews?.get( url );
+				if ( ! view ) continue;
+				deferMedia( view.imageUrl );
+				diagnostics.push( input.imageViews!.diagnostic( url )! );
+			}
 			// Each round replaces report.frontier. Keep its proofs for export.
 			for ( const alias of input.report.frontier?.canonicalAliases ?? [] ) frontierAliases.set( normalizedUrl( alias.url ), alias );
 		}
@@ -736,8 +746,8 @@ export async function deriveTemplateClusterMembers( input: {
 	const lateSampled: RouteDiagnostic[] = [];
 	const budgetOmissions = new Map< string, string >();
 	for ( const [ identity, url ] of linkedTargets ) {
-		// A route grouping proved a file is a link to a resource, never a page (#2598).
-		if ( ! capturedEntry( url ) && ! input.aliasUrls?.has( identity ) && ! sourceNonDocument( input.report, url ) ) {
+		// A route grouping proved a file (#2598) or an image view is a link to a resource, never a page.
+		if ( ! capturedEntry( url ) && ! input.aliasUrls?.has( identity ) && ! sourceNonDocument( input.report, url ) && ! input.imageViews?.get( url ) ) {
 			if ( sampleMembers.has( identity ) ) lateSampled.push( { code: ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, url: documentRequestUrl( url ), reason: TEMPLATE_SAMPLE_OMISSION.member } );
 			else budgetOmissions.set( identity, url );
 		}

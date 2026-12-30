@@ -15,6 +15,7 @@ import {
 	externalRequestHost,
 	receiptCoversSourceUrl,
 	observePage,
+	mergedImageNames,
 	routeSourceMap,
 } from './check.js';
 import type { LayoutObservation } from './score.js';
@@ -98,6 +99,19 @@ describe( 'routeSourceMap', () => {
 			[ '/', 'https://example.com/docs/start' ],
 			[ '/api/', 'https://example.com/docs/api' ],
 		] );
+	} );
+} );
+
+describe( 'mergedImageNames', () => {
+	it( 'names every source upload of a file the export saved once', () => {
+		const media = 'https://cdn.example.com/media';
+		expect( [ ...mergedImageNames( { assets: [
+			{ kind: 'image', path: 'website/media/first-2.avif', source_urls: [ `${ media }/first.jpg`, `${ media }/first-300x200.jpg`, `${ media }/second.jpg` ] },
+			// Renditions of one upload share its name.
+			{ kind: 'image', path: 'website/media/third.avif', source_urls: [ `${ media }/third.jpg`, `${ media }/third-300x200.jpg` ] },
+			{ kind: 'font', path: 'website/media/a.woff2', source_urls: [ `${ media }/a.woff2`, `${ media }/b.woff2` ] },
+		] } ) ] ).toEqual( [ [ '/media/first-2.avif', [ 'first', 'second' ] ] ] );
+		expect( mergedImageNames( {} ).size ).toBe( 0 );
 	} );
 } );
 

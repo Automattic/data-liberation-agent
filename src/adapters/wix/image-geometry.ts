@@ -291,10 +291,10 @@ export function revealWixLoadedImages( html: string ): string {
  */
 const WIX_FILL_BOX_HEIGHT = /^(?:\d+(?:\.\d+)?(?:%|px|r?em|s?vh|[ld]vh|vw|vmin|vmax)|(?:max|min|clamp|calc)\([^;]*\))$/;
 
-/** Long edge of the whole-frame rendition requested for a background `fill` image. */
-const WIX_FILL_FRAME_MAX_WIDTH = 1920;
+/** Widest whole-frame rendition requested for a background `fill` image, and the least height it may have. */
+const WIX_FILL_FRAME_MAX_EDGE = 1920;
 
-const WIX_FILL_FRAME = /^(https:\/\/static\.wixstatic\.com\/media\/[^/?#]+\/v1\/fill\/)([^/?#]+)\/([^/?#]+)$/;
+const WIX_FILL_FRAME = /^(https:\/\/static\.wixstatic\.com\/media\/[^/?#]+\/v1\/)fill\/([^/?#]+)\/([^/?#]+)$/;
 const WIX_FILL_RENDITION = /^https:\/\/static\.wixstatic\.com\/media\/([^/?#]+)\/v1\/fill\/w_(\d+),h_(\d+)[,/]/;
 
 /**
@@ -303,7 +303,7 @@ const WIX_FILL_RENDITION = /^https:\/\/static\.wixstatic\.com\/media\/([^/?#]+)\
  * image is not such a crop.
  *
  * A `<wow-image>` that declares `displayMode: fill` on the host itself is a
- * container background: Wix re-requests a centred cover crop of the original
+ * container background: Wix re-requests a cover crop of the original
  * sized to the box at every width, so the captured file holds only the part
  * of the original visible at the capture viewport (`w_738,h_658` of a
  * 1920x1280 original at 390). At a width whose box has another aspect the
@@ -326,9 +326,13 @@ const WIX_FILL_RENDITION = /^https:\/\/static\.wixstatic\.com\/media\/([^/?#]+)\
  * the same way, 701x793 served at 390 and 768x455 at 768, so it gets the
  * whole frame as well (#2526).
  *
- * Only the centred cover of the whole box is that rendering, so a declared
- * crop, an off-centre focal point or alignment, a responsive candidate list
- * or any other fit leaves the image as captured.
+ * An aligned background (`alignType: top`) is the same cover from another
+ * edge: Wix crops from that edge and writes it as the image's
+ * `object-position`, which places the whole frame just as it places the crop.
+ *
+ * Only that cover of the whole box is the rendering, so a declared crop, an
+ * off-centre focal point, a position that is not the declared alignment, a
+ * responsive candidate list or any other fit leaves the image as captured.
  */
 export function wixFillFrameSource( imageInfo: string, image: { src: string; style: string; srcset?: string | null }, host: { responsive?: boolean } = {} ): string | null {
 	if ( image.srcset ) return null;
@@ -345,7 +349,8 @@ export function wixFillFrameSource( imageInfo: string, image: { src: string; sty
 	const background = info.displayMode === 'fill' && ( data.displayMode === undefined || data.displayMode === 'fill' );
 	const component = host.responsive === true && info.displayMode === undefined && data.displayMode === 'fill';
 	if ( ! background && ! component ) return null;
-	if ( info.alignType !== undefined && info.alignType !== 'center' ) return null;
+	const alignType = info.alignType ?? 'center';
+	if ( typeof alignType !== 'string' || ! Object.hasOwn( OBJECT_POSITION, alignType ) ) return null;
 	if ( data.crop !== undefined ) return null;
 	const focus = data.focalPoint;
 	if ( focus !== undefined && focus !== null && ( Number( focus.x ) !== 50 || Number( focus.y ) !== 50 ) ) return null;
@@ -359,7 +364,9 @@ export function wixFillFrameSource( imageInfo: string, image: { src: string; sty
 	const boxHeight = declarations.get( 'height' );
 	if ( declarations.get( 'object-fit' ) !== 'cover' || declarations.get( 'width' ) !== '100%' ) return null;
 	if ( ! ( boxHeight !== undefined && WIX_FILL_BOX_HEIGHT.test( boxHeight ) ) && ! ( component && boxHeight === undefined ) ) return null;
-	if ( ! [ undefined, 'center', 'center center', '50% 50%' ].includes( declarations.get( 'object-position' ) ) ) return null;
+	const position = declarations.get( 'object-position' );
+	const centred = alignType === 'center' && [ undefined, 'center', 'center center' ].includes( position );
+	if ( ! centred && position !== OBJECT_POSITION[ alignType ] ) return null;
 	const rendition = WIX_FILL_RENDITION.exec( image.src );
 	if ( ! rendition ) return null;
 	let renditionUri: string;
@@ -375,16 +382,21 @@ export function wixFillFrameSource( imageInfo: string, image: { src: string; sty
 	if ( Math.abs( renditionAspect / aspect - 1 ) <= 0.01 ) return null;
 	const frame = WIX_FILL_FRAME.exec( image.src );
 	if ( ! frame ) return null;
-	const frameWidth = Math.max( 1, Math.round( Math.min( width, WIX_FILL_FRAME_MAX_WIDTH ) ) );
-	const frameHeight = Math.max( 1, Math.round( frameWidth / aspect ) );
-	// The rendition's own parameters, sized to the original's aspect. Wix
+	const frameWidth = WIX_FILL_FRAME_MAX_EDGE;
+	// A `fit` scales the whole file into these bounds and never crops it. The
+	// declared size cannot say what the whole file is: a photo swapped into a
+	// template keeps the size of the picture it replaced (1100x702 declared for
+	// a 679x291 file), and a `fill` of that size is one more crop. Bounds, not a
+	// size: a portrait keeps its full width.
+	const frameHeight = Math.max( WIX_FILL_FRAME_MAX_EDGE, Math.round( frameWidth / aspect ) );
+	// The rendition's own parameters within those bounds. Wix
 	// negotiates `enc_auto` with the request's Accept header, and media
 	// acquisition asks for any type, which returns the original PNG at full
 	// size; the file name's extension fixes the encoding instead.
 	const params = frame[ 2 ]!.split( ',' )
 		.filter( param => ! /^(?:w_|h_|enc_)/.test( param ) && param !== 'quality_auto' );
 	const file = /\.[a-z0-9]+$/i.test( frame[ 3 ]! ) ? frame[ 3 ]!.replace( /\.[a-z0-9]+$/i, '.avif' ) : `${ frame[ 3 ] }.avif`;
-	return `${ frame[ 1 ] }${ [ `w_${ frameWidth }`, `h_${ frameHeight }`, ...params ].join( ',' ) }/${ file }`;
+	return `${ frame[ 1 ] }fit/${ [ `w_${ frameWidth }`, `h_${ frameHeight }`, ...params ].join( ',' ) }/${ file }`;
 }
 
 // The `<img>` directly inside the host, or inside a `<picture>` with no

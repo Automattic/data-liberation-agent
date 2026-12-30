@@ -60,6 +60,7 @@ import {
 	missingOnlyUnread,
 	type LayoutObservation,
 	type ViewportScore,
+	normalizeImageKey,
 } from './score.js';
 import { CANDIDATE_MOTION_SCHEMA, COMPARE_OVERLAYS_SCHEMA, FIDELITY_REFERENCE_SCHEMA, SOURCE_INTERACTIVITY_SCHEMA } from '../diagnostics/schemas.js';
 
@@ -264,6 +265,23 @@ interface CaptureReceipt {
 	websiteRoot?: string;
 	routes?: Array< { url?: string; path?: string; documentSelection?: { kind: string }; accessGate?: unknown } >;
 	duplicateRoutes?: Array< { url?: string; canonicalUrl?: string; path?: string } >;
+	assets?: Array< { kind?: string; path?: string; source_urls?: string[] } >;
+}
+
+/**
+ * The export saves images with equal bytes once, under one of their names.
+ * Path in the copy → every normalized source name of that file, for the files
+ * that have more than one.
+ */
+export function mergedImageNames( receipt: CaptureReceipt ): Map< string, string[] > {
+	const websiteRoot = `${ ( receipt.websiteRoot ?? 'website' ).replace( /\\/g, '/' ).replace( /\/*$/, '' ) }/`;
+	const merged = new Map< string, string[] >();
+	for ( const asset of receipt.assets ?? [] ) {
+		if ( asset?.kind !== 'image' || ! asset.path?.startsWith( websiteRoot ) ) continue;
+		const names = [ ...new Set( ( asset.source_urls ?? [] ).map( normalizeImageKey ).filter( name => name && ! /^(?:data|blob):/.test( name ) ) ) ];
+		if ( names.length > 1 ) merged.set( new URL( `/${ asset.path.slice( websiteRoot.length ) }`, 'http://copy.invalid' ).pathname, names );
+	}
+	return merged;
 }
 
 /**
@@ -375,6 +393,8 @@ export async function observePage(
 		routeChecks?: { checks: InternalRouteChecks; identity: string };
 		/** Runs once the document is stable, before cleanup and overlay dismissal: where capture marks the initial pose. */
 		onStable?: () => Promise<void>;
+		/** Source names of the copy's merged image files; see {@link mergedImageNames}. */
+		mergedImageNames?: ReadonlyMap<string, readonly string[]>;
 	} = {}
 ): Promise< LayoutObservation > {
 	const requests: Array<{ url: string; image: boolean }> = [];
@@ -521,7 +541,7 @@ export async function observePage(
 			drawnTextChars: decisions.drawnTextChars,
 			widestImage: measured.widestImage,
 			layoutWidestImage: decisions.layoutWidestImage,
-			images: observedImages( measured.images ),
+			images: observedImages( measured.images, measurement.mergedImageNames ),
 			socialIcons: decisions.socialIcons,
 			menuButtons: decisions.menuButtons,
 			backgrounds: measured.backgrounds,
@@ -1067,6 +1087,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 	const candidateRoutes = candidateRouteMap( options, sources );
 	// The source adapter names the components pixel regions are attributed to.
 	const regionLabel = findAdapter( receipt.source?.platform ?? '' )?.liberation?.regionLabel;
+	const mergedNames = mergedImageNames( receipt );
 	let widths = options.widths ?? [ ...REFERENCE_WIDTHS ];
 	const states = options.states ?? [ 'baseline' ];
 	const selfConsistency = checkSelfConsistency( websiteDir, routeFiles( receipt ) );
@@ -1251,7 +1272,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					const settleMs = options.settleMs ?? 800;
 					const excludedMotion = ( entry.readiness.diagnostics ?? [] ).filter( diagnostic => diagnostic.startsWith( 'source perpetual motion excluded: ' ) ).map( diagnostic => diagnostic.slice( 'source perpetual motion excluded: '.length ) );
 					const measure = async ( url: string, target = page, onBaseline?: () => Promise<void> ): Promise<LayoutObservation> => {
-						return observePage( target, url, viewport, settleMs, new URL( url ).origin, undefined, onBaseline, true, false, { runtimeEmoji, navigate: true, visitCssEntrances: 'replay', routeChecks: { checks: routeChecks, identity: JSON.stringify( [ entry.context, entry.userAgent, entry.browserProfile ] ) } } );
+						return observePage( target, url, viewport, settleMs, new URL( url ).origin, undefined, onBaseline, true, false, { runtimeEmoji, navigate: true, visitCssEntrances: 'replay', routeChecks: { checks: routeChecks, identity: JSON.stringify( [ entry.context, entry.userAgent, entry.browserProfile ] ) }, ...( stage === 'capture' ? { mergedImageNames: mergedNames } : {} ) } );
 					};
 					if ( stage === 'materialization' ) {
 						const cellKey = observations?.key( { route, sourceUrl: entry.sourceUrl, profile: entry.profile ?? entry.device, state, viewport, contextOptions, settleMs, runtimeEmoji } );
@@ -1286,7 +1307,8 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					const candidateFullPage = sourceFullPage ? await captureFullPageRaster( page, excludedMotion, entry.browserProfile.isMobile && entry.fullPageDeviceLayout, reduction ) : undefined;
 					const candidatePng = candidateFullPage?.png ?? ( options.screenshots ? await captureViewportScreenshot( page ) : undefined );
 					const pixelsUnmeasured = unpainted ? 'Full-page pixels unmeasured: this older reference may be missing parts of a page this tall; capture the source again to compare them'
-						: candidateFullPage && candidateFullPage.reduction !== reduction ? `Full-page pixels unmeasured: the candidate could not be rastered at the reference's density (reduced ${ candidateFullPage.reduction }x, reference ${ reduction }x)` : undefined;
+						: candidateFullPage && candidateFullPage.reduction !== reduction ? `Full-page pixels unmeasured: the candidate could not be rastered at the reference's density (reduced ${ candidateFullPage.reduction }x, reference ${ reduction }x)`
+						: candidateFullPage?.lateVideos.length ? `Full-page pixels unmeasured: video still loading: ${ candidateFullPage.lateVideos.join( ', ' ) }` : undefined;
 					const pixelFailures = candidateFullPage && ! pixelsUnmeasured ? await attributedPixelRegionFailures( page, sourcePng, candidateFullPage.png, regionLabel ) : [];
 					const checked = await runFidelityChecks( { ...attribution, sourceUrl: stage === 'capture' ? `frozen:${ entries[0]!.observation!.path }` : local, candidateUrl: candidate, source, candidate: liberated, evidenceDir } );
 					// The foreign document is outside scope, but authored links to the
@@ -1318,7 +1340,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 						checked.notes.push( 'score' in pixels ? `pixel evidence → ${ pixels.diffPath }` : pixels.error );
 					}
 					score = { ...attribution, source, liberated, pass: ! checked.failures.length, failures: checked.failures, notes: checked.notes };
-					return { score, ...( pixelsUnmeasured ? { pending: { ...attribution, reason: pixelsUnmeasured, evidence: 'pixels' as const } } : {} ) };
+					return { score, ...( pixelsUnmeasured ? { pending: { ...attribution, reason: pixelsUnmeasured, evidence: 'pixels' as const } } : {} ), ...( candidateFullPage?.lateVideos.length ? { lateVideo: true } : {} ) };
 				} finally { await page.context().close(); }
 			} catch ( error ) { return { score, pending: { ...attribution, reason: String( error ) } }; }
 		};
@@ -1326,13 +1348,13 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 		// A busy machine can leave an image undecoded or part of a page unpainted
 		// in one load. Check failed cells again, alone: only what a second load
 		// shows too is a difference. Many failures are no accident of one load.
-		const failed = cellResults.flatMap( ( result, index ) => result.score?.pass === false ? [ index ] : [] );
+		const failed = cellResults.flatMap( ( result, index ) => result.score?.pass === false || 'lateVideo' in result ? [ index ] : [] );
 		if ( failed.length <= MAX_RECHECKED_CELLS ) for ( const index of failed ) {
 			const first = cellResults[ index ]!.score!;
 			options.log?.( `[compare] ${ stage } ${ first.route } @ ${ first.viewport }px failed; checking it again` );
 			const again = await checkCell( required[ index ]! );
 			if ( ! again.score || again.pending ) continue;
-			if ( again.score.pass ) again.score.notes.push( `failed once, not on a second load: ${ first.failures.join( '; ' ) }` );
+			if ( again.score.pass ) again.score.notes.push( `failed once, not on a second load: ${ first.failures.join( '; ' ) || cellResults[ index ]!.pending!.reason }` );
 			cellResults[ index ] = again;
 		}
 		// Publication is input-ordered, never completion-ordered. Every cell catches

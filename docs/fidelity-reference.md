@@ -43,6 +43,12 @@ refused are also listed in `diagnostics.json` `referenceDiagnostics` with code
 measuring parity against the interstitial. They are not retried: re-requesting
 a challenge immediately does not clear it.
 
+A frame the adapter declares in `contentFrameSelectors` is exported as its
+content, not as an iframe. A cell's document holds the same content, read from
+the frame in that cell's own page, never from the export. A frame that cell
+cannot read stays an iframe, and the cell records a `content_frame_unproven`
+diagnostic, so the difference from the export stays visible.
+
 ## Deferred reference stage
 
 Without `--reference-sample`, capture keeps reference cells off its critical
@@ -319,6 +325,9 @@ scaled into a wide window brings every region into view. Settling awaits in-flig
 finite document-timeline effects, including effects they chain, while paused
 viewport-pending entrances wait for their own trigger. A bounded visit to still-pending
 CSS entrance targets covers intersection thresholds the coarse sweep can miss.
+A prompt the source shows for a moment inside a fixed surface (a timed bubble beside
+a chat launcher) is frozen closed: the page has to be seen closing it by itself, within
+eight seconds, and later cells reuse that answer. A part that stays shown is kept.
 When the frozen source still cannot reveal an entrance, the pending report names
 that element and the missing evidence once per route/profile/state, listing all
 `affectedViewports` without dropping any required cells from coverage.

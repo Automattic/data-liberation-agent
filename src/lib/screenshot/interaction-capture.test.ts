@@ -1942,6 +1942,11 @@ it.skipIf( skipBrowserTests )( 'opens the menus a hurried probe never pressed as
 		const buttons = [ ...document.querySelectorAll( 'button' ) ];
 		for ( const button of buttons ) button.onclick = () => toggle( button, button.getAttribute( 'aria-expanded' ) !== 'true' );
 		onkeydown = event => { if ( event.key === 'Escape' ) for ( const button of buttons ) toggle( button, false ); };</script>` );
+	// A capture's baseline numbers every element, and leaves empty attributes behind, before the probes run.
+	await page.evaluate( () => document.querySelectorAll( 'body *' ).forEach( ( element, index ) => {
+		element.setAttribute( 'data-blocks-engine-node-id', `n${ index }` );
+		if ( element.matches( '#m-two li' ) ) element.setAttribute( 'style', '' );
+	} ) );
 	const state = createPostBaselineState();
 	const { states } = await captureTriggeredDialogs( page, 'https://example.com/', { popupTriggers: state.popupTriggers } );
 	expect( states.map( item => item.status ) ).toEqual( Array( 5 ).fill( 'captured' ) );
