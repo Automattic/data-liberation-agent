@@ -70,6 +70,7 @@ describe.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('data-liberation <url> 
       complete: true,
       entrypointCaptured: true,
       missingRoutes: [],
+      missingRoutesTotal: 0,
       routesCaptured: 2,
       routesSkipped: 0,
       routesFailed: 0,
@@ -101,7 +102,7 @@ describe.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('data-liberation <url> 
       const result = await runCli(['https://example.invalid/', '--json', flag]);
       expect(result.code).toBe(1);
       expect(result.stdout).toBe('');
-      expect(JSON.parse(result.stderr.trim())).toEqual({ error: expect.stringContaining(`--json cannot be combined with ${flag}`) });
+      expect(JSON.parse(result.stderr.trimEnd().split('\n').at(-1)!)).toEqual({ error: expect.stringContaining(`--json cannot be combined with ${flag}`) });
     }
   }, 60_000);
 });

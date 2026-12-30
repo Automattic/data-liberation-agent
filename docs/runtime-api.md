@@ -39,6 +39,7 @@ The CLI runs capture, export and the media stage (unless `--defer-media`), then 
   "complete": false,
   "entrypointCaptured": true,
   "missingRoutes": [{ "url": "https://example.com/shop", "code": "route_capture_failed", "reason": "…" }],
+  "missingRoutesTotal": 1,
   "routesDiscovered": 12,
   "routesCaptured": 10,
   "routesSkipped": 0,
@@ -48,7 +49,7 @@ The CLI runs capture, export and the media stage (unless `--defer-media`), then 
 }
 ```
 
-`complete`, `entrypointCaptured` and `missingRoutes` are the [usable partial capture](../README.md#usable-partial-captures) verdict; route counts match `captureWebsite`'s `summary` (`routesSkipped` counts pages reused with `--resume`, `routesOmitted` routes the route budget left out). `media` holds the media queue totals and is present only when the media stage ran (queued media existed and `--defer-media` was not set). A host imports any result with `entrypointCaptured: true` and reports `missingRoutes`; it need not re-derive the verdict from the receipt.
+`complete`, `entrypointCaptured` and `missingRoutes` are the [usable partial capture](../README.md#usable-partial-captures) verdict; route counts match `captureWebsite`'s `summary` (`routesSkipped` counts pages reused with `--resume`, `routesOmitted` routes the route budget left out). `media` holds the media queue totals and is present only when the media stage ran (queued media existed and `--defer-media` was not set). A host imports any result with `entrypointCaptured: true`; it need not re-derive the verdict from the receipt. `missingRoutesTotal` is the full count. The CLI shows the first `missingRoutes` that fit in a 256 KiB JSON array, including when those fields are returned in entrypoint failure evidence. The capture receipt retains the full list of missing routes.
 
 **Exit codes.**
 
@@ -56,6 +57,8 @@ The CLI runs capture, export and the media stage (unless `--defer-media`), then 
 | --- | --- | --- |
 | `0` | the result object | An importable capture: the entrypoint was captured. `complete` may be `false`. |
 | `1` | empty | No importable capture, or invalid usage. The last stderr line is `{"error": "…", "code": "…", "evidence": {…}}`; `code` and `evidence` are present when the failure has them. A missing entrypoint is `code: "entrypoint_not_captured"` with `evidence.sourceUrl` and `evidence.cause`; a refused source is `source_blocked_client`; a blank source is `source_has_no_content`. |
+
+Unexpected failures, including otherwise unhandled exceptions and rejections, use the same last-line error format. A stack trace, when available for an error without a stable `code`, precedes that line.
 
 **Entrypoint failure causes.** Group `entrypoint_not_captured` failures by `evidence.cause`, not by the human-readable `error` message. The values are `security_service_rejection`, `login_required` (HTTP 401), `sign_in_page` (a rendered sign-in gate), `http_forbidden`, `http_not_found`, `http_server_error`, `non_html`, `dns_failure`, `connection_refused`, `connection_dropped`, `certificate_error`, `timeout`, and `unknown`. An unrecognized or unrecorded reason is `unknown`.
 
