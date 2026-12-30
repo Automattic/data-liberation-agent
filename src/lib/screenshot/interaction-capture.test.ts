@@ -1862,6 +1862,19 @@ it.skipIf( skipBrowserTests )( 'records form dropdowns before other popups and n
 	expect( popupTriggers.map( trigger => trigger.id ) ).toEqual( [ 'size', 'colour', 'offer' ] );
 }, 30_000 );
 
+it.skipIf( skipBrowserTests )( 'records every dropdown of a long form', async ( { newPage } ) => {
+	const page = await newPage( { viewport: { width: 1280, height: 1200 } } );
+	const ids = Array.from( { length: 10 }, ( _, index ) => `field-${ index }` );
+	await page.setContent( `<main><form>${ ids.map( id => `<button type="button" id="${ id }" role="combobox" style="display:block">Choose</button>` ).join( '' ) }</form></main>
+		<script>const close=()=>document.querySelector('[data-open]')?.remove();
+		document.querySelectorAll('button').forEach(button=>button.onclick=()=>{close();document.body.insertAdjacentHTML('beforeend','<div data-open role="listbox"><div role="option">'+button.id+'</div></div>')});
+		document.onkeydown=event=>{if(event.key==='Escape')close()};</script>` );
+	const popupTriggers: CapturedDialogInteraction[ 'trigger' ][] = [];
+	const { states } = await captureTriggeredDialogs( page, 'https://example.com/', { popupTriggers } );
+	expect( states.map( state => [ state.trigger.id, state.status ] ) ).toEqual( ids.map( id => [ id, 'captured' ] ) );
+	expect( popupTriggers.map( trigger => trigger.id ) ).toEqual( ids );
+}, 60_000 );
+
 // One popup, four openers. The first loses the click that loads its handler, the
 // second's fields arrive after the panel's first paint, the third's never do,
 // and the fourth declares the popup but is bound to nothing.

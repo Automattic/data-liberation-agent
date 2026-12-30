@@ -623,7 +623,7 @@ describe.skipIf(!!process.env.SKIP_BROWSER_TESTS || !existsSync(chromium.executa
 		});
 		await new Promise<void>(resolve => source.listen(0, '127.0.0.1', resolve));
 		const origin = `http://127.0.0.1:${(source.address() as {port: number}).port}`;
-		const bloggerScope = bloggerAdapter.routeScope!(origin);
+		const bloggerScope = bloggerAdapter.routeScope!(origin)!;
 		const routeScope = {...bloggerScope, ignoredQueryParams: [...(bloggerScope.ignoredQueryParams ?? []), 'source']};
 		mkdirSync(join(process.cwd(), '.tmp-test'), {recursive: true});
 		const directory = mkdtempSync(join(process.cwd(), '.tmp-test', 'tracking-frontier-'));
