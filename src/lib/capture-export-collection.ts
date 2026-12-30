@@ -480,7 +480,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 	rawDesktopHtml = resolveDocumentReferences(markFrames( rawDesktopHtml, 'desktop' ), entry.documents?.desktop?.url ?? url, entry.documents?.desktop?.baseUrl, documentReferences);
 	// A builder's own logo is not the site's icon; owner-uploaded icons stay.
 	rawDesktopHtml = withoutPlatformDefaultIcons(rawDesktopHtml, entry.documents?.desktop?.url ?? url);
-	// Each profile's scripted links take the destinations observed in that profile.
+	// Apply each profile's own observed scripted destinations and button actions.
 	rawDesktopHtml = lowerScriptedLinks(rawDesktopHtml, entry.scriptedLinks?.desktop);
 	rawDesktopHtml = withRecordedEntranceStartup(outputDir, url, 'desktop', rawDesktopHtml);
 	const sourceInteractivity = inspectSourceInteractivity( rawDesktopHtml, url, outputDir, resourceManifest );

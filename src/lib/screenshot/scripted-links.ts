@@ -1,13 +1,13 @@
 // src/lib/screenshot/scripted-links.ts
 //
 // Scripted links: href-less role=link targets that navigate, and plain buttons
-// that only open an HTTP(S) window. The copy
-// keeps the element but loses the handler, so capture observes where each one
-// goes and export lowers it to a native `<a href>` (#1465).
+// that open an HTTP(S) window, copy text or print. The copy loses the handler,
+// so export lowers observed destinations to native `<a href>` elements (#1465)
+// and records clipboard and print actions on the original buttons.
 //
 // Two steps, split around the baseline serialization:
 //
-//   1. `stampScriptedLinkCandidates` numbers every candidate in document order
+//   1. `stampScriptedLinkCandidates` numbers bounded candidates
 //      before the initial document is serialized, so the stamp travels in the
 //      captured HTML.
 //   2. `probeScriptedLinks` runs after every baseline artifact, like the other
@@ -35,6 +35,7 @@ import { PORTABLE_WIDGET_OWNERSHIP_SOURCE } from './portable-widget-ownership.js
 
 /** Stamp naming a candidate in the captured document; on a lowered anchor, its original tag. */
 export const SCRIPTED_LINK_ATTRIBUTE = 'data-blocks-engine-capture-scripted-link';
+const SCRIPTED_ACTION_ATTRIBUTE = 'data-blocks-engine-capture-action';
 /** Candidates probed per route profile; the rest are reported unresolved. */
 export const SCRIPTED_LINK_LIMIT = 48;
 /** Upper bound on one profile's probe, before route-deadline scaling. */
@@ -63,6 +64,16 @@ export type ScriptedLinkUnresolvedReason =
 	| 'budget'
 	| 'unsupported';
 
+type ScriptedButtonAction = { kind: 'copy-page-address' | 'print' } | { kind: 'copy-text'; text: string };
+
+function normalizedAddress( value: string ): string | undefined {
+	const url = URL.parse( value );
+	if ( ! url || ! /^https?:$/.test( url.protocol ) ) return undefined;
+	url.hash = '';
+	url.pathname = url.pathname.replace( /\/$/, '' );
+	return url.href.replace( /%[a-f\d]{2}/gi, token => token.toUpperCase() );
+}
+
 /** One profile's observations, recorded on the manifest entry under its profile id. */
 export interface ScriptedLinkEvidence {
 	candidates: number;
@@ -70,6 +81,8 @@ export interface ScriptedLinkEvidence {
 	unresolved: number;
 	/** Stamp index → absolute destination observed for that element. */
 	links: Record< string, string >;
+	/** Stamp index → observed action on a button. */
+	actions?: Record< string, ScriptedButtonAction >;
 	/** Subset of links whose activation opened a separate window. */
 	newWindows?: string[];
 	/** Stamp index → resting button styles that a change of tag would lose. */
@@ -138,6 +151,38 @@ export async function stampScriptedLinkCandidates( page: Page, timeoutMs = 5_000
 				if ( ! kept.has( stamped ) ) stamped.removeAttribute( attribute );
 			}
 			const buttons = new Set( known.filter( value => value.startsWith( 'button|' ) ) );
+			const plainButtons = candidates.filter( element => element.localName === 'button' );
+			if ( plainButtons.length > buttonLimit ) {
+				const identity = ( element: Element ) => [ element.id, element.className, element.getAttribute( 'aria-label' ), element.getAttribute( 'title' ),
+					...( element.getAttribute( 'aria-labelledby' ) ?? '' ).split( /\s+/ ).map( id => document.getElementById( id )?.textContent ),
+				].join( ' ' );
+				const share = /(?:^|[^a-z])shar(?:es?|ing)(?:[^a-z]|$)/i;
+				const groups = new Map< Element, Element[] >();
+				for ( const button of plainButtons ) {
+					for ( let group = button.parentElement; group && group !== document.body; group = group.parentElement ) {
+						const members = groups.get( group ) ?? [];
+						members.push( button );
+						groups.set( group, members );
+					}
+				}
+				const shareButtons = new Set< Element >();
+				const iconRowButtons = new Set< Element >();
+				for ( const [ group, members ] of groups ) {
+					if ( members.length < 2 || members.length > buttonLimit ) continue;
+					if ( share.test( identity( group ) ) || members.some( button => share.test( `${ identity( button ) } ${ button.textContent }` ) ) ) {
+						for ( const button of members ) shareButtons.add( button );
+					} else if ( members.length >= 3 && members.every( button => ! button.textContent?.trim() && button.querySelector( 'svg,img' ) ) ) {
+						// Icon rows can have localized labels or no group name.
+						for ( const button of members ) iconRowButtons.add( button );
+					}
+				}
+				// Rank within the button slots; keep role=link slots unchanged.
+				const priority = ( button: Element ) => shareButtons.has( button ) ? 3 : iconRowButtons.has( button ) ? 2
+					: Number( /(?:^|[^a-z])(?:copy|print|shares?|sharing)(?:[^a-z]|$)/i.test( `${ identity( button ) } ${ button.textContent }` ) );
+				plainButtons.sort( ( a, b ) => priority( b ) - priority( a ) );
+				let next = 0;
+				for ( let i = 0; i < candidates.length; i++ ) if ( candidates[ i ].localName === 'button' ) candidates[ i ] = plainButtons[ next++ ];
+			}
 			for ( const element of candidates ) {
 				if ( kept.has( element ) ) continue;
 				const value = signature( element );
@@ -158,8 +203,8 @@ export async function stampScriptedLinkCandidates( page: Page, timeoutMs = 5_000
 }
 
 /**
- * Observe same-origin route changes and popup-only activations without leaving
- * the document or opening a window. Buttons are never lowered for an in-page
+ * Observe same-origin route changes, popup-only activations, and standalone
+ * clipboard and print actions without performing them. Buttons are never lowered for an in-page
  * navigation. Bounded by `budgetMs`; unvisited candidates report `budget`.
  */
 export async function probeScriptedLinks( page: Page, signatures: readonly string[], budgetMs = SCRIPTED_LINK_BUDGET_MS, skip?: string ): Promise< ScriptedLinkEvidence > {
@@ -175,6 +220,7 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 		type NavigateEvent = Event & { navigationType?: string; destination?: { url: string; sameDocument?: boolean } };
 		const navigation = ( window as unknown as { navigation?: EventTarget } ).navigation;
 		const links: Record< string, string > = {};
+		const buttonActions: Record< string, { copied: string } | { print: true } > = {};
 		const reasons: Record< string, number > = {};
 		const newWindows: string[] = [];
 		const buttonStyles: Record< string, string > = {};
@@ -215,7 +261,16 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 		let popupUrl: string | undefined;
 		let pageEffect = false;
 		let activation = 0;
+		let blockedAction = false;
+		let prints = 0;
+		let writes: Array< { text?: string } > = [];
 		const markEffect = () => { if ( armed ) pageEffect = true; };
+		const blockAction = () => { if ( armed ) blockedAction = pageEffect = true; };
+		const recordWrite = ( text?: string ) => {
+			const write = { text };
+			if ( armed ) { writes.push( write ); markEffect(); }
+			return write;
+		};
 		const onNavigate = ( event: Event ) => {
 			const navigate = event as NavigateEvent;
 			// A router saving state on the current entry (scroll restoration)
@@ -258,20 +313,45 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 				focus() {}, close: markEffect, closed: false, opener: null,
 				document: { open: markEffect, write: markEffect, writeln: markEffect, close: markEffect } };
 		};
-		const stopSubmit = ( event: Event ) => { markEffect(); event.preventDefault(); };
+		const stopSubmit = ( event: Event ) => { blockAction(); event.preventDefault(); };
+		const shownDialogs = () => Array.from( document.querySelectorAll( 'dialog[open],[role="dialog"],[role="alertdialog"]' ) ).filter( element => element.checkVisibility( { visibilityProperty: true } ) );
+		const selectedText = () => {
+			const field = document.activeElement;
+			if ( field instanceof HTMLInputElement && field.type === 'password' ) return undefined;
+			if ( field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement ) {
+				const { selectionStart, selectionEnd, value } = field;
+				return selectionStart !== null && selectionEnd !== null && selectionStart !== selectionEnd ? value.slice( selectionStart, selectionEnd ) : value;
+			}
+			return document.getSelection()?.toString();
+		};
 		const trapEffects = () => {
 			const traps = [
-				trap( window, 'alert', markEffect ), trap( window, 'confirm', () => { markEffect(); return false; } ),
-				trap( window, 'prompt', () => { markEffect(); return null; } ), trap( window, 'print', markEffect ),
-				trap( HTMLFormElement.prototype, 'submit', markEffect ),
+				trap( window, 'alert', blockAction ), trap( window, 'confirm', () => { blockAction(); return false; } ),
+				trap( window, 'prompt', () => { blockAction(); return null; } ),
+				trap( window, 'print', () => { if ( armed ) prints++; markEffect(); } ),
+				trap( HTMLFormElement.prototype, 'submit', blockAction ),
+				...( [ 'show', 'showModal' ] as const ).map( name => {
+					const show = HTMLDialogElement.prototype[ name ];
+					return trap( HTMLDialogElement.prototype, name, function ( this: HTMLDialogElement ) { blockAction(); show.call( this ); } );
+				} ),
 				trap( document, 'execCommand', ( ...args: Parameters< Document['execCommand'] > ) => {
 					if ( ! /^(copy|cut|paste)$/i.test( args[ 0 ] ) ) return execCommand.apply( document, args );
-					markEffect();
+					if ( armed && /^copy$/i.test( args[ 0 ] ) ) { recordWrite( selectedText() ); return true; }
+					blockAction();
 					return false;
 				} ),
 			];
 			if ( navigator.clipboard ) {
-				for ( const method of [ 'write', 'writeText' ] ) traps.push( trap( navigator.clipboard, method, () => { markEffect(); return Promise.resolve(); } ) );
+				traps.push(
+					trap( navigator.clipboard, 'writeText', async ( text: string ) => { recordWrite( String( text ) ); } ),
+					trap( navigator.clipboard, 'write', async ( items: ClipboardItem[] ) => {
+						const write = recordWrite();
+						const textItems = items.filter( item => item.types.includes( 'text/plain' ) );
+						if ( textItems.length === 1 ) {
+							try { write.text = await ( await textItems[ 0 ].getType( 'text/plain' ) ).text(); } catch { /* No readable plain text. */ }
+						}
+					} ),
+				);
 			}
 			return traps.every( Boolean );
 		};
@@ -335,8 +415,16 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 				windows = 0;
 				popupUrl = undefined;
 				pageEffect = false;
+				blockedAction = false;
+				prints = 0;
+				writes = [];
 				let ownEffect = false;
-				const mutations = new MutationObserver( markEffect );
+				const dialogs = new Set( button ? shownDialogs() : [] );
+				const checkMutations = () => {
+					markEffect();
+					if ( button && shownDialogs().some( dialog => ! dialogs.has( dialog ) ) ) blockAction();
+				};
+				const mutations = new MutationObserver( checkMutations );
 				const focus = document.activeElement;
 				const state = history.state;
 				const scroll = [ scrollX, scrollY ];
@@ -345,11 +433,14 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 				armed = true;
 				try {
 					const until = Math.min( deadline, performance.now() + navigationWaitMs );
-					try { ( element as HTMLElement ).click(); } catch { markEffect(); }
-					if ( mutations.takeRecords().length ) markEffect();
+					try { ( element as HTMLElement ).click(); } catch { blockAction(); }
+					if ( mutations.takeRecords().length ) checkMutations();
 					ownEffect = pageEffect;
-					while ( ! destination && performance.now() < until && ( windows || ! pageEffect || ! button ) ) await sleep( 25 );
-					if ( mutations.takeRecords().length || focus !== document.activeElement || history.state !== state || scroll[ 0 ] !== scrollX || scroll[ 1 ] !== scrollY ) markEffect();
+					// Confirmation can precede an asynchronous clipboard write, and a
+					// navigation can follow one. Keep observing across DOM mutations.
+					while ( ! destination && performance.now() < until ) await sleep( 25 );
+					if ( mutations.takeRecords().length ) checkMutations();
+					if ( focus !== document.activeElement || history.state !== state || scroll[ 0 ] !== scrollX || scroll[ 1 ] !== scrollY ) markEffect();
 				} finally {
 					armed = false;
 					mutations.disconnect();
@@ -358,7 +449,7 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 				// What an earlier press started can still end during this one. A button
 				// that opened an address and changed nothing as it was pressed gets a
 				// second press once the page is quiet.
-				if ( button && windows && pageEffect && ! ownEffect && attempt === 0 && performance.now() + navigationWaitMs + 1_000 < deadline ) {
+				if ( button && windows && pageEffect && ! ownEffect && ! blockedAction && ! writes.length && ! prints && attempt === 0 && performance.now() + navigationWaitMs + 1_000 < deadline ) {
 					await quiet( performance.now() + 1_000 );
 					continue;
 				}
@@ -398,6 +489,10 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 						newWindows.push( key );
 						if ( styles ) buttonStyles[ key ] = styles;
 					}
+				} else if ( button && ! seen && ! blockedAction && location.href === route && writes.length === 1 && writes[ 0 ].text && ! prints ) {
+					buttonActions[ String( index ) ] = { copied: writes[ 0 ].text };
+				} else if ( button && ! seen && ! blockedAction && location.href === route && prints === 1 && ! writes.length ) {
+					buttonActions[ String( index ) ] = { print: true };
 				} else if ( button && ( seen || pageEffect ) ) count( 'page-effect' );
 				else if ( ! seen ) count( 'no-navigation' );
 				else if ( seen.type === 'reload' || seen.type === 'traverse' ) count( 'reload-or-traverse' );
@@ -421,18 +516,26 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 			window.removeEventListener( 'submit', stopSubmit, true );
 			for ( const restoreMethod of undo.reverse() ) restoreMethod();
 		}
-		return { links, reasons, newWindows, buttonStyles };
+		return { links, reasons, newWindows, buttonStyles, buttonActions, route };
 	}, {
 		attribute: SCRIPTED_LINK_ATTRIBUTE, tags: LOWERABLE_TAGS, candidatesSource: CANDIDATES_SOURCE, signatureSource: SIGNATURE_SOURCE,
 		runtimeSource: PORTABLE_WIDGET_OWNERSHIP_SOURCE, skip, signatures: [ ...signatures ], budgetMs, navigationWaitMs: NAVIGATION_WAIT_MS, restoreWaitMs: RESTORE_WAIT_MS,
 	} ), budgetMs + NAVIGATION_WAIT_MS + RESTORE_WAIT_MS + 5_000 ).catch( orElse( undefined ) );
 	if ( ! observed ) return empty( 'budget' );
-	const resolved = Object.keys( observed.links ).length;
+	const here = observed.route && normalizedAddress( observed.route );
+	const actions: Record< string, ScriptedButtonAction > = {};
+	for ( const [ index, action ] of Object.entries( observed.buttonActions ?? {} ) ) {
+		actions[ index ] = 'print' in action ? { kind: 'print' }
+			: here && normalizedAddress( action.copied ) === here ? { kind: 'copy-page-address' }
+				: { kind: 'copy-text', text: action.copied };
+	}
+	const resolved = Object.keys( observed.links ).length + Object.keys( actions ).length;
 	return {
 		candidates: signatures.length,
 		resolved,
 		unresolved: signatures.length - resolved,
 		links: observed.links,
+		...( Object.keys( actions ).length ? { actions } : {} ),
 		...( observed.newWindows?.length ? { newWindows: observed.newWindows } : {} ),
 		...( observed.buttonStyles && Object.keys( observed.buttonStyles ).length ? { buttonStyles: observed.buttonStyles } : {} ),
 		...( Object.keys( observed.reasons ).length ? { reasons: observed.reasons as ScriptedLinkEvidence[ 'reasons' ] } : {} ),
@@ -440,13 +543,13 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 }
 
 /**
- * Lower one profile's resolved candidates to native anchors and drop every
- * other stamp. The anchor keeps the element's attributes, classes and children
+ * Lower one profile's destinations to native anchors, apply observed button
+ * actions in place, and drop stamps not used for anchor styling. The anchor keeps the element's attributes, classes and children
  * except `role`; its original tag stays in the stamp attribute so a
  * zero-specificity rule restores the UA display, colour and decoration the
  * element had, without outranking author CSS.
  */
-export function lowerScriptedLinks( html: string, evidence?: Pick< ScriptedLinkEvidence, 'links' | 'newWindows' | 'buttonStyles' > ): string {
+export function lowerScriptedLinks( html: string, evidence?: Pick< ScriptedLinkEvidence, 'links' | 'newWindows' | 'buttonStyles' | 'actions' > ): string {
 	if ( ! html.includes( SCRIPTED_LINK_ATTRIBUTE ) ) return html;
 	const $ = cheerio.load( html );
 	const lowered = new Set< string >();
@@ -456,6 +559,13 @@ export function lowerScriptedLinks( html: string, evidence?: Pick< ScriptedLinkE
 		const href = evidence?.links[ index ];
 		const newWindow = evidence?.newWindows?.includes( index );
 		const tag = node.tagName.toLowerCase();
+		const action = evidence?.actions?.[ index ];
+		if ( tag === 'button' && action ) {
+			element.removeAttr( SCRIPTED_LINK_ATTRIBUTE );
+			if ( action.kind === 'copy-text' ) element.attr( 'data-clipboard-text', action.text );
+			else element.attr( SCRIPTED_ACTION_ATTRIBUTE, action.kind );
+			return;
+		}
 		if ( ! href || ( tag === 'button' && ! newWindow ) || ! LOWERABLE_TAGS.includes( tag ) || element.parents( 'a[href]' ).length || element.find( 'a[href]' ).length ) {
 			element.removeAttr( SCRIPTED_LINK_ATTRIBUTE );
 			return;
