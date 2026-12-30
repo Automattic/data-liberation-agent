@@ -28,7 +28,7 @@ import { rememberDropdownAncestors, observeDropdownAncestors, verifyDropdownRest
 import { orElse } from '../failure-class.js';
 import { parseCss, projectStylesheet } from '../css-scope.js';
 import { repairShorthandVarCollapse } from './css-shorthand-repair.js';
-import { declaresDialog, declaresOptions, MAX_TRIGGERS_PER_PANEL, sharesPopupBinding } from '../static-dialogs.js';
+import { declaresDialog, declaresOptions, MAX_TRIGGERS_PER_PANEL, sharesPopupBinding, type AnnouncedTrigger } from '../static-dialogs.js';
 import { declaresPopup } from './chrome-reuse-decisions.js';
 import { captureDialogSurface, collectDialogSurfaceFacts, createDialogSurfaceProbe } from './dialog-surface-facts.js';
 import { chooseDialogSurface, dialogDescriptor, slidIntoView } from './dialog-surface-decisions.js';
@@ -805,7 +805,7 @@ async function watchUpload( page: Page, trigger: TriggerDescriptor ) {
 export async function captureTriggeredDialogs(
 	page: Page,
 	sourceUrl: string,
-	options: { skip?: string; disclosedSkip?: string; launcherSkip?: string; navigationSkip?: string; states?: CapturedDialogInteraction[]; popupTriggers?: CapturedDialogInteraction[ 'trigger' ][]; retryUnopened?: boolean; opensElsewhere?: ( trigger: CapturedDialogInteraction[ 'trigger' ] ) => Promise< boolean > } = {}
+	options: { skip?: string; disclosedSkip?: string; launcherSkip?: string; navigationSkip?: string; states?: CapturedDialogInteraction[]; popupTriggers?: AnnouncedTrigger[]; retryUnopened?: boolean; opensElsewhere?: ( trigger: CapturedDialogInteraction[ 'trigger' ] ) => Promise< boolean > } = {}
 ): Promise< InteractionStatesReport > {
 	await ensurePageHelpers(page);
 	const viewport = page.viewportSize() ?? { width: 0, height: 0 };
@@ -1061,7 +1061,11 @@ export async function captureTriggeredDialogs(
 	if ( triggers.length ) await observeSpontaneousPanelChanges( page );
 	const states: CapturedDialogInteraction[] = options.states ?? [];
 	// Announced up front, so a caller whose budget ends early knows which popups it never reached.
-	options.popupTriggers?.push( ...triggers.filter( trigger => declaresDialog( trigger ) || declaresOptions( trigger ) || Object.keys( trigger.dataBindings ).length ).map( triggerRecord ) );
+	if ( options.popupTriggers ) {
+		const menus = await closedMenus( page, triggers );
+		options.popupTriggers.push( ...triggers.filter( trigger => declaresDialog( trigger ) || declaresOptions( trigger ) || Object.keys( trigger.dataBindings ).length || menus[ trigger.probeSelector ] )
+			.map( trigger => ( { ...triggerRecord( trigger ), ...( menus[ trigger.probeSelector ] ? { closedMenu: menus[ trigger.probeSelector ] } : {} ) } ) ) );
+	}
 	const restingPanels: Array< { candidate: number; dialog: NonNullable< CapturedDialogInteraction[ 'dialog' ] > } > = [];
 	// Keep navigation defaults suppressed for the complete popup probe transaction,
 	// including Escape/close-trigger restoration clicks. Source click handlers
@@ -1800,6 +1804,21 @@ async function baselineRulesStyling( page: Page, panelSelector: string ): Promis
 		return [ ...new Set( kept ) ];
 	}, panelSelector ).catch( orElse( [] as string[] ) );
 	return Buffer.byteLength( rules.join( '\n' ) ) <= MAX_DIALOG_HTML_BYTES ? rules : [];
+}
+
+/** The closed menu each trigger names as its own, as it stands before any probe. */
+async function closedMenus( page: Page, triggers: readonly TriggerDescriptor[] ): Promise< Record< string, NonNullable< AnnouncedTrigger[ 'closedMenu' ] > > > {
+	const menus = await page.evaluate( triggers => triggers.flatMap( ( { probeSelector, ariaControls } ) => {
+		const trigger = document.querySelector( probeSelector ), menu = document.getElementById( ariaControls ?? '' );
+		if ( ! menu?.matches( '[role="menu"]' ) || trigger?.getAttribute( 'aria-expanded' ) !== 'false' || ! trigger.hasAttribute( 'aria-haspopup' ) ) return [];
+		const selectorOf = ( node: Element | null ) => node && ( ( globalThis as unknown as { __dlaPanelSelectors?: WeakMap< Element, string > } ).__dlaPanelSelectors?.get( node ) ?? null );
+		const selector = selectorOf( menu ), parentSelector = selectorOf( menu.parentElement );
+		if ( ! selector || ! parentSelector ) return [];
+		let parentDepth = 0;
+		if ( menu.parentElement!.contains( trigger ) ) for ( let node: Element | null = trigger; node !== menu.parentElement; node = node!.parentElement ) parentDepth++;
+		return [ { probeSelector, menu: { selector, html: menu.outerHTML, slot: { parentSelector, parentDepth, beforeSelector: selectorOf( menu.nextElementSibling ) } } } ];
+	} ), triggers.map( ( { probeSelector, ariaControls } ) => ( { probeSelector, ariaControls } ) ) ).catch( orElse( [] ) );
+	return Object.fromEntries( menus.filter( ( { menu } ) => ! boundHtml( menu.html ).truncated ).map( ( { probeSelector, menu } ) => [ probeSelector, menu ] ) );
 }
 
 async function rememberBaselinePanels( page: Page ): Promise< void > {
