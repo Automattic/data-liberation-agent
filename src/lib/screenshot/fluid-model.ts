@@ -202,7 +202,12 @@ function quantizedAffine( samples: readonly GeometrySample[] ): FluidModel | nul
 			return bounded ? Math.min( max, Math.max( min, value ) ) : value;
 		};
 		if ( ! samples.every( sample => predict( sample.viewport ) === sample.value ) ) continue;
-		return { kind: 'affine', slope, intercept, ...( bounded ? { cap: max } : {} ), css: bounded ? `clamp(${ min }px, ${ stepped }, ${ max }px)` : stepped };
+		// The widest sample is a ceiling only where the line would pass it.
+		const capped = bounded && samples.some( sample => Math.floor( slope * sample.viewport + intercept ) > max );
+		return {
+			kind: 'affine', slope, intercept, ...( capped ? { cap: max } : {} ),
+			css: capped ? `clamp(${ min }px, ${ stepped }, ${ max }px)` : bounded ? `max(${ min }px, ${ stepped })` : stepped,
+		};
 	}
 	return null;
 }

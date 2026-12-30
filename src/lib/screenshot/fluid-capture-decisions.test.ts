@@ -228,6 +228,11 @@ describe( 'translationSegments', () => {
 		for ( const width of [ 1300, 1366, 1400, 1440, 1500, 1535, 1536, 1700 ].filter( width => width >= from ) ) expect( Math.abs( at( width ) - offset( width ) ), `x at ${ width }` ).toBeLessThan( 1 );
 	} );
 
+	it( 'does not stop whole-pixel steps at the widest sample', () => {
+		const x = [ 1366, 1440, 1536, 1840, 1920 ].map( viewport => ( { viewport, value: viewport / 2 - 653 } ) );
+		expect( translationSegments( x, flat( x ), [] )[ 0 ]!.model.css ).toBe( 'translate(max(30px, round(down, calc(50vw - 652.5px), 1px)), 20px)' );
+	} );
+
 	it( 'keeps a cap that nothing wider exceeds, or that ends in another layout', () => {
 		const capped = series( { 1200: 600, 1280: 640, 1366: 683, 1440: 700, 1536: 700, 1920: 700 } );
 		expect( translationSegments( capped, flat( capped ), [] ).map( segment => segment.model.css ) ).toEqual( [ 'translate(min(700px, 50vw), 20px)' ] );
