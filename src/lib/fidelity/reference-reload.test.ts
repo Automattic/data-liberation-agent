@@ -107,6 +107,24 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		expect( [ never.entry.document, never.entry.screenshot ] ).toEqual( [ undefined, undefined ] );
 	}, 60_000 );
 
+	// One page (~5s): a frame holds the load open while the page's own script works in
+	// one long task after another, which leaves no request to wait for.
+	it( 'waits while the scripts of an unfinished page keep its main thread busy', async ({ serve, newPage }) => {
+		const { origin } = await serve( ( request, response ) => {
+			if ( request.url === '/frame' ) return; // Never answered.
+			response.setHeader( 'content-type', 'text/html' );
+			response.end( `<iframe src="/frame"></iframe><script>let rounds = 0; const work = () => { const from = performance.now(); while ( performance.now() - from < 200 );
+				if ( ++rounds < 12 ) setTimeout( work ); else document.title = 'built'; }; setTimeout( work );</script>` );
+		} );
+		const page = await newPage();
+		reportReadiness( page, () => {} );
+		await page.goto( origin, { waitUntil: 'domcontentloaded' } );
+		expect( await waitForLateLoad( page, true, new Set() ) ).toBeUndefined();
+		expect( await page.title() ).toBe( 'built' );
+		await page.evaluate( () => { setInterval( () => { const from = performance.now(); while ( performance.now() - from < 200 ); } ); } );
+		expect( await waitForLateLoad( page, true, new Set(), 1_500 ) ).toBe( 'scripts still running' );
+	}, 30_000 );
+
 	// One page (~2s): loads that the page's own layout does not wait for cost nothing here.
 	it( 'does not wait for a load held open by media, a frame or a picture nobody showed', async ({ serve, newPage }) => {
 		const { origin } = await serve( ( request, response ) => {

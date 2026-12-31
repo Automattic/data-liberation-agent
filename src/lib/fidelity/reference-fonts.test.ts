@@ -90,14 +90,14 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 	}, 120_000 );
 
 	// Two loads of one cell plus the 5s bound (~10s).
-	// Three loads of one view (~20s): the frame's font comes 5s late, then never.
+	// Three loads of one view (~25s): the frame's font comes 9s late, then never.
 	it( 'waits for the font of an embedded frame, and refuses the view when it never comes', async ({ serve, newContext }) => {
 		useShortSourceDeadlines( { loadMs: 300, frameFontMs: 15_000 } );
 		mkdirSync( '.tmp-test', { recursive: true } );
 		let answer = true;
 		const { origin } = await serve( ( request, response ) => {
 			if ( request.url === '/square.ttf' ) {
-				if ( answer ) setTimeout( () => { response.writeHead( 200, { 'content-type': 'font/ttf' } ).end( squareFont ); }, 5_000 );
+				if ( answer ) setTimeout( () => { response.writeHead( 200, { 'content-type': 'font/ttf' } ).end( squareFont ); }, 9_000 );
 				return;
 			}
 			response.setHeader( 'content-type', 'text/html' );

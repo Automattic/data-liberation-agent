@@ -975,7 +975,7 @@ export function pendingScripts( page: Page ): string[] {
   return [ ...trafficLedgers.get( page )?.renderActive.keys() ?? [] ].filter( request => request.resourceType() === 'script' ).map( request => recordedRequestUrl( request.url() ) );
 }
 
-/** Continuous time a page must sit idle, with nothing of its own in flight, before an unfinished load stops counting. */
+/** Idle time a page needs, with nothing of its own in flight, before an unfinished load stops counting. */
 const IDLE_LOAD_MS = 1_500;
 
 /**
@@ -1000,25 +1000,34 @@ export async function waitForLateLoad( page: Page, finishes: boolean, shown: Rea
   const started = Date.now();
   const clock = readinessClock( timeoutMs, () => [ ...ledger.renderActive.keys() ].some( sourceRequestHeld ), ledger.activeTime );
   let waited = false;
-  let idleSince: number | undefined;
+  let idleMs = 0;
+  let busyMs = 0;
+  // The page's own clock at the previous read.
+  let since = Infinity;
   let outstanding: string | undefined;
   for ( ;; ) {
-    // A timer that comes back late ran behind the page's own work.
-    const state = await withEvaluateTimeout( page.evaluate( async ( sampleMs ) => {
-      const from = performance.now();
-      if ( sampleMs ) await new Promise( resolve => setTimeout( resolve, sampleMs ) );
+    const sampled = Date.now();
+    // Long tasks, not late timers: a busy host delays timers of an idle page too.
+    const state = await withEvaluateTimeout( page.evaluate( async ( { sampleMs, since } ) => {
+      let busy = false;
+      if ( sampleMs ) {
+        const observer = new PerformanceObserver( list => { busy ||= list.getEntries().some( task => task.startTime + task.duration > since ); } );
+        observer.observe( { type: 'longtask', buffered: true } );
+        await new Promise( resolve => setTimeout( resolve, sampleMs ) );
+        observer.disconnect();
+      }
       const [ navigation ] = performance.getEntriesByType( 'navigation' ) as PerformanceNavigationTiming[];
       return {
         loaded: document.readyState === 'complete',
         // Its reactions to `load` had no quiet period of their own yet.
         justLoaded: Boolean( navigation?.loadEventEnd ) && performance.now() - navigation.loadEventEnd < 500,
-        busy: performance.now() - from - sampleMs > 100,
+        busy, now: performance.now(),
         media: [ ...document.querySelectorAll( 'video,audio' ) ].some( media => ( media as HTMLMediaElement ).networkState === 2 && ( media as HTMLMediaElement ).readyState < 2 ),
         // currentSrc stays empty until bytes arrive, so list every URL such an image may have requested.
         images: [ ...document.images ].flatMap( image => image.complete ? [] : [ image.currentSrc, image.src,
           ...[ image, ...image.closest( 'picture' )?.querySelectorAll( 'source' ) ?? [] ].flatMap( element => [ ...element.srcset.matchAll( /(?:^|,)\s*([^\s,]\S*[^\s,]|[^\s,])/g ) ].map( match => URL.parse( match[ 1 ], document.baseURI )?.href ?? '' ) ) ] ),
       };
-    }, waited ? 100 : 0 ), Math.max( 1_000, clock.remaining() ) ).catch( orElse( null ) );
+    }, { sampleMs: waited ? 100 : 0, since } ), Math.max( 1_000, clock.remaining() ) ).catch( orElse( null ) );
     const inDocument = new Set( state?.images );
     const own = [ ...ledger.renderActive.keys() ].filter( request => {
       if ( ! [ 'script', 'stylesheet', 'font', 'image' ].includes( request.resourceType() ) || inDocument.has( request.url() ) ) return false;
@@ -1027,10 +1036,11 @@ export async function waitForLateLoad( page: Page, finishes: boolean, shown: Rea
     const missing = own.find( request => shown.has( request.url() ) );
     // Nothing answered: the main thread was busy for the whole read.
     const busy = ! state || state.busy;
-    if ( own.length || busy ) idleSince = undefined;
-    else idleSince ??= Date.now();
+    since = state?.now ?? since;
+    if ( busy ) busyMs += Date.now() - sampled;
+    else if ( ! own.length ) idleMs += Date.now() - sampled;
     const building = finishes && ! state?.loaded && ! state?.media &&
-      ( own.length > 0 || ( ! ledger.renderActive.size && ! ledger.pendingMedia.size && ( idleSince === undefined || Date.now() - idleSince < IDLE_LOAD_MS ) ) );
+      ( own.length > 0 || ( ! ledger.renderActive.size && ! ledger.pendingMedia.size && idleMs < IDLE_LOAD_MS ) );
     if ( ! missing && ! building ) {
       waited ||= state?.justLoaded === true;
       break;
@@ -1038,7 +1048,7 @@ export async function waitForLateLoad( page: Page, finishes: boolean, shown: Rea
     waited = true;
     if ( clock.expired() ) {
       // A script or picture another load did not show can be a tracker that never answers.
-      outstanding = missing ? recordedRequestUrl( missing.url() ) : own.length ? undefined : 'scripts still running';
+      outstanding = missing ? recordedRequestUrl( missing.url() ) : own.length || busyMs <= idleMs ? undefined : 'scripts still running';
       break;
     }
   }
