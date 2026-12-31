@@ -76,7 +76,6 @@ export interface TemplateClusterDeferralInput {
 	/** No light render starts after this instant. */
 	deadline?: number;
 	onDeferred?: ( url: string ) => void;
-	reserveDeadline?: () => number | undefined;
 }
 
 /** `variant` is a light render's profile id, or the user agent a server document was requested with. */
@@ -169,8 +168,8 @@ export class TemplateClusterDeferral {
 	}
 
 	/** A member's slot document, memoized: post-capture derivation reuses the check's document. */
-	document( url: string, source: MemberDocumentSource, profile?: RenderProfile, deadline?: number ): Promise< MemberDocument > {
-		return source === 'server' ? this.serverDocument( url ) : this.memoized( documentKey( url, source, profile?.id ), () => this.render( url, profile, deadline ) );
+	document( url: string, source: MemberDocumentSource, profile?: RenderProfile ): Promise< MemberDocument > {
+		return source === 'server' ? this.serverDocument( url ) : this.memoized( documentKey( url, source, profile?.id ), () => this.render( url, profile ) );
 	}
 
 	/** A route's server document, memoized per user agent like every document the check reads. */
@@ -250,7 +249,7 @@ export class TemplateClusterDeferral {
 		const pending = group.members.filter( url => ! this.captured.has( normalizedUrl( url ) ) );
 		const step = ( facts: MemberDeferralFacts ) => decide( TEMPLATE_DECISION_TABLE.deferral.member, facts ).outcome;
 		await mapPool( pending, deferralConcurrency( { rendered: source === 'rendered', rewritesMedia: Boolean( this.input.rewriteDerivedMedia ), governorConcurrency: this.input.governors.forOrigin( this.input.sourceUrl ).concurrency } ), async url => {
-			if ( this.captured.has( normalizedUrl( url ) ) || ( this.input.reserveDeadline?.() ?? Infinity ) <= Date.now() ) return;
+			if ( this.captured.has( normalizedUrl( url ) ) ) return;
 			const member = await this.document( url, source );
 			const media = this.input.rewriteDerivedMedia ? await this.document( url, 'rendered' ) : undefined;
 			const mediaHtml = media && 'html' in media ? media.html : undefined;
@@ -348,7 +347,7 @@ export class TemplateClusterDeferral {
 
 	private async fetch( url: string, userAgent?: string ): Promise< MemberDocument > {
 		try {
-			const response = await fetchTemplateDocument( url, { governors: this.input.governors, deadline: this.input.reserveDeadline ? Math.min( this.input.deadline ?? Infinity, this.input.reserveDeadline() ?? Infinity ) : this.input.deadline, timeoutMs: TEMPLATE_DEFERRAL_LIMITS.requestTimeoutMs, userAgent } );
+			const response = await fetchTemplateDocument( url, { governors: this.input.governors, deadline: this.input.deadline, timeoutMs: TEMPLATE_DEFERRAL_LIMITS.requestTimeoutMs, userAgent } );
 			if ( response.status < 200 || response.status >= 300 ) return { unavailable: `HTTP ${ response.status }` };
 			return { html: response.body.toString( 'utf8' ) };
 		} catch ( error ) {
@@ -363,7 +362,7 @@ export class TemplateClusterDeferral {
 	 * that rewrite server content per member (a gallery counter, a status line
 	 * written from page data), which server HTML cannot carry.
 	 */
-	private async render( url: string, profile?: RenderProfile, workDeadline = Infinity ): Promise< MemberDocument > {
+	private async render( url: string, profile?: RenderProfile ): Promise< MemberDocument > {
 		// A light render loads the member's full runtime and media beside the
 		// browser pass. While the source's throttle episode paces requests,
 		// renders would queue ahead of the browser pass's own navigations, so
@@ -371,9 +370,8 @@ export class TemplateClusterDeferral {
 		// throttled again after recovering) or outlasts the render budget
 		// leaves the members to browser capture.
 		const governor = this.input.governors.forOrigin( this.input.sourceUrl );
-		const limit = Math.min( this.input.deadline ?? Infinity, this.input.reserveDeadline?.() ?? Infinity, workDeadline );
-		const throttled = governor.isPaced && ! this.closing && ! await governor.awaitUnpaced( Math.min( limit, Date.now() + TEMPLATE_DEFERRAL_LIMITS.renderMs ) );
-		const deadline = Math.min( limit, Date.now() + TEMPLATE_DEFERRAL_LIMITS.renderMs );
+		const throttled = governor.isPaced && ! this.closing && ! await governor.awaitUnpaced( Math.min( this.input.deadline ?? Infinity, Date.now() + TEMPLATE_DEFERRAL_LIMITS.renderMs ) );
+		const deadline = Math.min( this.input.deadline ?? Infinity, Date.now() + TEMPLATE_DEFERRAL_LIMITS.renderMs );
 		const admission = decide( TEMPLATE_DECISION_TABLE.deferral.lightRender, { throttled, closing: this.closing, deadlinePassed: deadline <= Date.now() } ).outcome;
 		if ( admission !== 'render' ) return { unavailable: admission };
 		const startedAt = Date.now();

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CAPTURE_TIME_BUDGET_MS } from './route-budget.js';
 import { CAPTURE_BUDGET_DRAIN_MS, CAPTURE_BUDGET_MAX_GRACE_MS, captureTimeBudgetWindow, deriveRouteDeadlineMs, ROUTE_DEADLINE_MIN_MS, RouteDeadlines, RouteTimeBudget, routeProfileTimeoutDiagnostic, routeTimeoutDiagnostic, validateRouteDeadlineMs, validateTimeBudgetMs, type RouteDeadlineAbandonment } from './capture-time-budget.js';
 import { isUsableCapture, missingRoutes } from './capture-usability.js';
+import { planRouteInventory } from './screenshot/route-inventory.js';
 
 describe( 'capture time budget window', () => {
 	it( 'closes admission a grace window before the budget: 25% of it, at most 60s', () => {
@@ -77,6 +78,25 @@ describe( 'RouteTimeBudget', () => {
 		expect( budget.admits( next ) ).toBe( true );
 		now = 25_001;
 		expect( budget.admits( next ) ).toBe( false );
+	} );
+
+	it( 'holds HTTP-acquirable frontier omissions during browser admission', () => {
+		const entry = 'https://example.test/';
+		const now = 31_000;
+		const clock = vi.spyOn( Date, 'now' ).mockReturnValue( now );
+		try {
+			const { routeBudget, frontier } = planRouteInventory( {
+				urls: [ entry ], primaryUrl: entry, timeBudget: captureTimeBudgetWindow( 0, 60_000, 5_000 ),
+				linkedPages: { maxPages: 1 }, acquireFrontierOmissions: true,
+			}, {}, 0 );
+			routeBudget!.start( entry );
+			const next = `${ entry }browser`;
+			expect( routeBudget!.admits( next ) ).toBe( true );
+			expect( frontier!.admit( `${ entry }http`, 1, now ) ).toBe( false );
+			expect( routeBudget!.admits( next ) ).toBe( false );
+		} finally {
+			clock.mockRestore();
+		}
 	} );
 
 	it( 'transfers a deferred member’s reserve when the browser starts it', () => {

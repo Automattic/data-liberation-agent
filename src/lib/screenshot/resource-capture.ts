@@ -565,16 +565,12 @@ export class CapturedResourceStore {
 		// the browser that holds the session. Without it every such asset
 		// 403s, which used to surface as "never captured" rather than an
 		// authentication failure.
-		fetchMedia?: (
+		fetchMedia: (
 			url: string,
 			maxBytes: number,
 			timeoutMs: number
-		) => Promise< SafeFetchResult >,
-		totalByteLimit: number = MAX_CAPTURED_RESOURCE_TOTAL_BYTES,
-		requestSignal?: () => AbortSignal,
-	) {
-		this.fetchMedia = fetchMedia ?? ( ( url, maxBytes, timeoutMs ) => safeFetch( url, {
-				signal: requestSignal?.(),
+		) => Promise< SafeFetchResult > = ( url, maxBytes, timeoutMs ) =>
+			safeFetch( url, {
 				category: 'subresource',
 				attribution: { phase: 'media' },
 				maxBytes,
@@ -590,13 +586,16 @@ export class CapturedResourceStore {
 					const cookie = await sourceSessionCookieHeader( origin );
 					return cookie ? { cookie } : undefined;
 				},
-			} ) );
+			} ),
+		totalByteLimit: number = MAX_CAPTURED_RESOURCE_TOTAL_BYTES
+	) {
 		this.totalByteLimit = totalByteLimit;
 		this.mediaByteLimit = totalByteLimit - Math.min( MAX_CAPTURED_RENDER_CRITICAL_RESERVED_BYTES, Math.floor( totalByteLimit / 8 ) );
 		this.origin = new URL( sourceUrl ).origin;
 		this.resourceDir = resolve( outputDir, 'resources' );
 		this.manifestPath = resolve( outputDir, 'resources', 'manifest.json' );
 		this.manifest = this.loadManifest();
+		this.fetchMedia = fetchMedia;
 	}
 
 	observe( page: Page, options: { replayOnly?: boolean; profile?: string } = {} ): void {

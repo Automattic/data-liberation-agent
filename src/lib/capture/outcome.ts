@@ -93,27 +93,34 @@ export function summarizeCapture( { outputDir }: Pick< CompletionConfig, 'output
 			budgetRows.add( identity );
 			return true;
 		} );
-	const summary = captureSummary( pass, derivation, captureDiagnostics, governors, blockedClient );
+	const summary = captureSummary( pass, derivation, captureDiagnostics, derivedIdentities, governors, blockedClient );
 	return { failures, linkedDiagnostics, captureDiagnostics, derivedUrls, summary, blockedClient };
 }
 
 /** The run's counters, over the same route set `captured`, `skipped` and `failed` count. */
-function captureSummary( { screenshotResult, routeBudget }: BrowserPass, { derived, budgetHttp }: TemplateDerivation, captureDiagnostics: RouteDiagnostic[], governors: SourceRequestGovernors, blockedClient: CaptureOutcome['blockedClient'] ) {
-	const browserSkips = routeBudget?.reservesDerived ? ( screenshotResult.routeDiagnostics ?? [] ).filter( row => row.code === ROUTE_CAPTURE_SKIPPED_BUDGET ) : [];
-	const budgetSkips = routeBudget?.reservesDerived ? captureDiagnostics.filter( row => row.code === ROUTE_CAPTURE_SKIPPED_BUDGET ) : [];
-	const inventory = new Set( routeBudget?.reservesDerived ? screenshotResult.urls.map( normalizedUrl ) : [] );
-	const recovered = new Set( [ ...derived?.summary.derivedUrls ?? [], ...derived?.summary.httpAcquiredUrls ?? [], ...budgetHttp.acquired ].map( normalizedUrl ) );
-	const lateRoutes = routeBudget?.reservesDerived ? new Set( [ ...recovered, ...budgetSkips.map( row => normalizedUrl( row.url ) ) ].filter( key => ! inventory.has( key ) ) ) : new Set();
+function captureSummary( { screenshotResult, routeBudget }: BrowserPass, { derived, budgetHttp }: TemplateDerivation, captureDiagnostics: RouteDiagnostic[], derivedIdentities: ReadonlySet< string >, governors: SourceRequestGovernors, blockedClient: CaptureOutcome['blockedClient'] ) {
+	const browserRows = screenshotResult.routeDiagnostics ?? [];
+	let routesDiscovered = screenshotResult.urls.length - browserRows.filter( row => row.code === ROUTE_OMITTED_BY_BUDGET ).length;
+	let routesFailed = screenshotResult.failed;
+	if ( routeBudget?.reservesDerived ) {
+		const inventory = new Set( screenshotResult.urls.map( normalizedUrl ) );
+		for ( const row of browserRows ) if ( row.code === ROUTE_OMITTED_BY_BUDGET ) inventory.delete( normalizedUrl( row.url ) );
+		const budgetSkips = captureDiagnostics.filter( row => row.code === ROUTE_CAPTURE_SKIPPED_BUDGET );
+		for ( const row of budgetSkips ) inventory.add( normalizedUrl( row.url ) );
+		for ( const key of derivedIdentities ) inventory.add( key );
+		routesDiscovered = inventory.size;
+		routesFailed += budgetSkips.length - browserRows.filter( row => row.code === ROUTE_CAPTURE_SKIPPED_BUDGET ).length;
+	}
 	return {
 		// Same route set `captured`, `skipped` and `failed` are counted over.
-		routesDiscovered: screenshotResult.urls.length - ( screenshotResult.routeDiagnostics ?? [] ).filter( row => row.code === ROUTE_OMITTED_BY_BUDGET && ( ! routeBudget?.reservesDerived || ! recovered.has( normalizedUrl( row.url ) ) ) ).length + lateRoutes.size,
+		routesDiscovered,
 		routesCaptured: screenshotResult.captured + ( derived?.summary.derived ?? 0 ) + ( derived?.summary.httpAcquired ?? 0 ) + budgetHttp.acquired.length,
 		routesSkipped: screenshotResult.skipped,
 		routesPending: captureDiagnostics.filter(row => row.code === 'route_capture_pending').length,
 		sourceRequests: governors.stats(),
 		documentLoads: governors.documentLoads.summary( screenshotResult.urls ),
 		...(blockedClient ? { resumable: true, stopReason: blockedClient.code } : {}),
-		routesFailed: screenshotResult.failed + budgetSkips.length - browserSkips.length,
+		routesFailed,
 		routesOmitted: budgetOmittedRoutes( captureDiagnostics ).length,
 		...( derived ? { routesDerived: derived.summary.derived } : {} ),
 		durationMs: screenshotResult.durationMs,

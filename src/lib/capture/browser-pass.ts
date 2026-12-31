@@ -107,7 +107,6 @@ async function openTemplateDeferral( config: BrowserPassConfig, source: EntrySou
 		sourceUrl: source.sourceUrl, outputDir: config.outputDir, routeScope: source.routeScope, governors,
 		...contract,
 		onDeferred: budget && ( url => budget()?.holdDerived( url ) ),
-		reserveDeadline: budget && ( () => budget()?.deferralDeadline() ),
 		// Light renders stop with the capture window, or the default one without a time budget.
 		deadline: config.timeBudget?.abandonAt ?? config.startedAt + DEFAULT_CAPTURE_TIME_BUDGET_MS,
 	}, () => plan.clusterRankingGroups );
@@ -157,7 +156,7 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 	let routeBudget: RouteTimeBudget | undefined;
 	const reservesDerived = ( timeBudget?.routeReserveMs ?? 0 ) > 0;
 	const deferral = await openTemplateDeferral( config, source, plan, governors, contract,
-		reservesDerived && config.routeLimit !== 'templates' ? () => routeBudget : undefined );
+		reservesDerived ? () => routeBudget : undefined );
 	const screenshotResult = await captureScreenshots( {
 		governors, maxTotalBytes: config.maxTotalBytes, urls: plan.urls, routeScope, routeSpellings: plan.spellings, outputDir, primaryUrl: sourceUrl,
 		runtimePaths: adapter.runtimePaths, sourceTelemetry: adapter.sourceTelemetry,

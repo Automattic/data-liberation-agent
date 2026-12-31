@@ -47,7 +47,7 @@ describe( 'HTTP acquisition reserve', () => {
 			expect( acquire ).toHaveBeenCalledOnce();
 			expect( acquire ).toHaveBeenCalledWith( expect.objectContaining( { urls: [ navigation ], deadline: startedAt + 50_000 } ) );
 			expect( outcome.captureDiagnostics.filter( row => row.url === member ) ).toEqual( [ expect.objectContaining( { code: 'route_capture_skipped_budget', url: member, unit: 'route' } ) ] );
-			expect( outcome.summary ).toMatchObject( { routesFailed: 1, routesOmitted: 1 } );
+			expect( outcome.summary ).toMatchObject( { routesDiscovered: 2, routesFailed: 1, routesOmitted: 1 } );
 		} finally {
 			acquire.mockRestore();
 			rmSync( outputDir, { recursive: true, force: true } );

@@ -74,18 +74,18 @@ export function planRouteInventory( inventory: RouteInventoryConfig, source: Pic
 		urls = sampleUrlsByType( urls, inventory.limit );
 	}
 	let routeBudget: RouteTimeBudget | undefined;
+	const pendingOmissions: string[] = [];
 	const frontier = createLinkedFrontier( { ...inventory, routeScope, routeSpellings: spellings }, startTime,
-		inventory.acquireFrontierOmissions ? url => routeBudget?.holdDerived( url ) : undefined );
+		inventory.acquireFrontierOmissions ? url => { if ( routeBudget ) routeBudget.holdDerived( url ); else pendingOmissions.push( url ); } : undefined );
 	if (frontier) urls = [...new Set(urls.map(documentRequestUrl))].filter(url => frontier.admit(url, 0, startTime, 'inventory'));
 	// Under a time budget the entrypoint starts first, so the budget never skips it.
 	const budgetEntrypoint = inventory.timeBudget ? urls.find( url => isSourceCaptureUrl( url, inventory.primaryUrl ) ) ?? urls[ 0 ] : undefined;
 	if ( budgetEntrypoint !== undefined ) urls = [ budgetEntrypoint, ...urls.filter( url => url !== budgetEntrypoint ) ];
 	routeBudget = inventory.timeBudget && budgetEntrypoint !== undefined ? new RouteTimeBudget( inventory.timeBudget, budgetEntrypoint ) : undefined;
 	if ( routeBudget ) {
+		for ( const url of pendingOmissions ) routeBudget.holdDerived( url );
+		pendingOmissions.length = 0;
 		inventory.onRouteBudget?.( routeBudget );
-		if ( inventory.acquireFrontierOmissions ) for ( const row of frontier?.diagnostics ?? [] ) {
-			if ( row.code === 'route_omitted_by_budget' || row.code === 'linked_page_budget_exhausted' || row.code === 'route_omitted_by_template_sampling' ) routeBudget.holdDerived( row.url );
-		}
 	}
 	return {
 		urls, primaryRef, frontier, routeBudget, spellings, routeDiagnostics,

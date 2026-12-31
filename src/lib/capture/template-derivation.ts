@@ -20,7 +20,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RouteDiagnostic } from '../capture-export-routes.js';
 import { platformOmittedRoutes } from '../capture-usability.js';
-import { withTimeout } from '../concurrency.js';
 import { dedupeRouteInventory, ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING } from '../route-budget.js';
 import type { SourceRequestGovernors } from '../source-request-governor.js';
 import { decide, heldCaptureRoutes, rankTemplateClusterRoutes, runtimeRenderBudgetMs, TEMPLATE_DECISION_TABLE } from '../template-grouping/decisions.js';
@@ -84,10 +83,8 @@ async function acquireRemaining( { config, source, plan, pass, governors, budget
 		...( screenshotResult.linkedPageCoverage?.diagnostics ?? [] ),
 	].filter( row => row.code === ROUTE_OMITTED_BY_BUDGET || row.code === 'linked_page_budget_exhausted' ).map( row => row.url ) : [];
 	const documents = new Set( queue.urls().filter( url => queue.getEntry( url )?.html ).map( normalizedUrl ) );
-	const heldAliases = pass.routeBudget?.reservesDerived ? new Set( plan.aliases.map( alias => normalizedUrl( alias.url ) ) ) : undefined;
 	const omissions = dedupeRouteInventory( [ ...sampled, ...timed ] )
-		.filter( url => ! escalationIdentities.has( normalizedUrl( url ) ) && ! documents.has( normalizedUrl( url ) ) && ! aliasUrls?.has( normalizedUrl( url ) ) && ! plan.imageViews?.get( url )
-			&& ! heldAliases?.has( normalizedUrl( url ) ) );
+		.filter( url => ! escalationIdentities.has( normalizedUrl( url ) ) && ! documents.has( normalizedUrl( url ) ) && ! aliasUrls?.has( normalizedUrl( url ) ) && ! plan.imageViews?.get( url ) );
 	const omissionReason = config.routeLimit === 'templates' ? 'not selected by template sampling' : 'browser admission closed';
 	try {
 		const fallback = await acquireEscalatedMembers( {
@@ -127,10 +124,11 @@ function heldRoutes( outputDir: string, plan: RoutePlan, members: readonly strin
 }
 
 /** Optional evidence: any failure leaves the pages as derived. */
-async function measureDerived( outputDir: string, urls: readonly string[], deadline?: number ): Promise< void > {
+async function measureDerived( { outputDir, timeBudget }: DerivationConfig, urls: readonly string[], budget?: BrowserPass['routeBudget'] ): Promise< void > {
 	const startedAt = Date.now();
 	try {
 		const { measureDerivedPages } = await import( '../template-grouping/measure.js' );
+		const deadline = budget?.derivedDeadline() ?? timeBudget?.abandonAt;
 		const { measured, unmeasured } = await measureDerivedPages( { outputDir, urls, deadline } );
 		const reasons = [ ...new Set( unmeasured.map( row => row.reason ) ) ].slice( 0, 3 ).join( '; ' );
 		process.stderr.write( `[template-clusters] ${ measured.length } derived pages measured offline, ${ unmeasured.length } left unmeasured${ reasons && ` (${ reasons })` }, ${ Date.now() - startedAt }ms\n` );
@@ -177,11 +175,7 @@ export async function deriveTemplateRoutes( config: DerivationConfig, source: En
 				acquireRemaining: ( escalations, lateSampled, aliases ) => acquireRemaining( fallback, escalations, lateSampled, aliases ),
 			} )
 		: undefined;
-	if ( deferral ) {
-		const closing = deferral.close();
-		if ( ! pass.routeBudget?.reservesDerived ) await closing;
-		else await withTimeout( closing, Math.max( 1, pass.routeBudget.derivedTimeLeft() ), 'template deferral close' ).catch( () => {} );
-	}
+	await deferral?.close();
 	if ( derived ) {
 		for ( const alias of derived.canonicalAliases ) {
 			plan.aliases.push( alias );
@@ -197,8 +191,7 @@ export async function deriveTemplateRoutes( config: DerivationConfig, source: En
 	} ).outcome === 'run-budget-omissions' ) {
 		await acquireRemaining( fallback, [] );
 	}
-	if ( derived?.summary.derivedUrls.length && ( ! pass.routeBudget?.reservesDerived || pass.routeBudget.derivedTimeLeft() > 0 ) ) await measureDerived( outputDir, derived.summary.derivedUrls,
-		pass.routeBudget?.reservesDerived ? pass.routeBudget.derivedDeadline() : config.timeBudget?.abandonAt );
+	if ( derived?.summary.derivedUrls.length ) await measureDerived( config, derived.summary.derivedUrls, pass.routeBudget );
 	// Frontier grouping can add groups and members after initial selection, so
 	// template coverage is recorded over the routes the capture now holds (#2464).
 	const members = report?.groups.flatMap( group => group.members ) ?? [];

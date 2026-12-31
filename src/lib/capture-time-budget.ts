@@ -12,9 +12,9 @@ import { ROUTE_CAPTURE_SKIPPED_BUDGET, ROUTE_CAPTURE_TIMEOUT, ROUTE_PROFILE_CAPT
  * 1. Route admission closes at `admitUntil` (budget minus grace). No new route
  *    starts after that, except the entrypoint, which is always admitted first.
  *    With `routeReserveMs`, every started route (entrypoint included) also
- *    holds that much of the budget for downstream work, alongside a bounded
- *    share for pending template derivatives and HTTP acquisitions — export, or a
- *    caller's build whose cost scales with captured routes — so admission
+ *    holds that much of the budget for downstream work — export, or a
+ *    caller's build whose cost scales with captured routes. A bounded share
+ *    also covers pending template derivatives and HTTP acquisitions; admission
  *    closes once the remaining window can no longer cover all reserves plus
  *    the candidate's. Routes left out this way are reported like other budget
  *    skips (`route_capture_skipped_budget`), with the reserve named in the
@@ -196,23 +196,14 @@ export class RouteTimeBudget {
 	 * `admitUntil`.
 	 */
 	private admitDeadline( candidates: number, url?: string ): number {
-		return this.window.admitUntil - this.admissionReserve( candidates, url );
-	}
-
-	/** Deferral checks run during capture but must not spend the reserve either. */
-	deferralDeadline(): number {
-		return this.window.abandonAt - this.admissionReserve( 0 );
-	}
-
-	private admissionReserve( candidates: number, url?: string ): number {
 		const reserve = this.window.routeReserveMs;
-		if ( ! reserve ) return 0;
+		if ( ! reserve ) return this.window.admitUntil;
 		const key = url === undefined ? undefined : normalizedUrl( url );
 		const pending = this.pendingDerived.size - Number( key !== undefined && this.pendingDerived.has( key ) );
 		// Limit pending pages to a quarter of the admission window's reserve slots,
 		// leaving at least three quarters for browser work even with a huge cluster.
 		const cap = Math.floor( ( this.window.timeBudgetMs - ( this.window.abandonAt - this.window.admitUntil ) ) / reserve / 4 );
-		return reserve * ( this.browserReserves.size + Math.min( pending, cap )
+		return this.window.admitUntil - reserve * ( this.browserReserves.size + Math.min( pending, cap )
 			+ ( key !== undefined && this.browserReserves.has( key ) ? 0 : candidates ) );
 	}
 
@@ -245,11 +236,7 @@ export class RouteTimeBudget {
 		} );
 	}
 
-	derivedTimeLeft( candidates: readonly string[] = [] ): number {
-		return Math.max( 0, this.derivedDeadline( candidates ) - this.now() );
-	}
-
-	derivedFits( url: string ): boolean { return this.derivedTimeLeft( [ url ] ) > 0; }
+	derivedFits( url: string ): boolean { return this.now() < this.derivedDeadline( [ url ] ); }
 
 	deliverDerived( url: string ): void {
 		const key = normalizedUrl( url );
