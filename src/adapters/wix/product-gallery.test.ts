@@ -5,6 +5,7 @@ import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { captureScreenshots } from '../../lib/screenshot/screenshotter.js';
 import { capture } from './capture.js';
+import { revealWixGalleryProducts } from './product-gallery.js';
 
 const item = ( name: string ) => `<li data-hook="product-list-grid-item" style="height:700px"><div class="card shown"><p>${ name }</p></div></li>`;
 
@@ -30,7 +31,7 @@ const gallery = ( hydrateWhen: string ) => `<!doctype html><html><head><meta cha
 describe( 'Wix Stores gallery', () => {
 	it( 'keeps the products of a gallery that hydrates after the page was scrolled', async ( { serve } ) => {
 		// The runtime takes over once capture's scroll through the page is back at the top.
-		const late = `let moved=false,waiting;addEventListener('scroll',()=>{clearTimeout(waiting);if(scrollY>0)moved=true;else if(moved)waiting=setTimeout(hydrate,700)})`;
+		const late = `let moved=false,done=false,waiting;addEventListener('scroll',()=>{clearTimeout(waiting);if(scrollY>0)moved=true;else if(moved&&!done)waiting=setTimeout(()=>{done=true;hydrate()},700)})`;
 		const { origin } = await serve( ( _request, response ) => {
 			response.setHeader( 'Content-Type', 'text/html' );
 			response.end( gallery( late ) );
@@ -51,4 +52,19 @@ describe( 'Wix Stores gallery', () => {
 			rmSync( outputDir, { recursive: true, force: true } );
 		}
 	}, 120_000 );
+
+	it( 'shows each hidden product, and scrolls nothing when all were seen', async ( { newPage } ) => {
+		const page = await newPage();
+		await page.setContent( gallery( 'hydrate()' ) );
+		expect( await revealWixGalleryProducts( page ) ).toBe( 'shown' );
+		await page.evaluate( () => window.scrollTo( 0, 0 ) );
+		expect( await revealWixGalleryProducts( page ) ).toBe( 'none' );
+		expect( await page.evaluate( () => [ scrollY, ...[ ...document.querySelectorAll( '.card' ) ].map( card => getComputedStyle( card ).opacity ) ] ) ).toEqual( [ 0, '1', '1' ] );
+	} );
+
+	it( 'reports a gallery its runtime never reached', async ( { newPage } ) => {
+		const page = await newPage();
+		await page.setContent( gallery( `document.getElementById('SITE_CONTAINER').__reactContainer$a1={}` ) );
+		expect( await revealWixGalleryProducts( page, 200 ) ).toBe( 'pending' );
+	} );
 } );
