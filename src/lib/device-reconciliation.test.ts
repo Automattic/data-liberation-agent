@@ -60,6 +60,17 @@ describe( 'device component reconciliation', () => {
 		expect( shown( 'tablet' ) ).toEqual( [ 'narrow' ] );
 	} );
 
+	it( 'ships a player once when its script numbers the frame on each load', () => {
+		const player = ( attributes: string, address: string ) => {
+			const src = `https://www.youtube.com/embed/abcdefghijk?controls=1&amp;${ address }`;
+			return document( `<section id="clip"><p>Our clip</p><div id="player"><div class="frame"><iframe ${ attributes } title="Clip" src="${ src }" width="100%" height="100%" data-blocks-engine-capture-visual-iframe-src="${ src }" data-blocks-engine-capture-visual-iframe-width="320" data-blocks-engine-capture-visual-iframe-height="180"></iframe></div></div></section>` );
+		};
+		const { body } = reconcileDeviceDocuments( { desktop: player( 'id="widget8"', 'widgetid=7&amp;vf=6' ), tablet: player( '', 'widgetid=1&amp;vf=1' ) }, selection, () => '' );
+		const $ = cheerio.load( safeCapturedPageHtml( `<html><head></head><body>${ body }</body></html>` ).html );
+		expect( $( 'iframe' ).toArray().map( node => node.attribs.src ) ).toEqual( [ 'https://www.youtube.com/embed/abcdefghijk?controls=1' ] );
+		expect( $( '[data-blocks-engine-capture-device-only],[data-blocks-engine-capture-device-hide]' ) ).toHaveLength( 0 );
+	} );
+
 	it( 'keeps the grid spacer each device\'s own rules hold open', () => {
 		const grid = ( rows: number, height: number, key = `spacer-${ rows }` ) => `<!doctype html><html><head><style>[data-box="spacer-${ rows }"]{height:${ height }px;grid-area:1/1/${ rows }/2}</style></head><body><main id="content"><div><p id="intro">Shared content</p><div data-box="${ key }"></div></div></main></body></html>`;
 		const rendered = ( tablet: string, device: string ) => {

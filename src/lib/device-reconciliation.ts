@@ -42,11 +42,31 @@ function anchorMarkers( $: cheerio.CheerioAPI ): Map<string, { node: Element; se
 	return markers;
 }
 
+const CAPTURED_FRAME = 'data-blocks-engine-capture-visual-iframe-src=';
+/** What YouTube's player script adds to its frame's address on each load: a counter, the page's address, flags. */
+const PLAYER_LOAD_PARAMETERS = /(?:&amp;|&|(?<=\?))(?:widgetid|forigin|aoriginsup|vf)=[^&"]*/g;
+
+/**
+ * Drop what a player script wrote on a captured frame for one load. The frame
+ * ships without its id, and the script numbers it on some devices only: paired
+ * by that id, one device's frame reads as a component the other lacks, and the
+ * other's own frame is lost. Its load parameters make one video look like
+ * another on each device.
+ */
+function withoutPlayerLoadState( html: string ): string {
+	if ( ! html.includes( CAPTURED_FRAME ) ) return html;
+	return html.replace( /<iframe\b(?:"[^"]*"|[^">])*>/gi, tag => {
+		if ( ! tag.includes( CAPTURED_FRAME ) ) return tag;
+		const frame = tag.replace( /\sid="[^"]*"/i, '' );
+		return /"https:\/\/www\.youtube(?:-nocookie)?\.com\/embed\//.test( frame ) ? frame.replace( PLAYER_LOAD_PARAMETERS, '' ) : frame;
+	} );
+}
+
 /** Every pairing starts from the unmodified default, never from another
  * device's union. Absence in one pair must not erase another device's nodes.
  */
 export function reconcileDeviceDocuments( documents: Record<string, string>, selection: DeviceDocumentSelection, readLinkedStylesheet?: LinkedStylesheetReader ) {
-	documents = shareContactLinks( documents );
+	documents = Object.fromEntries( Object.entries( shareContactLinks( documents ) ).map( ( [ key, html ] ) => [ key, withoutPlayerLoadState( html ) ] ) );
 	const base = ownDocument( documents[ selection.defaultDocument ] );
 	base( 'body *' ).each( ( index, node ) => { base( node ).attr( NODE, String( index ) ); } );
 	const original = base.html();
