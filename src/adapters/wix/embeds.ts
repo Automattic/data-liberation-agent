@@ -288,17 +288,16 @@ async function readWixMapModel( args: { attempts: number; timeout: number } ): P
 	] );
 	await Promise.all( [ ...urls ].map( async ( url ) => {
 		for ( let attempt = 0; attempt < args.attempts; attempt++ ) {
-			try {
-				const response = await fetch( url, { signal: AbortSignal.timeout( args.timeout ) } );
-				if ( ! response.ok ) throw new Error( String( response.status ) );
-				const model = await response.json() as { props?: { render?: { compProps?: Record< string, WixMapModel | null > } } };
+			const model = await fetch( url, { signal: AbortSignal.timeout( args.timeout ) } )
+				.then( ( response ) => response.ok ? response.json() as Promise< { props?: { render?: { compProps?: Record< string, WixMapModel | null > } } } > : null )
+				.catch( () => null );
+			if ( model ) {
 				for ( const [ id, props ] of Object.entries( model.props?.render?.compProps ?? {} ) ) {
 					if ( props?.mapData ) maps[ id ] = { mapData: props.mapData, language: props.language };
 				}
 				return;
-			} catch {
-				await new Promise( ( resolve ) => setTimeout( resolve, 250 * ( attempt + 1 ) ) );
 			}
+			await new Promise( ( resolve ) => setTimeout( resolve, 250 * ( attempt + 1 ) ) );
 		}
 	} ) );
 	return maps;
