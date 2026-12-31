@@ -26,6 +26,11 @@ interface Slot {
 const first = ( slot: Slot ) => slot.sources.values().next().value!;
 const childrenOf = ( node: Element ) => node.tagName !== 'body' ? node.children : node.children.filter( child => child.type !== 'comment' && !( child.type === 'text' && /^\s*$/.test( child.data ) ) );
 
+/** Each device's class or style. A device without a style entry keeps the element's own. */
+const deviceRecord = ( node: Element, name: string, devices: string[], values: Record<string, string>[] ) => JSON.stringify( Object.fromEntries(
+	devices.map( ( id, i ) => [ id, values[ i ]![ name ] ?? '' ] ).filter( ( [ , value ] ) => name === 'class' || value !== ( node.attribs[ name ] ?? '' ) )
+) );
+
 function appendChild( parent: Element, child: AnyNode ): void {
 	const previous = parent.children.at( -1 ) ?? null;
 	child.parent = parent;
@@ -242,7 +247,7 @@ export function deviceTreeUnion( documents: Record<string, string>, baseKey: str
 							return extra ? { ...node.attribs, style: [ node.attribs.style?.replace( /;\s*$/, '' ), extra ].filter( Boolean ).join( ';' ) } : node.attribs;
 						} );
 						for ( const [ name, marker ] of [ [ 'class', CLASS ], [ 'style', INLINE ] ] ) if ( attrs.some( attr => attr[ name ] !== attrs[ 0 ]![ name ] ) ) {
-							copy.attribs[ marker ] = JSON.stringify( Object.fromEntries( branch.map( ( id, i ) => [ id, attrs[ i ]![ name ] ?? '' ] ) ) );
+							copy.attribs[ marker ] = deviceRecord( copy, name, branch, attrs );
 							for ( const id of branch ) if ( id !== baseKey ) counts.get( id )!.projectedElements++;
 						}
 						if ( container !== parent ) {
@@ -251,7 +256,7 @@ export function deviceTreeUnion( documents: Record<string, string>, baseKey: str
 								return wrapper === slot.wrapper!.inners.get( id ) ? neutral( cloneNode( slot.wrapper!.representative, false ) ).attribs : wrapper.attribs;
 							} );
 							for ( const [ name, marker ] of [ [ 'class', CLASS ], [ 'style', INLINE ] ] as const ) if ( boxes.some( box => box[ name ] !== boxes[ 0 ]![ name ] ) ) {
-								container.attribs[ marker ] = JSON.stringify( Object.fromEntries( branch.map( ( id, i ) => [ id, boxes[ i ]![ name ] ?? '' ] ) ) );
+								container.attribs[ marker ] = deviceRecord( container, name, branch, boxes );
 							}
 						}
 						const states = [ ...new Set( attrs.flatMap( attr => attr[ STATE ]?.split( /\s+/ ).filter( Boolean ) ?? [] ) ) ];

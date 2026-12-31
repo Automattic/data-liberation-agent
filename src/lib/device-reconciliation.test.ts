@@ -708,7 +708,7 @@ describe( 'ordered device reconciliation', () => {
 		const $ = cheerio.load( result.body );
 		expect( $( '#sheet' ) ).toHaveLength( 1 );
 		expect( JSON.parse( $( '#layer' ).attr( `${ prefix }device-class` )! ) ).toEqual( { desktop: 'layer', tablet: '' } );
-		expect( JSON.parse( $( '#layer' ).attr( `${ prefix }device-inline` )! ) ).toEqual( { desktop: '', tablet: 'display:contents' } );
+		expect( JSON.parse( $( '#layer' ).attr( `${ prefix }device-inline` )! ) ).toEqual( { tablet: 'display:contents' } );
 		expect( resolveBody( result.body, 'desktop' )!.replace( ' style=""', '' ) ).toBe( resolveBody( page( true ) ) );
 		// A child rule would reach the layer instead of the sheet on the tablet.
 		const child = ( body: string ) => `<style>.layer{display:grid}main>section{color:red}</style>${ body }`;
@@ -763,7 +763,7 @@ describe( 'ordered device reconciliation', () => {
 		const reconcile = ( css: string ) => cheerio.load( reconcileDeviceDocuments( { desktop: `<style>${ css }</style>${ page( true ) }`, tablet: `<style>${ css }</style>${ page( false ) }` }, selection ).body );
 		const restated = reconcile( '.row>*{margin-bottom:8px}.row>:last-child{margin-bottom:0}' );
 		expect( restated( '#address' ) ).toHaveLength( 1 );
-		expect( JSON.parse( restated( '#address' ).attr( `${ prefix }device-inline` )! ) ).toEqual( { desktop: '', tablet: 'margin-bottom:0' } );
+		expect( JSON.parse( restated( '#address' ).attr( `${ prefix }device-inline` )! ) ).toEqual( { tablet: 'margin-bottom:0' } );
 		for ( const css of [
 			'.row>:last-child{margin-bottom:0}#address{margin-bottom:8px}',
 			'.row>*{margin-bottom:8px!important}.row>:last-child{margin-bottom:0}',
