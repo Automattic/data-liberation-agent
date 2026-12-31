@@ -295,6 +295,56 @@ describe( 'device component reconciliation', () => {
 		expect( shownOn( body, 'tablet' )( 'img' ).attr( 'style' ) ).toBe( `object-fit:cover;${ box }` );
 	} );
 
+	describe( 'one picture in files of each device\'s own', () => {
+		const css = '<style>body{margin:0}.photo{width:100%;height:100%;display:block}.frame .photo{border-radius:9px}.frame .photo:before{content:""}</style>';
+		const file = ( name: string, width: number, height: number ) => `https://cdn.test/${ name }.png/v1/fill/w_${ width },h_${ height }/${ name }.png`;
+		const page = ( viewport: string, width: number, height: number, name = 'cake' ) => `<!doctype html><html><head><meta name="viewport" content="${ viewport }">${ css }</head><body><main id="content"><div class="frame" style="width:${ width }px;height:${ height }px"><img id="photo" class="photo" alt="Cake" src="${ file( name, width, height ) }" srcset="${ file( name, width, height ) } 1x, ${ file( name, 2 * width, 2 * height ) } 2x" sizes="${ width }px" width="${ width }" height="${ height }" style="object-fit:cover"></div></main></body></html>`;
+		const devices = { ...selection, documents: [ 'desktop', 'phone' ] };
+		const desktop = page( 'width=device-width, initial-scale=1', 332, 332 );
+
+		for ( const [ name, width, height ] of [ [ 'the same shape', 230, 230 ], [ 'another crop', 230, 120 ] ] as const ) it.skipIf( process.env.SKIP_BROWSER_TESTS )( `stores one image and loads the file each device's own document loads: ${ name }`, async ( { browser } ) => {
+			const phone = page( 'width=320, user-scalable=yes', width, height );
+			const { body } = reconcileDeviceDocuments( { desktop, phone }, devices );
+			const $ = cheerio.load( body );
+			expect( $( 'img' ) ).toHaveLength( 1 );
+			expect( $( 'img' ).attr( 'src' ) ).toBe( file( 'cake', 332, 332 ) );
+			expect( $( 'picture[data-blocks-engine-capture-device-sources]' ).attr( 'style' ) ).toBe( 'display:contents' );
+			const loaded = async ( html: string, viewport: { width: number; height: number }, deviceScaleFactor: number, isMobile: boolean ) => {
+				const context = await browser.newContext( { viewport, deviceScaleFactor, isMobile } );
+				try {
+					const tab = await context.newPage();
+					await tab.route( '**/*', route => route.fulfill( { contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>' } ) );
+					await tab.setContent( html );
+					return await tab.locator( 'img' ).evaluate( ( image: HTMLImageElement ) => { const { width, height } = image.getBoundingClientRect(); return [ image.currentSrc, width, height, getComputedStyle( image ).borderRadius ]; } );
+				} finally { await context.close(); }
+			};
+			const merged = ( source: string, device: string ) => {
+				const shown = cheerio.load( source );
+				shown( 'body' ).html( body );
+				shown( `[data-blocks-engine-capture-device-inline]` ).each( ( _i, node ) => {
+					const styles = JSON.parse( node.attribs[ 'data-blocks-engine-capture-device-inline' ]! );
+					if ( device in styles ) node.attribs.style = styles[ device ];
+				} );
+				return shown.html();
+			};
+			for ( const density of [ 1, 1.5, 2, 3 ] ) {
+				const phoneScreen = [ { width: 402, height: 680 }, density, true ] as const, window = [ { width: 1440, height: 900 }, density, false ] as const;
+				expect( await loaded( merged( phone, 'phone' ), ...phoneScreen ) ).toEqual( await loaded( phone, ...phoneScreen ) );
+				expect( await loaded( merged( desktop, 'desktop' ), ...window ) ).toEqual( await loaded( desktop, ...window ) );
+			}
+		} );
+
+		it.each( [
+			[ 'the devices show different pictures', page( 'width=320', 230, 230, 'bread' ) ],
+			[ 'a desktop window can be as narrow as the phone document', page( 'width=device-width', 230, 230 ) ],
+			[ 'the files give the image its size', page( 'width=320', 230, 230 ).replace( 'width:100%;height:100%', 'max-width:100%' ) ],
+		] )( 'keeps an image per device where %s', ( _case, phone ) => {
+			const $ = cheerio.load( reconcileDeviceDocuments( { desktop, phone }, devices ).body );
+			expect( $( 'img' ) ).toHaveLength( 2 );
+			expect( $( 'picture' ) ).toHaveLength( 0 );
+		} );
+	} );
+
 	it.each( [
 		[ 'once when the phone stacks the two columns', {}, 1 ],
 		[ 'per device when the phone\'s first column has a height of its own', { 'min-height': '200px' }, 2 ],
