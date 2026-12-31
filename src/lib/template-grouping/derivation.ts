@@ -10,7 +10,7 @@ import { pathWithin } from '../portable-assets.js';
 import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING } from '../route-budget.js';
 import type { SourceRequestGovernors } from '../source-request-governor.js';
 import { documentRequestUrl, normalizedUrl } from '../url/route-key.js';
-import { RouteSpellings, routeInScope } from '../url/route-scope.js';
+import { RouteSpellings, routeInScope, scopedRouteKey } from '../url/route-scope.js';
 import { onSiteOrigin } from '../screenshot/same-origin.js';
 import {
 	decide, feedCohort, feedPostSamples, frontierGroupingLimits, frontierRoundLimits, maxDerivedMembers, postCaptureFrontierBounds,
@@ -189,6 +189,8 @@ export async function deriveTemplateClusterMembers( input: {
 	browserSample?: ReadonlySet< string >;
 	/** Normalized identities of confirmed canonical aliases; their canonical route holds the document. */
 	aliasUrls?: ReadonlySet< string >;
+	/** Scoped route keys already confirmed to be platform-generated omissions. */
+	platformOmissions?: ReadonlySet< string >;
 	/** `TemplateGroupingInput.entryIsDocument`. */
 	entryIsDocument?: boolean;
 	/** The run's image views; routes proven here are neither derived nor omitted, and their images are queued. */
@@ -281,7 +283,8 @@ export async function deriveTemplateClusterMembers( input: {
 		} );
 		derivedUrls.push( url );
 	}
-	const canDerive = ( url: string ) => ! isCaptured( url ) && ! input.browserSample?.has( normalizedUrl( url ) );
+	const isPlatformOmission = ( url: string ) => input.platformOmissions?.has( scopedRouteKey( url, input.routeScope ) );
+	const canDerive = ( url: string ) => ! isPlatformOmission( url ) && ! isCaptured( url ) && ! input.browserSample?.has( normalizedUrl( url ) );
 	const { sameOriginPageAnchors } = await import( '../screenshot/unscheduled-anchors.js' );
 	const { stateChangingAction } = await import( '../url/action-url.js' );
 	const { isNonDocumentUrl } = await import( '../extraction/sitemap.js' );
@@ -321,7 +324,8 @@ export async function deriveTemplateClusterMembers( input: {
 			}
 		}
 		const candidates = [ ...targets ].filter( url => canDerive( url ) && ! input.imageViews?.get( url ) && ! input.aliasUrls?.has( normalizedUrl( url ) ) && ! grouped.has( url ) && ! offered.has( url ) ).slice( 0, remainingRoutes );
-		for ( const url of targets ) if ( ! linkedTargets.has( normalizedUrl( url ) ) ) linkedTargets.set( normalizedUrl( url ), url );
+		// Rescanning stored HTML can rediscover links that route planning excluded.
+		for ( const url of targets ) if ( ! isPlatformOmission( url ) && ! linkedTargets.has( normalizedUrl( url ) ) ) linkedTargets.set( normalizedUrl( url ), url );
 		for ( const url of candidates ) offered.add( url );
 		remainingRoutes -= candidates.length;
 		if ( decide( TEMPLATE_DECISION_TABLE.grouping.frontierRound, { candidates: candidates.length, round, maxRounds, now: Date.now(), deadline: lateDeadline, requiresCluster: true, hasCluster: input.report.groups.some( group => group.size >= 2 ) } ).outcome === 'extend' ) {
