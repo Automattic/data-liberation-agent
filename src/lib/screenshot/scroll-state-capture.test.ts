@@ -283,7 +283,7 @@ describe( 'captureScrollStates', () => {
 				window.addEventListener('scroll', () => { const on = window.scrollY > 512; setTimeout(() => document.getElementById('top').classList.toggle('on', on), 700); });
 			</script></body>` );
 			const { toggles } = await captureScrollStates( page, 'https://example.test/' );
-			expect( toggles.map( ( toggle ) => toggle.thresholdPx ) ).toEqual( [ 510 ] );
+			expect( toggles.map( ( toggle ) => [ toggle.thresholdPx, toggle.hideAfterMs ] ) ).toEqual( [ [ 510, undefined ] ] );
 		},
 		60_000
 	);
@@ -299,6 +299,9 @@ describe( 'captureScrollStates', () => {
 			await page.waitForSelector( '#top.on' );
 			const { toggles } = await captureScrollStates( page, 'https://example.test/' );
 			expect( toggles ).toMatchObject( [ { target: { id: 'top' }, classes: { add: [ 'on' ], remove: [] }, styleTargets: [], activate: 'scroll-top' } ] );
+			// Four seconds after it appeared.
+			expect( toggles[ 0 ]!.hideAfterMs ).toBeGreaterThan( 3_500 );
+			expect( toggles[ 0 ]!.hideAfterMs ).toBeLessThan( 5_000 );
 		},
 		60_000
 	);
