@@ -1,6 +1,7 @@
 import type { ImageAcquisition } from '../platform/types.js';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve as resolvePath } from 'node:path';
+import { captureEnrichmentDeadline, type CaptureTimeBudgetWindow } from './capture-time-budget.js';
 import { resolvePortableMediaTotalBytes } from './export-total-budget.js';
 import { collectAssets, resolvedImageOriginal } from './image-assets.js';
 import { downloadMedia, existingMediaNames } from './media-fetch/media.js';
@@ -22,6 +23,8 @@ export function catalogImageHtml( sources: readonly string[] ): string {
  * origin governor and land under media/ with stubs keyed by image identity,
  * so `captureAssets()` reuses the URL-owned bytes. Concurrency stays below
  * the governor's limit until route admission closes, so navigation keeps priority.
+ * With a route reserve, each completed route moves the cutoff for queued and
+ * in-flight downloads earlier.
  * Once stored catalog bytes reach the media allowance, only catalog downloads
  * already in flight may finish; route acquisition is unaffected. Verification,
  * decoding and portability stay with `captureAssets()`; this queue only fetches.
@@ -45,16 +48,21 @@ export class AssetAcquisitionQueue {
 	private queued = 0;
 	private attempts = 0;
 	private attemptMs = 0;
+	private readonly capturedRoutes = new Set< string >();
+	private cancellation = new AbortController();
+	private cutoffTimer?: NodeJS.Timeout;
+	private entryImagesUntil?: number;
 
 	constructor(
 		private readonly outputDir: string,
-		private readonly deadline?: number,
+		private readonly budget?: number | CaptureTimeBudgetWindow,
 		private readonly resolve?: Parameters< typeof collectAssets >[ 1 ],
 		private readonly concurrency = 2,
 		/** Epoch ms after which no route starts: downloads then take the origin's full concurrency. */
 		private readonly admissionClosesAt?: number,
 		private readonly catalogByteLimit = resolvePortableMediaTotalBytes(),
-		private readonly preferredUrl?: ImageAcquisition['preferredUrl']
+		private readonly preferredUrl?: ImageAcquisition['preferredUrl'],
+		private readonly entrypoint?: string
 	) {
 		this.mediaDir = join( outputDir, 'media' );
 		this.names = existingMediaNames( this.mediaDir );
@@ -68,7 +76,45 @@ export class AssetAcquisitionQueue {
 			.filter( path => existsSync( path ) )
 			.map( path => ( { url, html: readFileSync( path, 'utf8' ) } ) ), stored );
 		this.routes++;
+		this.capturedRoutes.add( url );
+		// A late entrypoint is still worth localizing, even if its own reserve
+		// would consume the entire tail. This exception is for its images only.
+		if ( url === this.entrypoint && this.capturedRoutes.size === 1 && this.reserving && Date.now() >= this.deadline! ) {
+			if ( this.entryImagesUntil === undefined ) {
+				this.cancellation.abort(); // End any catalog fetches before the entrypoint exception.
+				this.cancellation = new AbortController();
+				this.entryImagesUntil = Date.now() + 1_000;
+			}
+		}
 		this.pump();
+	}
+
+	/** Include saved routes that did not need a new browser capture. */
+	includeCapturedRoutes( urls: Iterable< string > ): void {
+		for ( const url of urls ) this.capturedRoutes.add( url );
+		this.pump();
+	}
+
+	private get reserving(): boolean {
+		return typeof this.budget === 'object' && ( this.budget.routeReserveMs ?? 0 ) > 0;
+	}
+
+	private get deadline(): number | undefined {
+		return typeof this.budget === 'object' ? captureEnrichmentDeadline( this.budget, this.capturedRoutes.size ) : this.budget;
+	}
+
+	private get entryGraceActive(): boolean {
+		return this.entryImagesUntil !== undefined && this.capturedRoutes.size === 1;
+	}
+
+	private scheduleCutoff( deadline: number ): void {
+		clearTimeout( this.cutoffTimer );
+		const remaining = deadline - Date.now();
+		if ( remaining <= 0 ) {
+			if ( this.pending.size ) this.cancellation.abort();
+		} else if ( this.pending.size ) {
+			this.cutoffTimer = setTimeout( () => this.pump(), Math.min( remaining, 2 ** 31 - 1 ) ).unref();
+		}
 	}
 
 	/**
@@ -105,12 +151,21 @@ export class AssetAcquisitionQueue {
 	}
 
 	private pump(): void {
+		const deadline = this.entryGraceActive ? this.entryImagesUntil : this.deadline;
+		if ( this.reserving && ( this.cancellation.signal.aborted || Date.now() >= deadline! ) ) {
+			this.scheduleCutoff( deadline! );
+			return;
+		}
 		// Routes keep priority on the source only while new ones can start.
 		const limit = this.admissionClosesAt !== undefined && Date.now() >= this.admissionClosesAt
 			? Math.max( this.concurrency, SOURCE_REQUEST_GOVERNOR_DEFAULTS.concurrency )
 			: this.concurrency;
 		while ( this.pending.size < limit && this.waiting.length ) {
 			this.start( this.waiting.shift()! );
+		}
+		if ( this.entryGraceActive ) {
+			this.scheduleCutoff( deadline! );
+			return;
 		}
 		// Use free slots in catalog order. Only downloads already in flight
 		// can add more bytes once stored catalog media reaches the limit.
@@ -131,6 +186,7 @@ export class AssetAcquisitionQueue {
 			this.seen.add( source );
 			this.start( source );
 		}
+		if ( this.reserving ) this.scheduleCutoff( deadline! );
 	}
 
 	private start( source: string ): void {
@@ -155,9 +211,10 @@ export class AssetAcquisitionQueue {
 	}
 
 	private async fetch( source: string ): Promise< void > {
-		if ( this.deadline !== undefined && Date.now() >= this.deadline ) return;
+		const deadline = this.entryGraceActive ? this.entryImagesUntil : this.deadline;
+		if ( deadline !== undefined && Date.now() >= deadline ) return;
 		const startedAt = Date.now();
-		const result = await downloadMedia( source, this.mediaDir, this.names, undefined, { preserveOriginal: true, deadline: this.deadline, preferredUrl: this.preferredUrl?.( source ) } );
+		const result = await downloadMedia( source, this.mediaDir, this.names, undefined, { preserveOriginal: true, deadline, signal: this.reserving ? this.cancellation.signal : undefined, preferredUrl: this.preferredUrl?.( source ) } );
 		this.attempts++;
 		this.attemptMs += Date.now() - startedAt;
 		if ( ! result.localPath ) {
@@ -185,6 +242,7 @@ export class AssetAcquisitionQueue {
 	async drain(): Promise< ReadonlySet< string > > {
 		const startedAt = Date.now();
 		while ( this.pending.size ) await Promise.all( this.pending.values() );
+		clearTimeout( this.cutoffTimer );
 		this.stubs.flush();
 		process.stderr.write(
 			`[timing] asset-queue ${ JSON.stringify( { enqueued: this.seen.size, fetched: this.fetched, failed: this.failed, bytes: this.bytes, catalogOmitted: this.catalogOmitted.size, drainMs: Date.now() - startedAt } ) }\n`

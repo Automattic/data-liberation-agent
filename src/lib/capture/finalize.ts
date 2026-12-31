@@ -17,6 +17,7 @@ import { writeSourceFindings } from '../source-findings.js';
 import { sourceRequestContext } from '../source-request-governor.js';
 import { ROUTE_EXCLUDED_ACTION_URL } from '../url/action-url.js';
 import type { BrowserPass } from './browser-pass.js';
+import { capturedPagesDeadline } from './captured-routes.js';
 import type { CompletionConfig } from './config.js';
 import type { EntrySource } from './entry-source.js';
 import type { ExportedSite } from './export-site.js';
@@ -46,8 +47,9 @@ function readUnresolvedAnchors( outputDir: string ): UnresolvedAnchor[] {
  */
 async function discoverBehavior( config: CompletionConfig ): Promise< void > {
 	const behaviorStartedAt = Date.now();
-	if ( config.timeBudget && behaviorStartedAt >= config.timeBudget.abandonAt ) process.stderr.write( '[budget] behavior discovery skipped: capture time budget spent\n' );
-	else await ( await import( '../behavior-discovery.js' ) ).discoverCapturedBehavior( config.outputDir );
+	const deadline = capturedPagesDeadline( config );
+	if ( deadline !== undefined && behaviorStartedAt >= deadline ) process.stderr.write( '[budget] behavior discovery skipped: capture time budget spent\n' );
+	else await ( await import( '../behavior-discovery.js' ) ).discoverCapturedBehavior( config.outputDir, undefined, config.timeBudget?.routeReserveMs ? deadline : undefined );
 	process.stderr.write( `[timing] behavior-discovery ${ Date.now() - behaviorStartedAt }ms\n` );
 }
 

@@ -28,6 +28,7 @@ import type { EscalatedMember } from '../template-grouping/fallback.js';
 import { normalizedUrl } from '../url/route-key.js';
 import { scopedRouteKey } from '../url/route-scope.js';
 import type { BrowserPass } from './browser-pass.js';
+import { capturedPagesDeadline } from './captured-routes.js';
 import type { DerivationConfig } from './config.js';
 import type { EntrySource } from './entry-source.js';
 import { canonicalAliasDiagnostic, entryIsDocument, type RoutePlan } from './route-plan.js';
@@ -126,7 +127,7 @@ async function measureDerived( { outputDir, timeBudget }: DerivationConfig, urls
 	const startedAt = Date.now();
 	try {
 		const { measureDerivedPages } = await import( '../template-grouping/measure.js' );
-		const { measured, unmeasured } = await measureDerivedPages( { outputDir, urls, deadline: timeBudget?.abandonAt } );
+		const { measured, unmeasured } = await measureDerivedPages( { outputDir, urls, deadline: capturedPagesDeadline( { outputDir, timeBudget } ) } );
 		const reasons = [ ...new Set( unmeasured.map( row => row.reason ) ) ].slice( 0, 3 ).join( '; ' );
 		process.stderr.write( `[template-clusters] ${ measured.length } derived pages measured offline, ${ unmeasured.length } left unmeasured${ reasons && ` (${ reasons })` }, ${ Date.now() - startedAt }ms\n` );
 	} catch ( error ) {
@@ -155,6 +156,7 @@ export async function deriveTemplateRoutes( config: DerivationConfig, source: En
 				routeSpellings: plan.spellings,
 				timeBudgetMs: config.requestedTimeBudgetMs,
 				allRoutes: config.allRoutes,
+				// This acquires whole routes; only their optional measurements spend the enrichment window.
 				deadline: config.timeBudget?.abandonAt,
 				frontierUrls: screenshotResult.linkedPageCoverage?.requiredUrls ?? [],
 				...( browserSample ? { browserSample } : {} ),

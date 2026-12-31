@@ -436,7 +436,7 @@ class ComponentUnion {
 				compared.push( { own, merged, style: shown.style } );
 				positions.push( node );
 			}
-			const restored = restoredCascade( source.styles, source.$, [ ownRoot ], view, [ component.get( 0 ) as Element ], compared );
+			const restored = restoredCascade( source.styles, source.$, view, compared );
 			if ( typeof restored === 'string' ) throw Object.assign( new Unmergeable( restored ), { device: key } ); // failure-class: representability:block
 			positions.forEach( ( node, index ) => {
 				const style = [ trimmed( compared[ index ]!.style ), restored.get( index ) ].filter( Boolean ).join( ';' );

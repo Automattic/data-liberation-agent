@@ -48,6 +48,6 @@ export function inDefaultOrder( own: Element, { $, styles }: DeviceSource, compo
 		} );
 		view( copyOf( list ) ).append( [ ...items ].sort( ( a, b ) => a.place! - b.place! ).map( ( { item } ) => copyOf( item ) ) );
 	}
-	const restored = restoredCascade( styles, $, [ component ], view, [ copyOf( component ) ], nodes.map( ( node, index ) => ( { own: node, merged: copies[ index ]!, style: copies[ index ]!.attribs.style ?? '' } ) ) );
+	const restored = restoredCascade( styles, $, view, nodes.map( ( node, index ) => ( { own: node, merged: copies[ index ]!, style: copies[ index ]!.attribs.style ?? '' } ) ) );
 	return restored instanceof Map && restored.size === 0 ? { $: view, styles } : undefined;
 }

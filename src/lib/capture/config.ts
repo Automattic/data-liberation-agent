@@ -83,7 +83,7 @@ export interface BrowserPassConfig {
 
 export interface SectionMediaConfig {
 	outputDir: string;
-	deadline?: number;
+	timeBudget?: CaptureTimeBudget;
 }
 
 /** Template-cluster derivation and the governed HTTP fallback for budget omissions. */
@@ -180,7 +180,7 @@ export async function captureRunConfig( options: CaptureOptions ): Promise< Capt
 		strict: Boolean( options.strict ),
 		onProgress: options.onProgress,
 		http: { outputDir, http: options.http, maxFileBytes: options.maxFileBytes, maxTotalBytes: options.maxTotalBytes, maxFiles: options.maxFiles },
-		media: { outputDir, deadline: timeBudget?.abandonAt },
+		media: { outputDir, timeBudget },
 		entry: { url: options.url, acquisition, templateClustersRequested: options.templateClusters },
 		routes: {
 			outputDir, acquisition, resume: options.resume === true, routeSelection: options.routeSelection, templateClusters, routeLimit,
