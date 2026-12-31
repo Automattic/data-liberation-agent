@@ -716,6 +716,13 @@ describe( 'ordered device reconciliation', () => {
 		expect( cheerio.load( split.body )( 'section' ) ).toHaveLength( 2 );
 	} );
 
+	it( 'shares a frame whose document is copied, though its attested box differs per device', () => {
+		const page = ( width: number, marker: string ) => `<main id="feature" ${ prefix }geometry-id="frame"><p>Text ${ width }</p><div><iframe src="https://viewer.example/a.html" width="100%" ${ marker } ${ prefix }visual-iframe-src="https://viewer.example/a.html" ${ prefix }visual-iframe-width="${ width }" ${ prefix }visual-iframe-height="${ width * 2 }"></iframe></div></main>`;
+		const frames = ( marker: string ) => cheerio.load( reconcileDeviceDocuments( { desktop: page( 980, marker ), tablet: page( 280, marker ) }, selection ).body )( 'iframe' ).length;
+		expect( frames( `${ prefix }embedded-document` ) ).toBe( 1 );
+		expect( frames( '' ) ).toBe( 2 );
+	} );
+
 	it( 'shares reordered components only when each has a grid cell of its own', () => {
 		const page = ( order: string[] ) => `<main id="feature" ${ prefix }geometry-id="frame">${ order.map( id => `<div id="${ id }"><p>Text ${ id }</p></div>` ).join( '' ) }</main>`;
 		const reconcile = ( css: string ) => cheerio.load( reconcileDeviceDocuments( { desktop: `<style>${ css }</style>${ page( [ 'a', 'b', 'c' ] ) }`, tablet: `<style>${ css }</style>${ page( [ 'c', 'b', 'a' ] ) }` }, selection ).body );

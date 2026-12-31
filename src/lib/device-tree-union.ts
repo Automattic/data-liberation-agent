@@ -7,6 +7,7 @@ import { mergeViewportEntranceStates, VIEWPORT_ENTRANCE_ATTRIBUTE as ENTRANCE, u
 import { stylesheetsReferenceIds, type LinkedStylesheetReader } from './responsive-stylesheets.js';
 import { CAPTURE_EVIDENCE_PREFIX as P } from './capture-vocabulary.js';
 import { compatibleEmbeddedDocumentFrames } from './embedded-document-assets.js';
+import { EMBEDDED_DOCUMENT_ATTRIBUTE } from './embedded-document-path.js';
 
 const ONLY = `${ P }device-only`, HIDE = `${ P }device-hide`, INLINE = `${ P }device-inline`, CLASS = `${ P }device-class`;
 const GEOMETRY = `${ P }geometry-id`, SEGMENT = `${ P }fluid-segment`, BOX = `${ P }device-box-node`;
@@ -49,6 +50,8 @@ export function deviceTreeUnion( documents: Record<string, string>, baseKey: str
 			// Replay can set an empty string, but cannot remove an attribute.
 			if ( ( name === 'class' || name === 'style' ) && ( a.attribs[ name ] === undefined || b.attribs[ name ] === undefined ) ) return false;
 			if ( alternate( name ) ) continue;
+			// The export copies a marked frame's document and drops its attested box.
+			if ( name.startsWith( `${ P }visual-iframe-` ) && a.attribs[ EMBEDDED_DOCUMENT_ATTRIBUTE ] !== undefined && b.attribs[ EMBEDDED_DOCUMENT_ATTRIBUTE ] !== undefined ) continue;
 			if ( complete && !named.has( name ) && ( /^(?:fetchpriority|loading|decoding)$/.test( name ) || name.startsWith( 'data-' ) && !name.startsWith( P ) ) ) continue;
 			reasons.add( name.startsWith( P ) && SINGLE_EVIDENCE.test( name.slice( P.length ) ) ? `Device-specific ${ name.slice( P.length ) } evidence cannot be stored on one element` : 'Device-specific element attributes' );
 			return false;
