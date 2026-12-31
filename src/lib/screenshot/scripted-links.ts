@@ -31,6 +31,7 @@
 // Probing is bounded per route profile; per-profile counts go to the manifest
 // and the receipt's `scriptedLinks`. Lowering keeps the candidate's attributes
 // and drops `role`; unresolved candidates stay as authored.
+import { createHash } from 'node:crypto';
 import * as cheerio from 'cheerio';
 import type { Page, Request } from 'playwright';
 import { withEvaluateTimeout } from './page-helpers.js';
@@ -71,7 +72,10 @@ export type ScriptedLinkUnresolvedReason =
 	| 'budget'
 	| 'unsupported';
 
-export type ScriptedButtonAction = { kind: 'copy-page-address' | 'print' } | { kind: 'copy-text'; text: string } | ( { kind: 'play-media' } & MediaPress );
+export type ScriptedButtonAction = { kind: 'copy-page-address' | 'print' } | { kind: 'copy-text'; text: string } | ( { kind: 'play-media' } & RecordedMediaPress );
+
+/** `control` names the pressed button by its markup and the media under it, the same on every device. */
+type RecordedMediaPress = MediaPress & { control?: string };
 
 function normalizedAddress( value: string ): string | undefined {
 	const url = URL.parse( value );
@@ -90,6 +94,8 @@ export interface ScriptedLinkEvidence {
 	links: Record< string, string >;
 	/** Stamp index → observed action on a button. */
 	actions?: Record< string, ScriptedButtonAction >;
+	/** Stamp index → a press that played its media while the page also sent another request (see `confirmMediaPresses`). */
+	unconfirmedPlays?: Record< string, RecordedMediaPress >;
 	/** Stamps of individually observed buttons, not a signature-wide verdict. */
 	inertControls?: string[];
 	/** Subset of links whose activation opened a separate window. */
@@ -251,7 +257,11 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 	let otherRequests = 0;
 	const onRequest = ( request: Request ) => {
 		requests++;
-		if ( request.resourceType() !== 'media' || ! /^(GET|HEAD)$/.test( request.method() ) ) otherRequests++;
+		if ( request.resourceType() === 'media' && /^(GET|HEAD)$/.test( request.method() ) ) return;
+		// An embedded player or widget keeps sending requests of its own whatever is
+		// pressed. Loading a frame can still be the button's doing.
+		if ( ! request.isNavigationRequest() && request.frame() !== page.mainFrame() ) return;
+		otherRequests++;
 	};
 	const requestBinding = '__dlaScriptedLinkRequests';
 	const binding = signatures.some( value => value.startsWith( 'button|' ) )
@@ -265,6 +275,7 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 		const navigation = ( window as unknown as { navigation?: EventTarget } ).navigation;
 		const links: Record< string, string > = {};
 		const buttonActions: Record< string, { copied: string } | { print: true } | MediaPress > = {};
+		const unconfirmedPlays: Record< string, MediaPress > = {};
 		const reasons: Record< string, number > = {};
 		const newWindows: string[] = [];
 		const inertControls: string[] = [];
@@ -610,8 +621,8 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 						}
 					}
 				}
-				if ( button && media && touched.size === 1 && clickEvent && ! seen && ! windows && ! blockedAction && ! writes.length && ! prints && ! otherRequest && location.href === route ) {
-					return { element, seen, styles, media };
+				if ( button && media && touched.size === 1 && clickEvent && ! seen && ! windows && ! blockedAction && ! writes.length && ! prints && location.href === route ) {
+					return { element, seen, styles, media, otherRequest };
 				}
 				// What an earlier press started can still end during this one. A button
 				// that opened an address and changed nothing as it was pressed gets a
@@ -653,7 +664,7 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 				const button = signatures[ index ].startsWith( 'button|' );
 				const candidate = find( index );
 				if ( candidate && button && ( runtimeOwned( candidate ) || skip && candidate.closest( skip ) ) ) { count( 'owned' ); continue; }
-				const { element, seen, styles, expired, inert, ambientPopupEffect, media } = await click( index, button );
+				const { element, seen, styles, expired, inert, ambientPopupEffect, media, otherRequest } = await click( index, button );
 				if ( expired ) { count( 'budget', signatures.length - index ); break; }
 				if ( inert ) inertControls.push( String( index ) );
 				if ( ! element ) { count( 'missing' ); continue; }
@@ -666,6 +677,9 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 						newWindows.push( key );
 						if ( styles ) buttonStyles[ key ] = styles;
 					}
+				} else if ( media && otherRequest ) {
+					unconfirmedPlays[ String( index ) ] = media;
+					count( 'page-effect' );
 				} else if ( media ) {
 					buttonActions[ String( index ) ] = media;
 				} else if ( button && ! plays.size && ! seen && ! blockedAction && location.href === route && writes.length === 1 && writes[ 0 ].text && ! prints ) {
@@ -695,7 +709,7 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 			window.removeEventListener( 'submit', stopSubmit, true );
 			for ( const restoreMethod of undo.reverse() ) restoreMethod();
 		}
-		return { links, reasons, newWindows, buttonStyles, buttonActions, inertControls, route };
+		return { links, reasons, newWindows, buttonStyles, buttonActions, unconfirmedPlays, inertControls, route };
 	}, {
 		attribute: SCRIPTED_LINK_ATTRIBUTE, tags: LOWERABLE_TAGS, candidatesSource: candidatesSource( footer ), buttonSource: buttonEligibleSource( footer ), signatureSource: SIGNATURE_SOURCE,
 		requestBinding: binding ? requestBinding : undefined, mediaStamp: MEDIA_STAMP, coverStamp: MEDIA_COVER_STAMP, coversSource: MEDIA_COVERS_SOURCE,
@@ -707,9 +721,11 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 	} );
 	if ( ! observed ) return empty( 'budget' );
 	const here = observed.route && normalizedAddress( observed.route );
+	const recordedPress = ( index: string, press: MediaPress ): RecordedMediaPress => ( { ...press, control: createHash( 'sha256' ).update( signatures[ Number( index ) ] ).digest( 'hex' ).slice( 0, 16 ) } );
+	const unconfirmedPlays = Object.entries( observed.unconfirmedPlays ?? {} ).map( ( [ index, press ] ) => [ index, recordedPress( index, press ) ] as const );
 	const actions: Record< string, ScriptedButtonAction > = {};
 	for ( const [ index, action ] of Object.entries( observed.buttonActions ?? {} ) ) {
-		actions[ index ] = 'key' in action ? { kind: 'play-media', ...action }
+		actions[ index ] = 'key' in action ? { kind: 'play-media', ...recordedPress( index, action ) }
 			: 'print' in action ? { kind: 'print' }
 			: here && normalizedAddress( action.copied ) === here ? { kind: 'copy-page-address' }
 				: { kind: 'copy-text', text: action.copied };
@@ -721,11 +737,39 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 		unresolved: signatures.length - resolved,
 		links: observed.links,
 		...( Object.keys( actions ).length ? { actions } : {} ),
+		...( unconfirmedPlays.length ? { unconfirmedPlays: Object.fromEntries( unconfirmedPlays ) } : {} ),
 		...( observed.inertControls?.length ? { inertControls: observed.inertControls } : {} ),
 		...( observed.newWindows?.length ? { newWindows: observed.newWindows } : {} ),
 		...( observed.buttonStyles && Object.keys( observed.buttonStyles ).length ? { buttonStyles: observed.buttonStyles } : {} ),
 		...( Object.keys( observed.reasons ).length ? { reasons: observed.reasons as ScriptedLinkEvidence[ 'reasons' ] } : {} ),
 	};
+}
+
+/**
+ * A press that played its media while the page also sent another request may have
+ * done two things, or the request may have been the page's own. Another device
+ * settles it: the same button, over the same media, played it with no other
+ * request. The device keeps its own observation, including its own cover.
+ */
+export function confirmMediaPresses( profiles: Record< string, ScriptedLinkEvidence > ): Record< string, ScriptedLinkEvidence > {
+	const proven = Object.values( profiles ).flatMap( ( { actions } ) => Object.values( actions ?? {} ) );
+	return Object.fromEntries( Object.entries( profiles ).map( ( [ id, evidence ] ) => {
+		const presses = Object.entries( evidence.unconfirmedPlays ?? {} );
+		const confirmed = presses.filter( ( [ , press ] ) => press.control && proven.some( action => action.kind === 'play-media' && action.key === press.key && action.control === press.control ) );
+		if ( ! confirmed.length ) return [ id, evidence ];
+		const { unconfirmedPlays: _plays, reasons, ...rest } = evidence;
+		const remaining = presses.filter( press => ! confirmed.includes( press ) );
+		const { 'page-effect': effects = 0, ...otherReasons } = reasons ?? {};
+		const left = { ...otherReasons, ...( effects > confirmed.length ? { 'page-effect': effects - confirmed.length } : {} ) };
+		return [ id, {
+			...rest,
+			resolved: evidence.resolved + confirmed.length,
+			unresolved: evidence.unresolved - confirmed.length,
+			actions: { ...evidence.actions, ...Object.fromEntries( confirmed.map( ( [ index, press ] ) => [ index, { kind: 'play-media' as const, ...press } ] ) ) },
+			...( remaining.length ? { unconfirmedPlays: Object.fromEntries( remaining ) } : {} ),
+			...( Object.keys( left ).length ? { reasons: left } : {} ),
+		} ];
+	} ) );
 }
 
 /**
