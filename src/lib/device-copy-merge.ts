@@ -205,6 +205,8 @@ class ComponentUnion {
 	private restructured = false;
 	private myIds: ReadonlySet< string > = new Set();
 	private theirIds: ReadonlySet< string > = new Set();
+	/** Ids another element of the device's component names: the panel a button opens. */
+	private theirNamed: ReadonlySet< string > = new Set();
 
 	constructor( base: cheerio.CheerioAPI, component: Element, private readonly defaultKey: string, defaultOwn: Element, private readonly sources: DeviceSources ) {
 		this.devices = [ defaultKey ];
@@ -244,6 +246,7 @@ class ComponentUnion {
 		if ( ! spans.has( this.root ) || ! spans.has( component ) ) throw new Unmergeable( 'no shared content' ); // failure-class: representability:block
 		this.devices.push( key );
 		this.theirIds = idsIn( component );
+		this.theirNamed = new Set( cheerio.load( '' )( component ).find( '*' ).toArray().flatMap( node => ( node.attribs[ 'aria-controls' ] ?? '' ).split( /\s+/ ) ) );
 		this.pair( this.root, component, key, spans );
 	}
 
@@ -378,7 +381,7 @@ class ComponentUnion {
 	private wrap( run: AnyNode[], source: Element, key: string ): Element {
 		this.boxless( source, this.myIds );
 		this.restructured = true;
-		const attributes = Object.fromEntries( Object.entries( source.attribs ).filter( ( [ name ] ) => ! [ NODE_ID_ATTRIBUTE, 'role', 'tabindex', 'id' ].includes( name ) ) );
+		const attributes = Object.fromEntries( Object.entries( source.attribs ).filter( ( [ name, value ] ) => ! [ NODE_ID_ATTRIBUTE, 'role', 'tabindex' ].includes( name ) && ( name !== 'id' || this.theirNamed.has( value ) ) ) );
 		const shell = this.$( `<${ source.tagName }>` ).attr( attributes ).get( 0 ) as Element;
 		this.$( run[ 0 ]! as Element ).before( shell );
 		this.$( shell ).append( run as Element[] );
@@ -447,6 +450,8 @@ class ComponentUnion {
 	/** Records every device's classes and styles, once its cascade is proven. */
 	finish( taken: ( id: string ) => boolean ): { html: string; segments: Map< string, Map< string, string > > } {
 		const { sources } = this, root = this.offerFiles();
+		// Only a device's own shell can repeat an id the page has outside the component.
+		for ( const [ node, devices ] of this.own ) if ( node.attribs.id && ! devices.has( this.defaultKey ) && taken( node.attribs.id ) ) delete node.attribs.id;
 		const shared = [ ...this.own.keys() ], nodes = [ ...shared, ...this.islands.keys() ];
 		const inline = new Map< Element, Map< string, string > >( shared.map( node => [ node, new Map() ] ) );
 		const trimmed = ( style: string ) => style.trim().replace( /;+$/, '' );
