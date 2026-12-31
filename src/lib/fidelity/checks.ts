@@ -16,6 +16,7 @@
 import { scoreViewport, type LayoutObservation } from './score.js';
 import {
 	checkImageGeometry,
+	checkEmbeds,
 	checkLayoutGeometry,
 	checkMenuButton,
 	checkMotion,
@@ -34,6 +35,8 @@ export interface FidelityCheckContext {
 	candidateUrl: string;
 	source: LayoutObservation;
 	candidate: LayoutObservation;
+	/** Materialization only: the live page as frozen, which `source` (the captured copy) may already have lost something of. */
+	live?: LayoutObservation;
 	/** Directory a check may write evidence into. Created on demand by the check. */
 	evidenceDir: string;
 }
@@ -153,6 +156,11 @@ registerFidelityCheck( {
 registerFidelityCheck( {
 	name: 'menu-button',
 	run: ( { source, candidate } ) => checkMenuButton( source, candidate ),
+} );
+
+registerFidelityCheck( {
+	name: 'embeds',
+	run: ( { source, candidate, live } ) => checkEmbeds( source, candidate, live ),
 } );
 
 registerFidelityCheck( {

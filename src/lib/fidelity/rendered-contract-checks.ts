@@ -1,6 +1,7 @@
 import type { FidelityCheckResult } from './checks.js';
 import { imageGeometry, matchImagesAndIcons, ambiguousRenderedImages, subjectDrawnElsewhere, IMAGE_SIZE_TOLERANCE_PX } from './score.js';
-import type { LayoutObservation, RenderedImage, RenderedTextStyle } from './score.js';
+import type { LayoutObservation, RenderedImage, RenderedTextStyle, VisibleEmbed } from './score.js';
+import { pairEmbeds, sameEmbedSize } from './embeds.js';
 
 export { IMAGE_SIZE_TOLERANCE_PX } from './score.js';
 export const IMAGE_POSITION_TOLERANCE_PX = 8;
@@ -82,6 +83,35 @@ export function checkMenuButton( source: LayoutObservation, candidate: LayoutObs
 		else if ( offset( nearest ) > MENU_BUTTON_POSITION_TOLERANCE_PX ) failures.push( `menu button moved: source at ${ at( button ) }, copy at ${ at( nearest ) }` );
 	}
 	return { failures };
+}
+
+/**
+ * A frame a visitor sees on the source and not on the copy: a map, a player, a
+ * form from another site. Neither text nor pictures show it is gone, and the
+ * frozen picture can hold a blank box there too, because a provider may not
+ * draw while the page is photographed. So this asks only whether a frame is
+ * there, at its size.
+ *
+ * What the source hides, or a consent manager keeps out, is not in its
+ * observation and is not expected. A note, a text, a player or a form that the
+ * capture put in the frame's place is a stand-in, not a loss.
+ */
+export function checkEmbeds( source: LayoutObservation, candidate: LayoutObservation, live?: LayoutObservation ): FidelityCheckResult {
+	if ( ! candidate.embeds ) return {};
+	const at = ( box: VisibleEmbed ) => `${ box.width }x${ box.height } at (${ box.x },${ box.y })`;
+	const named = ( embed: VisibleEmbed ) => `${ at( embed ) } from ${ embed.host }`;
+	const failures: string[] = [], notes: string[] = [];
+	const { pairs, missing, replaced } = pairEmbeds( source, candidate );
+	for ( const embed of missing ) failures.push( `embed missing: source shows ${ named( embed ) }` );
+	for ( const [ embed, copy ] of pairs ) if ( ! sameEmbedSize( embed, copy ) ) failures.push( `embed size differs: source ${ named( embed ) }, copy ${ at( copy ) }` );
+	for ( const [ embed, kind ] of replaced ) notes.push( `embed ${ named( embed ) } is a ${ kind } in the copy` );
+	// The captured copy cannot say what it lost itself; the live page can.
+	if ( live && source.embeds ) {
+		const captured = pairEmbeds( live, source );
+		const shown = new Set( pairEmbeds( live, candidate ).pairs.map( ( [ embed ] ) => embed ) );
+		for ( const embed of captured.missing ) if ( ! shown.has( embed ) ) failures.push( `captured embed missing: live page shows ${ named( embed ) }, the capture does not` );
+	}
+	return { ...( failures.length ? { failures } : {} ), ...( notes.length ? { notes } : {} ) };
 }
 
 /**

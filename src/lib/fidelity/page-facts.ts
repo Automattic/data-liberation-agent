@@ -19,6 +19,8 @@ import type { CssAnimationSnapshot } from '../viewport-entrances.js';
 import type {
 	BackgroundFact,
 	DocumentFacts,
+	EmbedFact,
+	EmbedStandInFact,
 	ImageFact,
 	ImageHashFact,
 	ImageHashRequest,
@@ -503,7 +505,19 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 					iconOpensNavigation: ! element.textContent?.trim() && controlsNavigation( element ),
 				} ];
 			} );
-			return { images, backgrounds, vectors, menuButtons, ...paintedText(), bodyText: document.body?.innerText ?? '' };
+			// Presence and box only: what a provider draws in its frame differs from
+			// one load to the next, and from the page's own pixels.
+			const visibleBoxes = ( selector: string ) => [ ...document.querySelectorAll( selector ) ].flatMap( element => {
+				const box = element.getBoundingClientRect();
+				const rect = croppedRect( element, box );
+				if ( getComputedStyle( element ).visibility === 'hidden' || transparent( element ) || ! horizontallyVisible( element ) || rect.y + rect.height + scrollY <= 0 ) return [];
+				if ( rect.width * rect.height < box.width * box.height / 2 ) return [];
+				return [ { element, x: box.x + scrollX, y: box.y + scrollY, width: box.width, height: box.height, fixed: Boolean( fixedViewport( element ) ) } ];
+			} );
+			const embeds: EmbedFact[] = visibleBoxes( 'iframe' ).map( ( { element, ...box } ) => ( { ...box, src: ( element as HTMLIFrameElement ).src } ) );
+			const embedStandIns: EmbedStandInFact[] = visibleBoxes( '[data-blocks-engine-capture-unported-embed],[data-blocks-engine-capture-ported-text],video,audio,form' )
+				.map( ( { element, ...box } ) => ( { ...box, kind: element.hasAttribute( 'data-blocks-engine-capture-unported-embed' ) ? 'note' : element.hasAttribute( 'data-blocks-engine-capture-ported-text' ) ? 'text' : element.localName } ) );
+			return { images, backgrounds, vectors, menuButtons, embeds, embedStandIns, ...paintedText(), bodyText: document.body?.innerText ?? '' };
 		} finally {
 			for ( const { effect, frames } of effects ) effect.setKeyframes( frames );
 		}
