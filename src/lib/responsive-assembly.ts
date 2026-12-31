@@ -619,7 +619,6 @@ export function identitySubsetMerge(
 		retainedClassTokens,
 		desktopClassAliases,
 		divergedComponents,
-		...( state.keptApart.size ? { keptApart: state.keptApart } : {} ),
 		...( unpairedElements > 0 ? { unpairedElements } : {} ),
 		identityBasis: 'ids',
 	};
@@ -1333,8 +1332,6 @@ interface IdentityProjectionOptions {
 }
 
 interface IdentityProjectionState {
-	/** Components that must ship per device however alike their content is. */
-	keptApart: Set< string >;
 	divergedRoots: Set< string >;
 	/** Components a device holds under other shared parents; those parents still match. */
 	reparented: ReadonlySet< string >;
@@ -1463,7 +1460,7 @@ function identityProjection( options: IdentityProjectionOptions ) {
 		}
 	}
 	const state: IdentityProjectionState = {
-		divergedRoots, keptApart: new Set(), reparented, reordered, deviceInlineRestores: [], desktopRules: [], mobileRules: [], learnedPhoneRules: [],
+		divergedRoots, reparented, reordered, deviceInlineRestores: [], desktopRules: [], mobileRules: [], learnedPhoneRules: [],
 		incompatibleEntrance: false, projectedElements: 0, anonymousMobileOnly: 0, hiddenDesktopOnly: 0, unpaired: [],
 	};
 	const projectPair = identityPairProjector( options, state, ( d, m, path ) => pairChildren( d, m, path ) );
@@ -1539,7 +1536,6 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 			return;
 		}
 		if ( deviceKey && sizesButton( d, m ) ) {
-			state.keptApart.add( path.split( '/' )[ 0 ] as string );
 			divergedRoots.add( path.split( '/' )[ 0 ] as string );
 			return;
 		}
