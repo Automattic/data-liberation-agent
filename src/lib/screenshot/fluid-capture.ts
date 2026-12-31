@@ -107,13 +107,13 @@ import { applyRuntimeSheetRules, bindRuntimeSheets, observeRuntimeSheets, runtim
 import { orElse } from '../failure-class.js';
 
 /** Marks elements across viewport changes; removed before serialization. */
-const ID_ATTRIBUTE = 'data-blocks-engine-capture-fluid-id';
+export const ID_ATTRIBUTE = 'data-blocks-engine-capture-fluid-id';
 /** Marks the stylesheet block carrying segmented rules as capture-owned. */
 export const SEGMENT_STYLE_ATTRIBUTE = 'data-blocks-engine-capture-fluid-rules';
 /** Attribute pattern used by the exporter to recognize those blocks. */
 export const FLUID_RULES_STYLE_ATTRIBUTE = /\bdata-blocks-engine-capture-fluid-rules\b/i;
 /** Only geometry that a runtime plausibly derives from viewport width. */
-const LEARNABLE_PROPERTIES = [ 'width', 'height', 'font-size', 'padding-top', 'transform-x', 'transform-y', 'transform-scale', 'inset-top', 'inset-left', 'min-height' ] as const;
+export const LEARNABLE_PROPERTIES = [ 'width', 'height', 'font-size', 'padding-top', 'transform-x', 'transform-y', 'transform-scale', 'inset-top', 'inset-left', 'min-height' ] as const;
 
 export type LearnableProperty = ( typeof LEARNABLE_PROPERTIES )[ number ] | 'left';
 
@@ -143,6 +143,8 @@ export interface FluidSweepOptions {
 	 * Applies to the default adaptive ladder only.
 	 */
 	memo?: FluidSeriesMemo;
+	/** Sample the coarse widths even when the page's own geometry is explained by fewer: what it embeds may not be. */
+	coarse?: boolean;
 	/** Reports how the adaptive sweep shared work through `memo`, once per call. */
 	onSweep?: ( stats: FluidSweepStats ) => void;
 	onProgress?: ( ( width: number, elements: number ) => void ) | undefined;
@@ -743,7 +745,7 @@ async function learnFluidGeometry(
 			const sheetObservations = sheets ? await runtimeSheetSeries( page, sampledWidths ) : [];
 			const sheetsConstant = ( ! sheets || sheetObservations.length > 0 ) && sheetObservations.every( series => series.length === probeWidths.length &&
 				series.every( sample => Number.isFinite( sample.value ) && sample.value === series[ 0 ]!.value ) );
-			if ( ! sheetsConstant || ! constantAcross( unexplained(), probeWidths.length, await perpetual() ) ) {
+			if ( options.coarse || ! sheetsConstant || ! constantAcross( unexplained(), probeWidths.length, await perpetual() ) ) {
 				for ( const width of answered( coarseWidths ) ) if ( ! sampledWidths.includes( width ) ) await sample( width );
 				// Runtime-fitted phone text can have an offset as well as a slope.
 				// Observe below 390 and a third interior phone width: a bounded

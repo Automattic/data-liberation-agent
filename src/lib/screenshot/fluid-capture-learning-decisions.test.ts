@@ -185,6 +185,16 @@ describe( 'learnFluidDeclarations', () => {
 		expect( css.match( /@media/g ) ).toHaveLength( 4 );
 	} );
 
+	it( 'follows a scale closely enough for the box it scales', () => {
+		// Measured: a form scaled to a frame that all but stops growing near 1366px.
+		const scales = [ [ 1200, 1148.42 ], [ 1280, 1224.78 ], [ 1366, 1306.9 ], [ 1440, 1307.6 ], [ 1920, 1307.6 ] ] as const;
+		const samples = scales.map( ( [ viewport, value ] ) => ( { viewport, value, transformOrigin: '0px 0px' } ) );
+		const { css } = learnFluidDeclarations( input( { 'a:transform-scale': samples } ) ).learned[ 0 ]!;
+		const rule = `@media (min-width:0px) { a { transform: ${ css.replace( /^scale\(calc\((.*) \/ 1000px\)\)$/, '$1' ) } !important; }`;
+		// Half a thousandth is a third of a pixel at the far edge of a 750px form.
+		for ( const [ width, value ] of scales ) expect( Math.abs( ruleValue( rule, width, 'transform' ) - value ), `scale at ${ width }` ).toBeLessThanOrEqual( 0.1 );
+	} );
+
 	it( 'keeps one rule for a custom property a single relationship reproduces', () => {
 		const decision = learnFluidDeclarations( input( { 'a:--bar': series( width => width * 0.12 + 37.5 ) } ) );
 		expect( decision.byKind ).toEqual( { affine: 1 } );

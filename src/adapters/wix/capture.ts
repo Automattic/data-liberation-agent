@@ -25,6 +25,7 @@ import { normalizeWixGalleryStrips } from './gallery-strip-geometry.js';
 import { staticWixRepeaters } from './repeater-grid.js';
 import { annotateWixInteractionEvidence } from './interaction-evidence.js';
 import { waitForWixHydration } from './hydration.js';
+import { revealWixGalleryProducts } from './product-gallery.js';
 import { WIX_LIKE_CONTROLS, withoutWixLikeControls } from './like-controls.js';
 import { annotateWixAuthorProfiles, wixMemberProfileCandidate, wixMemberProfileOmission } from './member-profiles.js';
 
@@ -1040,7 +1041,12 @@ export const capture: LiberationHooks = {
 			ctx.unfinished?.( 'Wix Blog comments' );
 		}
 		if ( ! await wixBlogStatsLoaded( page ) ) ctx.unfinished?.( 'Wix Blog reactions' );
-		if ( images || comments !== 'none' ) await restoreScroll();
+		const products = await revealWixGalleryProducts( page );
+		if ( products === 'pending' ) {
+			process.stderr.write( `[wix] ${ ctx.url } (${ ctx.viewport }): store gallery not shown within the wait\n` );
+			ctx.unfinished?.( 'Wix Stores gallery' );
+		}
+		if ( images || comments !== 'none' || products !== 'none' ) await restoreScroll();
 		for ( const [ index, fragment ] of fragments.entries() ) {
 			// Opening a runtime menu may have replaced every previously marked link.
 			await page.evaluate( collectWixAnchorFragments, WIX_CAPTURE_CHROME_SELECTOR );

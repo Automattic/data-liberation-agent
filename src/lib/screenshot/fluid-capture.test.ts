@@ -1046,9 +1046,9 @@ describe( 'learnAndApplyFluidGeometry', () => {
 		// runtime's inline pixels must not outrank them.
 		const style = await page.locator( 'style[data-blocks-engine-capture-fluid-rules]' ).textContent();
 		expect( style ).toContain( '@media (max-width:767px)' );
-		expect( style ).toContain( '21.42vw' );
+		expect( style ).toContain( '21.4192vw' );
 		expect( style ).toContain( '@media (min-width:768px)' );
-		expect( style ).toContain( '23.36vw' );
+		expect( style ).toContain( '23.3639vw' );
 		expect( await page.locator( '#portfolio' ).getAttribute( 'data-blocks-engine-capture-fluid-segment' ) ).toBeTruthy();
 		expect( await page.locator( '#portfolio' ).getAttribute( 'style' ) ).not.toContain( 'font-size' );
 
@@ -1142,7 +1142,7 @@ describe( 'learnAndApplyFluidGeometry', () => {
 			settleMs: 50,
 		} );
 
-		expect( await page.locator( 'style[data-blocks-engine-capture-fluid-rules]' ).textContent() ).toContain( '21.42vw' );
+		expect( await page.locator( 'style[data-blocks-engine-capture-fluid-rules]' ).textContent() ).toContain( '21.4192vw' );
 		// A late runtime write (viewport resize, re-layout) would put back
 		// inline pixels, which outrank the stylesheet at every width. The
 		// capture must strip them until serialization.

@@ -55,7 +55,15 @@ const TOLERANCE_PX = 2;
 /** Minimum observations before a relationship is credible rather than coincidence. */
 const MIN_SAMPLES = 3;
 
-function round( value: number, places = 2 ): number {
+/**
+ * Decimals a written value keeps. A source writes lengths with four or so, and
+ * a box can be only a few hundredths of a pixel wider than its longest line.
+ * Rounding a font size up, or a box down, by less than that moves the line's
+ * last word to the next one.
+ */
+const WRITTEN_DECIMALS = 4;
+
+function round( value: number, places = WRITTEN_DECIMALS ): number {
 	const factor = 10 ** places;
 	return Math.round( value * factor ) / factor;
 }
@@ -121,6 +129,12 @@ function predictContinuous( model: Exclude< FluidModel, { kind: 'breakpoint' } >
 
 /** How far a fitted run may miss its own samples before its value is corrected. */
 const RESIDUAL_PX = 0.5;
+/**
+ * The same for a scale, which is fitted as thousandths. Its miss grows with the
+ * box it scales: half a thousandth moves the far edge of a wide form by most of
+ * a pixel, and every glyph in between.
+ */
+export const SCALE_RESIDUAL = 0.05;
 
 /**
  * Follow the samples a tolerant fit only approximates.
@@ -133,7 +147,7 @@ const RESIDUAL_PX = 0.5;
  * correction keeps its end value, so a width nobody measured is never moved
  * further than the nearest sample was.
  */
-export function followSamples< Model extends FluidModel >( model: Model, samples: readonly GeometrySample[] ): Model {
+export function followSamples< Model extends FluidModel >( model: Model, samples: readonly GeometrySample[], residual = RESIDUAL_PX ): Model {
 	// A percentage follows its parent, and whole-pixel steps are already exact.
 	if ( model.kind === 'breakpoint' || model.kind === 'container' || model.css.includes( 'round(' ) ) return model;
 	const misses = samples
@@ -143,13 +157,13 @@ export function followSamples< Model extends FluidModel >( model: Model, samples
 			miss: sample.value - ( model.kind === 'constant' ? Number.parseFloat( model.css ) : predictContinuous( model, sample ) ),
 		} ) )
 		.sort( ( a, b ) => a.viewport - b.viewport );
-	// A model fitted to other samples than these is not theirs to correct; its
-	// written floor, cap or constant may be rounded by up to half a pixel.
-	if ( ! misses.every( ( { miss } ) => Math.abs( miss ) <= TOLERANCE_PX + 0.5 ) || misses.every( ( { miss } ) => Math.abs( miss ) <= RESIDUAL_PX ) ) return model;
+	// A model fitted to other samples than these is not theirs to correct; half a
+	// pixel of room keeps one that only just fits.
+	if ( ! misses.every( ( { miss } ) => Math.abs( miss ) <= TOLERANCE_PX + 0.5 ) || misses.every( ( { miss } ) => Math.abs( miss ) <= residual ) ) return model;
 	// Fewest steps: split a span only where a line across it leaves a sample out.
 	const span = ( from: number, to: number ): number[] => {
 		const [ low, high ] = [ misses[ from ]!, misses[ to ]! ];
-		let worst = from, most = RESIDUAL_PX;
+		let worst = from, most = residual;
 		for ( let index = from + 1; index < to; index++ ) {
 			const { viewport, miss } = misses[ index ]!;
 			const off = Math.abs( low.miss + ( high.miss - low.miss ) * ( viewport - low.viewport ) / ( high.viewport - low.viewport ) - miss );
@@ -164,7 +178,7 @@ export function followSamples< Model extends FluidModel >( model: Model, samples
 		const change = to.miss - from.miss;
 		if ( Math.abs( change ) < 0.01 ) continue;
 		const slope = Math.abs( change ) / ( to.viewport - from.viewport );
-		terms.push( `${ change < 0 ? '-' : '+' } clamp(0px,${ round( slope * 100, 3 ) }vw - ${ round( slope * from.viewport ) }px,${ round( Math.abs( change ) ) }px)` );
+		terms.push( `${ change < 0 ? '-' : '+' } clamp(0px,${ round( slope * 100 ) }vw - ${ round( slope * from.viewport ) }px,${ round( Math.abs( change ) ) }px)` );
 	}
 	return terms.length ? { ...model, css: `calc(${ model.css } ${ terms.join( ' ' ) })` } : model;
 }
@@ -282,9 +296,9 @@ function learnContinuousModel( samples: readonly GeometrySample[] ): FluidModel 
 	if ( fits( ordered, ( viewport ) => Math.max( floor, ratio * viewport ) ) ) {
 		return {
 			kind: 'floored',
-			css: `max(${ round( floor, 0 ) }px, ${ round( ratio * 100 ) }vw)`,
+			css: `max(${ round( floor ) }px, ${ round( ratio * 100 ) }vw)`,
 			ratio,
-			floor: round( floor, 0 ),
+			floor: round( floor ),
 		};
 	}
 
@@ -479,7 +493,7 @@ function viewportModelForRun( run: readonly GeometrySample[], allowBoundedAffine
 	if ( run.length === 2 ) {
 		const [ first, second ] = run;
 		if ( Math.abs( second.value - first.value ) <= TOLERANCE_PX ) {
-			return { kind: 'constant', css: `${ round( ( first.value + second.value ) / 2, 0 ) }px`, value: first.value };
+			return { kind: 'constant', css: `${ round( ( first.value + second.value ) / 2 ) }px`, value: first.value };
 		}
 		const ratio = second.value / second.viewport;
 		if ( fits( run, ( viewport ) => ratio * viewport ) ) {
@@ -511,7 +525,7 @@ function viewportModelForRun( run: readonly GeometrySample[], allowBoundedAffine
 	if ( allowSignedAffine && model.kind === 'breakpoint' ) {
 		const line = leastSquaresLine( run );
 		if ( line && fits( run, viewport => line.slope * viewport + line.intercept ) ) {
-			return { kind: 'affine', ...line, css: `calc(${ round( line.slope * 100, 4 ) }vw ${ line.intercept < 0 ? '-' : '+' } ${ round( Math.abs( line.intercept ), 4 ) }px)` };
+			return { kind: 'affine', ...line, css: `calc(${ round( line.slope * 100 ) }vw ${ line.intercept < 0 ? '-' : '+' } ${ round( Math.abs( line.intercept ) ) }px)` };
 		}
 	}
 	if (
@@ -587,11 +601,11 @@ export function learnSegmentedFluidModel( samples: readonly GeometrySample[], op
 	return fitted && { ...fitted, segments: fitted.segments.map( ( segment ) => ( {
 		...segment,
 		model: followSamples( segment.model, samples.filter( ( sample ) => Number.isFinite( sample.value ) &&
-			( segment.minWidth === null || sample.viewport >= segment.minWidth ) && ( segment.maxWidth === null || sample.viewport <= segment.maxWidth ) ) ),
+			( segment.minWidth === null || sample.viewport >= segment.minWidth ) && ( segment.maxWidth === null || sample.viewport <= segment.maxWidth ) ), options.residual ),
 	} ) ) };
 }
 
-interface SegmentOptions { holdUnfitted?: boolean; holdNarrowForBoundedAffine?: boolean; preserveAbsence?: boolean; allowSignedAffine?: boolean }
+interface SegmentOptions { holdUnfitted?: boolean; holdNarrowForBoundedAffine?: boolean; preserveAbsence?: boolean; allowSignedAffine?: boolean; residual?: number }
 
 function fitSegments( samples: readonly GeometrySample[], options: SegmentOptions ): SegmentedFluidModel | null {
 	// Missing inline pixels are a real regime: remove the captured declaration
@@ -651,7 +665,7 @@ function fitSegments( samples: readonly GeometrySample[], options: SegmentOption
 			? nested.map( ( segment, index ) => index === nested.length - 1 ? { ...segment, maxWidth: switchWidth - 1 } : segment )
 			: narrow === null
 			? usable.slice( 0, split ).map( ( sample, index ) => ( {
-				model: { kind: 'constant' as const, css: `${ round( sample.value, 0 ) }px`, value: sample.value },
+				model: { kind: 'constant' as const, css: `${ round( sample.value ) }px`, value: sample.value },
 				minWidth: index === 0 ? null : sample.viewport,
 				maxWidth: index === split - 1 ? switchWidth - 1 : usable[ index + 1 ]!.viewport - 1,
 			} ) )
@@ -689,7 +703,7 @@ function fitSegments( samples: readonly GeometrySample[], options: SegmentOption
 				if ( ! options.holdUnfitted ) return null;
 				const held = usable[ start ]!.value;
 				runs.push( {
-					model: { kind: 'constant', css: `${ round( held, 0 ) }px`, value: held },
+					model: { kind: 'constant', css: `${ round( held ) }px`, value: held },
 					start,
 					end: start + 1,
 				} );
@@ -700,7 +714,7 @@ function fitSegments( samples: readonly GeometrySample[], options: SegmentOption
 			runs.push( {
 				model: {
 					kind: 'constant',
-					css: `${ round( sorted[ Math.floor( sorted.length / 2 ) ]!, 0 ) }px`,
+					css: `${ round( sorted[ Math.floor( sorted.length / 2 ) ]! ) }px`,
 					value: sorted[ Math.floor( sorted.length / 2 ) ]!,
 				},
 				start,

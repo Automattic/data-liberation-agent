@@ -30,7 +30,7 @@ describe( 'optional pixel regimes', () => {
 			{ viewport: 1440, value: 820 }, { viewport: 1920, value: 820 },
 		], { preserveAbsence: true, holdUnfitted: true } );
 		expect( result?.segments.map( segment => [ segment.minWidth, segment.maxWidth, segment.model.css ] ) ).toEqual( [
-			[ 768, 1439, 'max(820px, 65.7vw)' ], [ 1440, null, '820px' ],
+			[ 768, 1439, 'max(820px, 65.7031vw)' ], [ 1440, null, '820px' ],
 		] );
 	} );
 
@@ -59,6 +59,14 @@ const headerOffset = at( [
 ] );
 
 describe( 'learnFluidModel', () => {
+	it( 'writes a constant as the source did, so its text keeps fitting its box', () => {
+		// At 26.67px this font size makes a 448.5px line 0.05px wider: past a 448.53px box.
+		expect( learnFluidModel( at( [ [ 390, 26.6668 ], [ 768, 26.6668 ], [ 1440, 26.6668 ] ] ) ) ).toMatchObject( { kind: 'constant', css: '26.6668px' } );
+		// A width held at one phone size is not rounded below it either.
+		const width = learnSegmentedFluidModel( at( [ [ 390, 448.3906 ], [ 600, 900 ], [ 768, 500 ], [ 1440, 700.25 ] ] ), { holdUnfitted: true } )!;
+		expect( width.segments[ 0 ]!.model.css ).toBe( '448.3906px' );
+	} );
+
 	it( 'reproduces integer text-fit steps with a bounded affine rule (#1210)', () => {
 		const samples = at( [ [ 320, 20 ], [ 360, 23 ], [ 390, 26 ], [ 414, 28 ], [ 600, 30 ] ] );
 		const model = learnFluidModel( samples );
@@ -174,7 +182,7 @@ describe( 'learnFluidModel', () => {
 		);
 		expect( model ).toMatchObject( {
 			kind: 'capped',
-			css: 'min(355.3px, 23.39vw)',
+			css: 'min(355.3px, 23.3887vw)',
 			cap: 355.3,
 		} );
 	} );
@@ -267,7 +275,7 @@ describe( 'learnWidestFluidModel', () => {
 				[ 1920, 1049 ],
 			] )
 		);
-		expect( model ).toMatchObject( { kind: 'proportional', css: 'round(down, 54.64vw, 1px)' } );
+		expect( model ).toMatchObject( { kind: 'proportional', css: 'round(down, 54.6354vw, 1px)' } );
 	} );
 
 	// The regression this guards: an element that merely fills its parent was
@@ -339,7 +347,7 @@ describe( 'learnWidestFluidModel', () => {
 		expect( desktop ).toMatchObject( { minWidth: 1024, maxWidth: 1919 } );
 		expect( desktop.model.kind ).toBe( 'affine' );
 		expect( tail ).toMatchObject( { minWidth: 1920, maxWidth: null } );
-		expect( tail.model ).toMatchObject( { kind: 'constant', css: '89px' } );
+		expect( tail.model ).toMatchObject( { kind: 'constant', css: '88.8281px' } );
 	} );
 
 	it( 'reproduces the header offset within a pixel through its segmented rules', () => {
@@ -486,9 +494,9 @@ describe( 'learnSegmentedFluidModel', () => {
 		expect( segmented!.segments ).toHaveLength( 2 );
 		const [ mobile, desktop ] = segmented!.segments;
 		expect( mobile ).toMatchObject( { minWidth: null, maxWidth: 767 } );
-		expect( mobile.model ).toMatchObject( { kind: 'proportional', css: '21.42vw' } );
+		expect( mobile.model ).toMatchObject( { kind: 'proportional', css: '21.4167vw' } );
 		expect( desktop ).toMatchObject( { minWidth: 768, maxWidth: null } );
-		expect( desktop.model ).toMatchObject( { kind: 'capped', css: 'min(355.4px, 23.38vw)' } );
+		expect( desktop.model ).toMatchObject( { kind: 'capped', css: 'min(355.4px, 23.375vw)' } );
 	} );
 
 	it( 'renders every sampled width within tolerance through its rules', () => {
@@ -547,9 +555,9 @@ describe( 'learnSegmentedFluidModel', () => {
 			{ holdUnfitted: true }
 		)!;
 		expect( segmented.segments.map( ( { model, minWidth, maxWidth } ) => [ model.css, minWidth, maxWidth ] ) ).toEqual( [
-			[ '21.42vw', null, 1023 ],
+			[ '21.4167vw', null, 1023 ],
 			[ '500px', 1024, 1279 ],
-			[ '23.38vw', 1280, null ],
+			[ '23.375vw', 1280, null ],
 		] );
 	} );
 
@@ -569,16 +577,16 @@ describe( 'learnSegmentedFluidModel', () => {
 	it( 'emits nested media rules', () => {
 		const segmented = learnSegmentedFluidModel( scaledHeadline )!;
 		const css = segmentedCss( '[data-blocks-engine-capture-fluid-segment="0"]', 'font-size', segmented.segments );
-		expect( css ).toContain( '@media (max-width:767px) {\n:is(#data-blocks-engine-capture-fluid-specificity, [data-blocks-engine-capture-fluid-segment="0"]) { font-size: 21.42vw !important; }\n}' );
-		expect( css ).toContain( '@media (min-width:768px) {\n:is(#data-blocks-engine-capture-fluid-specificity, [data-blocks-engine-capture-fluid-segment="0"]) { font-size: min(355.4px, 23.38vw) !important; }\n}' );
+		expect( css ).toContain( '@media (max-width:767px) {\n:is(#data-blocks-engine-capture-fluid-specificity, [data-blocks-engine-capture-fluid-segment="0"]) { font-size: 21.4167vw !important; }\n}' );
+		expect( css ).toContain( '@media (min-width:768px) {\n:is(#data-blocks-engine-capture-fluid-specificity, [data-blocks-engine-capture-fluid-segment="0"]) { font-size: min(355.4px, 23.375vw) !important; }\n}' );
 	} );
 
 	it( 'emits the frozen tail as a media-scoped constant', () => {
 		const segmented = learnSegmentedFluidModel( headerOffset )!;
 		const css = segmentedCss( '[data-blocks-engine-capture-fluid-segment="7"]', 'padding-top', segmented.segments );
-		expect( css ).toContain( '@media (max-width:1023px) {\n:is(#data-blocks-engine-capture-fluid-specificity, [data-blocks-engine-capture-fluid-segment="7"]) { padding-top: calc(11.87vw + 38.08px) !important; }\n}' );
-		expect( css ).toContain( '@media (min-width:1024px) and (max-width:1919px) {\n:is(#data-blocks-engine-capture-fluid-specificity, [data-blocks-engine-capture-fluid-segment="7"]) { padding-top: calc(4.13vw + 19.5px) !important; }\n}' );
-		expect( css ).toContain( '@media (min-width:1920px) {\n:is(#data-blocks-engine-capture-fluid-specificity, [data-blocks-engine-capture-fluid-segment="7"]) { padding-top: 89px !important; }\n}' );
+		expect( css ).toContain( '@media (max-width:1023px) {\n:is(#data-blocks-engine-capture-fluid-specificity, [data-blocks-engine-capture-fluid-segment="7"]) { padding-top: calc(11.8734vw + 38.0784px) !important; }\n}' );
+		expect( css ).toContain( '@media (min-width:1024px) and (max-width:1919px) {\n:is(#data-blocks-engine-capture-fluid-specificity, [data-blocks-engine-capture-fluid-segment="7"]) { padding-top: calc(4.1334vw + 19.5044px) !important; }\n}' );
+		expect( css ).toContain( '@media (min-width:1920px) {\n:is(#data-blocks-engine-capture-fluid-specificity, [data-blocks-engine-capture-fluid-segment="7"]) { padding-top: 88.8281px !important; }\n}' );
 	} );
 } );
 
@@ -588,7 +596,7 @@ describe( 'a cap one sample shows', () => {
 		.segments.map( ( { minWidth, maxWidth, model } ) => [ minWidth, maxWidth, model.css ] );
 	it( 'is the start of the next relationship when the wider samples keep growing from it', () => {
 		expect( rules( width => width < 1000 ? 300 : width < 1366 ? width * 1135 / 1366 : width / 2 + 452 ) ).toEqual( [
-			[ null, 1199, '300px' ], [ 1200, 1365, '83.09vw' ], [ 1366, null, 'calc(50vw + 452px)' ],
+			[ null, 1199, '300px' ], [ 1200, 1365, '83.0893vw' ], [ 1366, null, 'calc(50vw + 452px)' ],
 		] );
 	} );
 	it( 'stays a cap when the wider samples hold it, or leave it for another layout', () => {

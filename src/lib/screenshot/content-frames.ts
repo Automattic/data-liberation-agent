@@ -10,6 +10,7 @@ import { rewriteCssUrlReferences } from '../css-url-escapes.js';
 import { rewriteMediaReferences } from '../srcset.js';
 import { orElse } from '../failure-class.js';
 import { NODE_ID_ATTRIBUTE } from './box-tree.js';
+import type { ContentFrameWidths } from './content-frame-widths.js';
 import { sanitizeFrozenHtml } from './freeze.js';
 import type { ProfileDiagnostic } from './manifest-queue.js';
 import { withEvaluateTimeout } from './page-helpers.js';
@@ -31,7 +32,7 @@ export function contentFrameScopeClass( id: string ): string {
 /** Where a frame's linked stylesheets are read from. */
 type StylesheetReader = Pick<CapturedResourceStore, 'readPageStylesheet'>;
 
-export async function captureContentFrames( page: Page, selectors: readonly string[], resources: StylesheetReader, diagnostics?: ProfileDiagnostic[] ): Promise<Map<string, string>> {
+export async function captureContentFrames( page: Page, selectors: readonly string[], resources: StylesheetReader, diagnostics?: ProfileDiagnostic[], widths?: ContentFrameWidths ): Promise<Map<string, string>> {
 	const snapshots = new Map<string, string>();
 	const handles = await page.$$( selectors.join( ',' ) );
 	for ( const handle of handles ) {
@@ -48,6 +49,8 @@ export async function captureContentFrames( page: Page, selectors: readonly stri
 				const base = await frame.evaluate( () => document.baseURI );
 				if ( !/^https?:/i.test( base ) || frame.url() === 'about:blank' ) return undefined;
 				if ( !await hasRenderedContent( frame ) ) return undefined;
+				const pageWidth = page.viewportSize()?.width;
+				if ( widths && pageWidth ) await widths.track( id, frame, pageWidth ).catch( orElse( undefined ) );
 				const html = await capturePageHtml( frame, diagnostics );
 				const height = await handle.evaluate( element => element.clientHeight );
 				const rootFontSize = () => parseFloat( getComputedStyle( document.documentElement ).fontSize );
@@ -185,7 +188,8 @@ async function projectFrame( id: string, html: string, base: string, height: num
 	};
 	// No fixed width: the parent's own layout (and its responsive projection)
 	// sizes the wrapper, so a desktop pixel width cannot overflow narrower views.
-	style( `:where(${ scope }){display:block;contain:layout;max-width:100%;min-height:${ height }px}`
+	style( `:where(${ scope }){display:block;contain:layout;max-width:100%}`
+		+ `:where(${ scope }) :where(${ documentRoots.html }){min-height:${ height }px}`
 		// A document starts from initial text styles, not from its embedder's.
 		+ `:where(${ scope }) :where(${ documentRoots.html }){font:initial;color:initial;letter-spacing:initial;text-align:initial;text-transform:initial;white-space:initial}`
 		// A body's background paints below negative layers in a document; in a

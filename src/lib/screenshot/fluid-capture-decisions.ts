@@ -13,6 +13,7 @@ import {
 	learnOffsetModel,
 	learnSegmentedFluidModel,
 	learnWidestFluidModel,
+	SCALE_RESIDUAL,
 	segmentedCss,
 	type FluidModel,
 	type FluidModelSegment,
@@ -383,7 +384,7 @@ export function customPropertyRegimes( samples: readonly GeometrySample[] ): { s
 	const segments: FluidModelSegment[] = [];
 	let unmodelled = 0;
 	const constantPx = ( value: number ): ViewportFluidModel => {
-		const rounded = Math.round( value * 100 ) / 100;
+		const rounded = Math.round( value * 10_000 ) / 10_000;
 		return { kind: 'constant', css: `${ rounded }px`, value: rounded };
 	};
 	regimes.forEach( ( run, index ) => {
@@ -580,7 +581,7 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 			// Hold unfitted observations rather than rejecting fitted desktop runs
 			// because the same document has a nonlinear narrow-screen regime.
 			const segmented = model.kind === 'breakpoint' || model.kind === 'container'
-				? learnSegmentedFluidModel( samples.map( ( { viewport, value } ) => ( { viewport, value } ) ), { holdUnfitted: true, holdNarrowForBoundedAffine: true } )
+				? learnSegmentedFluidModel( samples.map( ( { viewport, value } ) => ( { viewport, value } ) ), { holdUnfitted: true, holdNarrowForBoundedAffine: true, residual: SCALE_RESIDUAL } )
 				: null;
 			if ( ( model.kind === 'breakpoint' || model.kind === 'container' ) && segmented === null ) { unmodelled++; continue; }
 			// Only actual non-identity observations own the origin; the reference
@@ -596,7 +597,7 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 			learned.push( {
 				// Keep the scale owner identifiable during final-state validation;
 				// segmented rules, not this inline placeholder, own its value.
-				id, property: 'transform', css: model.kind === 'breakpoint' || model.kind === 'container' ? 'scale(1)' : `scale(calc(${ followSamples( model, samples ).css } / 1000px))`,
+				id, property: 'transform', css: model.kind === 'breakpoint' || model.kind === 'container' ? 'scale(1)' : `scale(calc(${ followSamples( model, samples, SCALE_RESIDUAL ).css } / 1000px))`,
 				fallbackCss: null, containerRelative: false, sampledCss: null,
 				segmentedCss: segmented ? segmentedCss( `[${ SEGMENT_ATTRIBUTE }="${ id }"]`, 'transform', segmented.segments.map( segment => ( {
 					...segment, model: { ...segment.model, css: `scale(calc(${ segment.model.css } / 1000px))` },

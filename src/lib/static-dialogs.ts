@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { AnyNode, Element } from 'domhandler';
 import { nodePageHelpers } from './browser-kit/page-helpers.js';
 import { DROPDOWN_ANCESTOR_ATTRIBUTE_PATTERN, MAX_DROPDOWN_ANCESTOR_DEPTH, type CapturedDropdownAncestorState } from './screenshot/dropdown-ancestor-state.js';
-import { assembledDeviceGate, reconcileDeviceDocuments } from './device-reconciliation.js';
+import { assembledDeviceDocuments, assembledDeviceGate, reconcileDeviceDocuments } from './device-reconciliation.js';
 import { parseCss, projectStylesheet, scopeCss } from './css-scope.js';
 import { wireCapturedCollections } from './static-collections.js';
 import { hasPhrasingContent } from './html-content-model.js';
@@ -308,12 +308,22 @@ export function repeatedMenu( trigger: AnnouncedTrigger, triggers: readonly Anno
 /**
  * One panel serves every device. Where two devices styled the same selectors
  * differently, each version applies only while its own document is selected.
- * Styles only one device recorded stay unconditional.
+ * Styles only one device recorded stay unconditional. A device on which no
+ * popup was opened shows the panel as the device whose document it shares does.
  */
 function devicePanelCss( $: cheerio.CheerioAPI, cssDevices: Map< string, Set< string | undefined > > ): string[] {
+	const recorded = new Set( [ ...cssDevices.values() ].flatMap( devices => [ ...devices ] ) );
+	const unopened = [ ...assembledDeviceDocuments( $ ) ].filter( ( [ key ] ) => ! recorded.has( key ) );
+	const gate = ( device: string ): string | undefined => {
+		const own = assembledDeviceGate( $, device );
+		if ( ! own ) return undefined;
+		// A device with a document of its own falls back to the page's default one.
+		const followers = unopened.filter( ( [ , document ] ) => document === device || ( ! recorded.has( document ) && own.includes( ':not(' ) ) );
+		return [ own, ...followers.flatMap( ( [ key ] ) => assembledDeviceGate( $, key ) ?? [] ) ].join( ',' );
+	};
 	const sheets = [ ...cssDevices ].map( ( [ css, devices ] ) => {
 		const [ device ] = devices;
-		const scope = devices.size === 1 && device ? assembledDeviceGate( $, device ) : undefined;
+		const scope = devices.size === 1 && device ? gate( device ) : undefined;
 		const selectors = new Set< string >();
 		if ( scope ) projectStylesheet( () => parseCss( css ).walkRules( rule => { selectors.add( rule.selector ); } ), () => undefined );
 		return { css, device, scope, selectors };

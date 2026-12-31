@@ -17,6 +17,7 @@ import { MAX_REDIRECTS, assertPublicHttpUrl, safeFetch, type SafeFetchResult } f
 import { uniqueAssetPath } from '../portable-assets.js';
 import type { BrowserContext, Page, Request, Response } from 'playwright';
 import { orElse } from '../failure-class.js';
+import { DEFAULT_MAX_FILE_BYTES } from '../export-file-limit.js';
 import { profileStylesheetKey } from './profile-stylesheet.js';
 
 const CAPTURED_RESOURCE_TYPES = new Set( [
@@ -43,7 +44,7 @@ const REPLAY_RESPONSE_HEADERS = new Set( [
 	'cross-origin-resource-policy',
 	'timing-allow-origin',
 ] );
-// Tuned for the common case — images, fonts, stylesheets, scripts. Video/audio
+// Tuned for the common case — images, stylesheets, scripts. Video/audio
 // get their own, much wider ceiling below: a flat 10 MB cap rejects ordinary
 // web video outright regardless of how much of the run's aggregate budget
 // (MAX_CAPTURED_RESOURCE_TOTAL_BYTES) is actually free.
@@ -57,6 +58,11 @@ const MAX_CAPTURED_RESOURCE_BYTES = 10 * 1024 * 1024;
 // Exported so tests can assert against the real values instead of duplicating
 // (and risking drift from) the constants below.
 export const MAX_CAPTURED_VIDEO_RESOURCE_BYTES = 100 * 1024 * 1024;
+// A font a page rendered with. Faces with a very large character set run past the
+// common limit, and without its font the text falls back to another typeface.
+// Nothing larger than the export's per-file limit could ship anyway. A browser
+// only requests the faces it draws text with, so unused ones never count here.
+export const MAX_CAPTURED_RENDERED_FONT_BYTES = DEFAULT_MAX_FILE_BYTES;
 export const MAX_CAPTURED_RESOURCE_TOTAL_BYTES = 256 * 1024 * 1024;
 // The slice of the aggregate budget reserved for render-critical resources
 // (stylesheets and fonts). Media and every other resource kind may not draw
@@ -1226,15 +1232,17 @@ export class CapturedResourceStore {
 			const metadata = replayableResponseMetadata( response.status(), headers, await replayRequestHeaders( response, headers ) );
 			if ( ! metadata ) { this.markUncacheableReplay(url); return; }
 			const declaredBytes = Number( headers[ 'content-length' ] );
+			const resourceType = response.request().resourceType();
+			const ceiling = resourceType === 'font' ? MAX_CAPTURED_RENDERED_FONT_BYTES : MAX_CAPTURED_RESOURCE_BYTES;
 			if (
 				Number.isFinite( declaredBytes ) &&
-				declaredBytes > MAX_CAPTURED_RESOURCE_BYTES
+				declaredBytes > ceiling
 			)
 				return;
-			const body = await responseBodyWithTimeout( response );
-			if ( decodedFontBody( response.request().resourceType(), body ) ) { this.markUncacheableReplay( url ); return; }
+			const body = await responseBodyWithTimeout( response, declaredBytes > MAX_CAPTURED_RESOURCE_BYTES ? resourceTimeoutMs( ceiling ) : undefined );
+			if ( decodedFontBody( resourceType, body ) ) { this.markUncacheableReplay( url ); return; }
 			if (
-				body.length > MAX_CAPTURED_RESOURCE_BYTES ||
+				body.length > ceiling ||
 				this.replayBytes + body.length > this.totalByteLimit
 			)
 				return;
@@ -1368,7 +1376,7 @@ export class CapturedResourceStore {
 			( isRenderCriticalResourceType( resourceType ) || isRenderCriticalContentType( contentType ) );
 		const byteCeiling = fetched
 			? mediaByteCeiling
-			: this.resourceByteCeiling( isVideoOrAudioContentType( contentType ), renderCritical );
+			: this.resourceByteCeiling( isVideoOrAudioContentType( contentType ), renderCritical, resourceType === 'font' );
 		const declaredBytes = Number( headers[ 'content-length' ] );
 		if ( Number.isFinite( declaredBytes ) && declaredBytes > byteCeiling ) {
 			throw new Error( `resource body ${ declaredBytes } bytes exceeds max ${ byteCeiling }` );
@@ -1378,7 +1386,9 @@ export class CapturedResourceStore {
 		if ( ! pathWithin( this.resourceDir, destination ) ) {
 			throw new Error( 'resource path escapes the capture directory' );
 		}
-		const timeoutMs = resourceTimeoutMs( Number.isFinite( declaredBytes ) ? declaredBytes : byteCeiling );
+		// A large font downloads beside the rest of the page, so it gets its limit's time, not its size's.
+		const largeFont = resourceType === 'font' && declaredBytes > MAX_CAPTURED_RESOURCE_BYTES;
+		const timeoutMs = resourceTimeoutMs( Number.isFinite( declaredBytes ) && ! largeFont ? declaredBytes : byteCeiling );
 		let body = fetched?.body ?? ( await responseBodyWithTimeout( response, timeoutMs ) );
 		if ( decodedFontBody( resourceType, body ) ) {
 			const original = await this.fetchMedia( requestedUrl.href, byteCeiling, timeoutMs );
@@ -1455,8 +1465,8 @@ export class CapturedResourceStore {
 	}
 
 	/**
-	 * The byte ceiling for a single resource capture. Video/audio get a much
-	 * wider ceiling than the flat limit tuned for images — but never wider
+	 * The byte ceiling for a single resource capture. Video/audio and fonts a
+	 * page rendered with get a wider ceiling than the flat limit — but never wider
 	 * than what remains of the run's aggregate resource budget
 	 * ({@link MAX_CAPTURED_RESOURCE_TOTAL_BYTES}) AT THE TIME IT IS CALLED, so
 	 * a single large asset cannot request more than the run has left. This is
@@ -1471,8 +1481,8 @@ export class CapturedResourceStore {
 	 * the media limit (the run budget less the render-critical reserve), so it can never spend the slice
 	 * reserved for render-critical resources.
 	 */
-	private resourceByteCeiling( isVideoLike: boolean, renderCritical: boolean ): number {
-		const typeCeiling = isVideoLike ? MAX_CAPTURED_VIDEO_RESOURCE_BYTES : MAX_CAPTURED_RESOURCE_BYTES;
+	private resourceByteCeiling( isVideoLike: boolean, renderCritical: boolean, renderedFont = false ): number {
+		const typeCeiling = isVideoLike ? MAX_CAPTURED_VIDEO_RESOURCE_BYTES : renderedFont ? MAX_CAPTURED_RENDERED_FONT_BYTES : MAX_CAPTURED_RESOURCE_BYTES;
 		const budget = renderCritical ? this.totalByteLimit : this.mediaByteLimit;
 		const remaining = Math.max( 0, budget - this.capturedBytes );
 		return Math.min( typeCeiling, remaining );
