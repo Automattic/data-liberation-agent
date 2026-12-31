@@ -174,6 +174,18 @@ around it when the other device's marker lands in shared content. The default
 marker keeps its position and the other device gets its own marker at the
 captured landing. A fragment without a proven landing still prevents the split.
 
+When a body component has device copies, export also tries to align their
+content in document order. Shared content retains each device's classes and
+inline styles. A wrapper that only one device needs has no box on the others,
+and unmatched children remain device-specific. When devices use different
+image files, the union creates a `srcset` only when their URLs identify density
+variants of the same crop and their CSS boxes are the same size. Otherwise the
+union keeps each device's image while still sharing the surrounding content.
+If the stylesheet cascade or interaction evidence cannot be preserved, export
+keeps the affected copy.
+Equivalent viewport entrances on shared nodes retain startup observations from
+all compatible canvases; conflicting observations keep their respective copies.
+
 A form field whose id is regenerated on each load, with its label in another
 cell, takes the default's id when both forms list the same captioned controls in
 the same places. A wrapper only the default renders stays, without a box on the
