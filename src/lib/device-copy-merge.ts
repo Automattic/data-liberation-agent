@@ -1,11 +1,12 @@
 import * as cheerio from 'cheerio';
 import type { AnyNode, Element } from 'domhandler';
 import { mediaFamily, namedRenditionSize } from './capture-export-collection.js';
-import { deviceStyles, restoredCascade, type ComparedElement, type DeviceStyles } from './device-cascade.js';
+import { cascadedValue, deviceStyles, restoredCascade, type ComparedElement, type DeviceStyles } from './device-cascade.js';
 import { isElementNode } from './html-nodes.js';
 import { positionalSelectorPath } from './positional-selector.js';
 import type { LinkedStylesheetReader } from './responsive-stylesheets.js';
 import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
+import { srcsetCandidates } from './srcset.js';
 import { inlineDeclarations } from './viewport-correspondence.js';
 import { VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
 
@@ -60,7 +61,7 @@ const isText = ( node: AnyNode ): boolean => node.type === 'text' && ( node.data
 const contentNodes = ( nodes: readonly AnyNode[] ): AnyNode[] => nodes.filter( node => isText( node ) || ( isElementNode( node ) && ! UNRENDERED.has( node.tagName ) && node.attribs[ ONLY ] === undefined ) );
 /** What a container without a meaning of its own tells a reader. */
 const TOLD = /^(?:title|lang|dir|hidden|inert|aria-(?!controls|labelledby|describedby|owns).*)$/;
-const attributesOf = ( node: Element, except?: string ): string => JSON.stringify( Object.entries( node.attribs ).filter( ( [ name ] ) => name !== except && ( plain( node ) ? TOLD.test( name ) : ! INCIDENTAL.test( name ) ) ).sort( ( [ a ], [ b ] ) => a < b ? -1 : 1 ) );
+const attributesOf = ( node: Element, ...except: string[] ): string => JSON.stringify( Object.entries( node.attribs ).filter( ( [ name ] ) => ! except.includes( name ) && ( plain( node ) ? TOLD.test( name ) : ! INCIDENTAL.test( name ) ) ).sort( ( [ a ], [ b ] ) => a < b ? -1 : 1 ) );
 /** The direction an element's text runs in. */
 function direction( node: Element ): string {
 	for ( let current: AnyNode | null = node; current; current = current.parent ) if ( isElementNode( current ) && /^(?:ltr|rtl|auto)$/i.test( current.attribs.dir ?? '' ) ) return current.attribs.dir!.toLowerCase();
@@ -70,25 +71,54 @@ function direction( node: Element ): string {
 const outline = ( node: AnyNode ): string => ! isElementNode( node ) ? JSON.stringify( ( node.type === 'text' ? node.data : '' ).replace( /\s+/g, ' ' ).trim() )
 	: `<${ node.tagName } ${ attributesOf( node ) }${ node.tagName === 'svg' || childNodes( node ).length === 0 ? '' : ' ' }>${ contentNodes( childNodes( node ) ).map( outline ).join( '' ) }`;
 
+const inlineStyle = ( node: Element ): Map< string, string > => new Map( inlineDeclarations( node.attribs.style ?? '' ).map( text => [ text.slice( 0, text.indexOf( ':' ) ).trim().toLowerCase(), text.slice( text.indexOf( ':' ) + 1 ).trim() ] ) );
+
 /** The pixel box an image's own style gives it. */
 function pictureBox( node: Element ): { width: number; height: number; fit: string } | undefined {
-	const style = new Map( inlineDeclarations( node.attribs.style ?? '' ).map( text => [ text.slice( 0, text.indexOf( ':' ) ).trim().toLowerCase(), text.slice( text.indexOf( ':' ) + 1 ).trim() ] ) );
+	const style = inlineStyle( node );
 	const px = ( name: string ) => Number( /^([\d.]+)px$/.exec( style.get( name ) ?? '' )?.[ 1 ] );
 	return px( 'width' ) && px( 'height' ) ? { width: px( 'width' ), height: px( 'height' ), fit: `${ style.get( 'object-fit' ) } ${ style.get( 'object-position' ) }` } : undefined;
+}
+
+/** Whether an image's own style gives both sides of its box, in pixels or relative to its container. */
+const sizedInline = ( node: Element ): boolean => [ 'width', 'height' ].every( side => /^\d[\d.]*(?:px|%)$/.test( inlineStyle( node ).get( side ) ?? '' ) );
+
+/** Whether a device's rules give an image both sides of its box at every width, so that its `width` and `height` attributes give none. */
+function boxedByRules( node: Element, { $, styles }: DeviceSource ): boolean {
+	return [ 'width', 'height' ].every( side => /^(?:\d|calc\()/.test( cascadedValue( styles, $, node, side ) ?? '' ) );
+}
+
+/** The size a file URL states for the whole picture; undefined for a cropped or unknown one. */
+const wholePicture = ( url: string ): string | undefined => /\/v1\/fit\/[^/]+/i.test( url ) && ! /\/(?:crop|fill)\//i.test( url ) ? JSON.stringify( namedRenditionSize( url ) ) : undefined;
+
+/**
+ * Whether two devices show the same file, although each states its own size
+ * for it: `sizes` picks no file from candidates that name a density, and a
+ * size attribute decides nothing where rules give the box.
+ */
+function sameFile( mine: Element, theirs: Element, mySource: DeviceSource, theirSource: DeviceSource ): boolean {
+	if ( mine.tagName !== 'img' || attributesOf( mine, 'sizes', 'width', 'height' ) !== attributesOf( theirs, 'sizes', 'width', 'height' ) ) return false;
+	if ( mine.attribs.sizes !== theirs.attribs.sizes && ( [ mine, theirs ].some( node => /^\s*auto\b/i.test( node.attribs.sizes ?? '' ) ) || ! srcsetCandidates( mine.attribs.srcset ?? '' ).every( ( { density } ) => density ) ) ) return false;
+	return boxedByRules( mine, mySource ) && boxedByRules( theirs, theirSource );
 }
 
 /**
  * Two devices' files of one picture, each requested for its own screen: one
  * image serves both. Returns the device's file with its density where the
  * default's is too small for it, or an empty list where the default's covers
- * it; undefined unless both show the same crop in boxes of one shape.
+ * it; undefined unless both show the same crop in boxes of one shape. Files
+ * that hold the whole picture at one size need no such box: each device's own
+ * style crops them alike.
  */
 function sharedPicture( mine: Element, theirs: Element ): string[] | undefined {
 	if ( mine.tagName !== 'img' || theirs.tagName !== 'img' || mine.attribs.srcset || theirs.attribs.srcset || attributesOf( mine, 'src' ) !== attributesOf( theirs, 'src' ) ) return undefined;
 	const left = pictureBox( mine ), right = pictureBox( theirs ), urls = [ mine.attribs.src ?? '', theirs.attribs.src ?? '' ] as const;
+	if ( ! urls.every( url => URL.canParse( url ) ) || mediaFamily( urls[ 0 ] ) !== mediaFamily( urls[ 1 ] ) ) return undefined;
+	const whole = urls.map( wholePicture );
+	if ( whole[ 0 ] && whole[ 0 ] === whole[ 1 ] && sizedInline( mine ) && sizedInline( theirs ) ) return [];
 	if ( ! left || ! right || left.fit !== right.fit || Math.abs( left.width / left.height / ( right.width / right.height ) - 1 ) > 0.01 ) return undefined;
 	const crop = ( url: string ) => /\/crop\/[^/]+/i.exec( url )?.[ 0 ];
-	if ( ! urls.every( url => URL.canParse( url ) ) || mediaFamily( urls[ 0 ] ) !== mediaFamily( urls[ 1 ] ) || crop( urls[ 0 ] ) !== crop( urls[ 1 ] ) ) return undefined;
+	if ( crop( urls[ 0 ] ) !== crop( urls[ 1 ] ) ) return undefined;
 	const [ base, denser ] = urls.map( namedRenditionSize );
 	if ( ! base?.width || ! denser?.width ) return undefined;
 	return base.width >= denser.width ? [] : [ `${ urls[ 1 ] } ${ +( denser.width / base.width ).toFixed( 2 ) }x` ];
@@ -162,7 +192,7 @@ class ComponentUnion {
 	private myIds: ReadonlySet< string > = new Set();
 	private theirIds: ReadonlySet< string > = new Set();
 
-	constructor( base: cheerio.CheerioAPI, component: Element, private readonly defaultKey: string, defaultOwn: Element ) {
+	constructor( base: cheerio.CheerioAPI, component: Element, private readonly defaultKey: string, defaultOwn: Element, private readonly sources: DeviceSources ) {
 		this.devices = [ defaultKey ];
 		const body = base( 'body' ).get( 0 ) as Element;
 		const copy = cheerio.load( base.html( component ), null, false );
@@ -172,10 +202,10 @@ class ComponentUnion {
 		const originals = [ component, ...base( component ).find( '*' ).toArray() ];
 		const defaults = [ defaultOwn, ...cheerio.load( '' )( defaultOwn ).find( '*' ).toArray() ];
 		const rendered = ( nodes: Element[] ) => nodes.filter( node => ! UNRENDERED.has( node.tagName ) && ! this.inside( node, UNRENDERED ) );
-		const own = rendered( defaults ), sources = rendered( originals );
+		const own = rendered( defaults ), captured = rendered( originals );
 		rendered( [ this.root, ...copy( this.root ).find( '*' ).toArray() ] ).forEach( ( node, index ) => {
 			this.own.set( node, new Map( [ [ defaultKey, own[ index ]! ] ] ) );
-			if ( ! node.attribs.id && node.attribs[ SOURCE_SELECTOR ] === undefined ) this.positions.set( node, positionalSelectorPath( sources[ index ]!, { stop: body, prefix: 'body > ', index: 'if-repeated' } ) );
+			if ( ! node.attribs.id && node.attribs[ SOURCE_SELECTOR ] === undefined ) this.positions.set( node, positionalSelectorPath( captured[ index ]!, { stop: body, prefix: 'body > ', index: 'if-repeated' } ) );
 		} );
 		this.myIds = idsIn( component );
 	}
@@ -191,7 +221,7 @@ class ComponentUnion {
 		const spans = new Map< AnyNode, [ number, number ] >();
 		// Equal text can stand twice (a page's title and the link to it).
 		const alike = surroundings( this.root, component );
-		align( mine, theirs, ( a, b ) => a.key === b.key || ( a.within === b.within && this.picture( a.node, b.node ) ) ? 1 + a.key.length / 1000 + alike( a.node, b.node ) / 2 : 0 ).forEach( ( [ i, j ], index ) => {
+		align( mine, theirs, ( a, b ) => a.key === b.key || ( a.within === b.within && this.picture( a.node, b.node, key ) ) ? 1 + a.key.length / 1000 + alike( a.node, b.node ) / 2 : 0 ).forEach( ( [ i, j ], index ) => {
 			for ( const node of [ mine[ i ]!.node, theirs[ j ]!.node ] ) for ( let current: AnyNode | null = node; current; current = current.parent ) {
 				const span = spans.get( current );
 				if ( span ) span[ 1 ] = index; else spans.set( current, [ index, index ] );
@@ -204,9 +234,11 @@ class ComponentUnion {
 	}
 
 	/** The files a device adds to an image of the tree, when it shows the same picture. */
-	private picture( mine: AnyNode, theirs: AnyNode ): string[] | undefined {
+	private picture( mine: AnyNode, theirs: AnyNode, key: string ): string[] | undefined {
 		const own = isElementNode( mine ) ? this.own.get( mine )?.get( this.defaultKey ) : undefined;
-		return own && isElementNode( theirs ) && own.attribs.src !== theirs.attribs.src ? sharedPicture( own, theirs ) : undefined;
+		if ( ! own || ! isElementNode( theirs ) || attributesOf( own ) === attributesOf( theirs ) ) return undefined;
+		if ( own.attribs.src !== theirs.attribs.src ) return sharedPicture( own, theirs );
+		return sameFile( own, theirs, this.sources( this.defaultKey )!, this.sources( key )! ) ? [] : undefined;
 	}
 
 	/**
@@ -227,7 +259,7 @@ class ComponentUnion {
 
 	private pair( mine: AnyNode, theirs: AnyNode, key: string, spans: Map< AnyNode, [ number, number ] > ): void {
 		if ( ! isElementNode( mine ) || ! isElementNode( theirs ) ) return;
-		const picture = this.picture( mine, theirs );
+		const picture = this.picture( mine, theirs, key );
 		if ( picture ) this.files.set( mine, [ ...new Set( [ ...this.files.get( mine ) ?? [], ...picture ] ) ] );
 		else if ( attributesOf( mine ) !== attributesOf( theirs ) && ! this.adopt( mine, theirs ) ) throw new Unmergeable( `<${ mine.tagName }> attributes differ: ${ attributesOf( mine ) } ${ attributesOf( theirs ) }` ); // failure-class: representability:block
 		if ( mine.attribs.id !== theirs.attribs.id && /^(?:input|select|textarea|label|form)$/.test( mine.tagName ) ) throw new Unmergeable( 'field ids differ' ); // failure-class: representability:block
@@ -373,12 +405,12 @@ class ComponentUnion {
 	}
 
 	/** Records every device's classes and styles, once its cascade is proven. */
-	finish( sources: DeviceSources, taken: ( id: string ) => boolean ): { html: string; segments: Map< string, Map< string, string > > } {
+	finish( taken: ( id: string ) => boolean ): { html: string; segments: Map< string, Map< string, string > > } {
 		const shared = [ ...this.own.keys() ], nodes = [ ...shared, ...this.islands.keys() ];
 		const inline = new Map< Element, Map< string, string > >( shared.map( node => [ node, new Map() ] ) );
 		const trimmed = ( style: string ) => style.trim().replace( /;+$/, '' );
 		for ( const key of this.devices ) {
-			const source = sources( key )!;
+			const source = this.sources( key )!;
 			const ownRoot = this.own.get( this.root )!.get( key )!;
 			ownRoot.attribs[ 'data-union-place' ] = '';
 			const view = cheerio.load( source.$.html() );
@@ -461,16 +493,17 @@ export function mergeDeviceCopies( base: cheerio.CheerioAPI, id: string, default
 	const find = ( $: cheerio.CheerioAPI ) => { const found = $( '[id]' ).toArray().filter( node => node.attribs.id === id ); return found.length === 1 ? found[ 0 ]! : undefined; };
 	const component = find( base );
 	const own = sources( defaultKey ) && find( sources( defaultKey )!.$ );
-	if ( ! component || ! own || ATOMIC.has( component.tagName ) ) return undefined;
+	// An image can differ in what each device requested alone; nothing else that is one piece of content can.
+	if ( ! component || ! own || ( ATOMIC.has( component.tagName ) && component.tagName !== 'img' ) ) return undefined;
 	const used = new Set( base( '[id]' ).toArray().map( node => node.attribs.id ) );
 	let joining = devices.filter( key => sources( key ) && find( sources( key )!.$ ) );
 	while ( joining.length && [ ...required ].every( key => joining.includes( key ) ) ) {
 		let current: string | undefined;
 		try {
-			const union = new ComponentUnion( base, component, defaultKey, own );
+			const union = new ComponentUnion( base, component, defaultKey, own, sources );
 			for ( current of joining ) union.add( current, find( sources( current )!.$ )! );
 			current = undefined;
-			return { ...union.finish( sources, value => used.has( value ) ), devices: joining };
+			return { ...union.finish( value => used.has( value ) ), devices: joining };
 		} catch ( error ) {
 			if ( ! ( error instanceof Unmergeable ) ) throw error; // failure-class: programmer
 			const device = current ?? error.device!;

@@ -288,6 +288,24 @@ describe( 'device component reconciliation', () => {
 		expect( shownOn( body, 'tablet' )( 'img' ).attr( 'style' ) ).toBe( `object-fit:cover;${ box }` );
 	} );
 
+	const sized = '.photo{width:100%;height:100%}', files = ( first: string, second: string ) => `src="/a.png" srcset="/a.png ${ first }, /b.png ${ second }"`;
+	const picture = ( transform: string, box = 'width:100%;height:100%' ) => `src="https://cdn.test/a.png/v1/${ transform }/a.png" style="${ box };object-fit:cover"`;
+	it.each( [
+		[ 'one image when only the size its rules override differs', sized, `${ files( '1x', '2x' ) } sizes="490px" width="490" height="367"`, `${ files( '1x', '2x' ) } sizes="280px" width="280" height="210"`, 1 ],
+		[ 'an image per device when its attributes size it', '', `${ files( '1x', '2x' ) } width="490" height="367"`, `${ files( '1x', '2x' ) } sizes="280px" width="280" height="210"`, 2 ],
+		[ 'an image per device when a rule sizes it at some widths only', `@media (min-width:900px){${ sized }}`, `${ files( '1x', '2x' ) } sizes="490px" width="490"`, `${ files( '1x', '2x' ) } sizes="280px" width="280"`, 2 ],
+		[ 'an image per device when `sizes` picks its file', sized, `${ files( '280w', '490w' ) } sizes="490px"`, `${ files( '280w', '490w' ) } sizes="280px"`, 2 ],
+		[ 'one image when each device compressed the whole picture its own way', '', picture( 'fit/w_1920,h_1920,q_85' ), picture( 'fit/w_1920,h_1920,q_80' ), 1 ],
+		[ 'an image per device when the whole picture has another size', '', picture( 'fit/w_1920,h_1920,q_85' ), picture( 'fit/w_640,h_640,q_85' ), 2 ],
+		[ 'an image per device when each holds its own crop', '', picture( 'fill/w_1920,h_1080,q_85' ), picture( 'fill/w_1920,h_1080,al_t,q_85' ), 2 ],
+		[ 'an image per device when the file sizes its box', '', picture( 'fit/w_1920,h_1920,q_85', 'width:100%' ), picture( 'fit/w_1920,h_1920,q_80', 'width:100%' ), 2 ],
+	] )( 'stores %s', ( _case, css, desktop, tablet, images ) => {
+		const page = ( image: string ) => document( `<div id="card"><p id="cake">Cake</p><img id="photo" class="photo" alt="Cake" ${ image }></div>` );
+		const { body, reconciled } = reconcileDeviceDocuments( { desktop: page( desktop ), tablet: page( tablet ) }, selection, () => `p{margin:0}${ css }` );
+		expect( [ ...reconciled ] ).toEqual( [ 'tablet' ] );
+		expect( cheerio.load( body )( 'img' ) ).toHaveLength( images );
+	} );
+
 	it.each( [
 		[ 'once when the phone stacks the two columns', {}, 1 ],
 		[ 'per device when the phone\'s first column has a height of its own', { 'min-height': '200px' }, 2 ],
