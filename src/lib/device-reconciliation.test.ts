@@ -49,13 +49,14 @@ describe( 'device component reconciliation', () => {
 
 	it( 'shows a frame only on the device that has it', () => {
 		const frame = ( name: string, height: number ) => `<iframe title="${ name }" src="https://maps.example/${ name }" width="100%" height="${ height }" data-blocks-engine-capture-visual-iframe-src="https://maps.example/${ name }" data-blocks-engine-capture-visual-iframe-width="640" data-blocks-engine-capture-visual-iframe-height="${ height }"></iframe>`;
-		const { body } = reconcileDeviceDocuments( { desktop: document( `<div id="map">${ frame( 'wide', 450 ) }</div>` ), tablet: document( `<div id="map">${ frame( 'narrow', 240 ) }</div>` ) }, selection, () => '' );
+		const place = ( content: string ) => document( `<section id="place"><p>Find us</p><div id="map"><div id="box">${ content }</div></div></section>` );
+		const { body } = reconcileDeviceDocuments( { desktop: place( '<div role="note">No map here</div>' ), tablet: place( frame( 'narrow', 240 ) ) }, selection, () => '' );
 		const shown = ( device: string ) => {
 			const $ = cheerio.load( safeCapturedPageHtml( `<html><head></head><body>${ body }</body></html>` ).html );
 			$( `[data-blocks-engine-capture-device-hide~="${ device }"],[data-blocks-engine-capture-device-only]:not([data-blocks-engine-capture-device-only="${ device }"])` ).remove();
 			return $( 'iframe' ).toArray().map( node => node.attribs.title );
 		};
-		expect( shown( 'desktop' ) ).toEqual( [ 'wide' ] );
+		expect( shown( 'desktop' ) ).toEqual( [] );
 		expect( shown( 'tablet' ) ).toEqual( [ 'narrow' ] );
 	} );
 
