@@ -1595,6 +1595,23 @@ describe( 'CapturedResourceStore', () => {
 		);
 		expect( readFileSync( join( outputDir, 'website', fontPath ), 'utf8' ) ).toBe( 'font' );
 	} );
+	it( 'keeps a font over the common limit once a page renders with it', async () => {
+		const outputDir = mkdtempSync( join( tmpdir(), 'liberation-large-font-' ) ); dirs.push( outputDir );
+		const body = Buffer.concat( [ Buffer.from( 'wOF2' ), Buffer.alloc( 10 * 1024 * 1024 ) ] );
+		const store = new CapturedResourceStore( outputDir, 'https://example.com/' );
+		const page = new EventEmitter();
+		store.observe( page as never );
+		for ( const [ url, type, contentType ] of [ [ 'https://example.com/large.woff2', 'font', 'font/woff2' ], [ 'https://example.com/large.css', 'stylesheet', 'text/css' ] ] ) page.emit( 'response', {
+			url: () => url, status: () => 200, headers: () => ( { 'content-type': contentType, 'content-length': String( body.length ) } ),
+			body: async () => body, request: () => ( { resourceType: () => type, method: () => 'GET' } ),
+		} );
+		await store.settle( page as never );
+		await store.flush();
+		const manifest = JSON.parse( readFileSync( join( outputDir, 'resources', 'manifest.json' ), 'utf8' ) );
+		expect( Object.keys( manifest.resources ) ).toEqual( [ 'https://example.com/large.woff2' ] );
+		// Every other resource kind keeps the common limit.
+		expect( manifest.failures.map( ( failure: { url: string } ) => failure.url ) ).toEqual( [ 'https://example.com/large.css' ] );
+	} );
 	it( 'resolves escaped CSS URLs against their actual origin', async () => {
 		const outputDir = mkdtempSync( join( tmpdir(), 'liberation-css-escaped-resource-' ) ); dirs.push( outputDir );
 		const fetchMedia = vi.fn( async ( url: string ) => ( { finalUrl: url, status: 200, headers: new Headers( { 'content-type': 'image/png' } ), body: Buffer.from( 'neutral-image' ) } ) );

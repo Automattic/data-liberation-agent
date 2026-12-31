@@ -258,7 +258,7 @@ When the post-capture work itself grows with the route count — a site build th
 
 ### Per-file export limit
 
-Export writes no file larger than `maxFileBytes` into `website/` (CLI `--max-file-bytes`, MCP `maxFileBytes`, `captureWebsite({ maxFileBytes })`). The default is 50 MiB (`DEFAULT_MAX_FILE_BYTES`, 52,428,800 bytes). It matches Static Site Importer's per-file intake limit for staged archives, which refuses larger files, so change the two together. Capture itself keeps accepting larger media (videos up to 100 MiB).
+Export writes no file larger than `maxFileBytes` into `website/` (CLI `--max-file-bytes`, MCP `maxFileBytes`, `captureWebsite({ maxFileBytes })`). The default is 50 MiB (`DEFAULT_MAX_FILE_BYTES`, 52,428,800 bytes). It matches Static Site Importer's per-file intake limit for staged archives, which refuses larger files, so change the two together. Capture itself keeps accepting larger media (videos up to 100 MiB, fonts a page renders with up to the export default).
 
 - **Assets over the limit** are not written. References to them resolve like any uncaptured asset: an image becomes the transparent placeholder, and other dependencies keep their source URL or are removed. Each asset is an `asset_exceeds_file_limit` finding (`unit: 'asset'`, `metrics: { bytes, limit }`). The page still exports, and the capture's completeness does not change.
 - **Page documents over the limit** fail that route through per-route export containment (`route_export_failed`). A page document over the limit at the entrypoint fails the capture.
