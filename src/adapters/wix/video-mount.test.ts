@@ -20,11 +20,12 @@ const players = ( hydrateWhen: string, shells = shell( 'clip' ) + shell( 'embed'
 	<script>
 	const build = {
 		clip: root => {
-			root.innerHTML = '<div data-player-name="Playable"></div><div data-testid="playable-cover"><wow-image><img alt="" src="/poster.svg" style="width:400px;height:225px"></wow-image><button aria-label="Play video"></button></div>';
+			root.innerHTML = '<div data-player-name="Playable"></div><div data-testid="playable-cover"><wow-image><img alt="" style="width:400px;height:225px"></wow-image><button aria-label="Play video"></button></div>';
+			setTimeout( () => { root.querySelector( 'img' ).src = '/poster.svg'; }, 100 );
 			setTimeout( () => { root.firstChild.innerHTML = '<div data-playable-hook="player-container"><video preload="none" playsinline src="/clip.mp4"></video></div>'; }, 300 );
 		},
 		embed: root => {
-			root.innerHTML = '<div data-player-name="YouTube"></div>';
+			root.innerHTML = '<div data-player-name="YouTube"><div></div></div>';
 			setTimeout( () => { root.firstChild.innerHTML = '<iframe title="Clip" src="/embed"></iframe>'; }, 300 );
 		},
 	};

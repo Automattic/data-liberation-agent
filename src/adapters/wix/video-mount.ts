@@ -13,7 +13,7 @@ const PLAYER_MOUNT_TIMEOUT_MS = 12_000;
 const PLAYER_VISIT_MS = 500;
 
 /**
- * Bring each video player that is still an empty box on screen, and wait for it.
+ * Bring each video player that is not built yet on screen, and wait for it.
  *
  * The server renders a player as an empty box. After hydration its runtime
  * builds the player the first time that box is on screen, and keeps it from
@@ -22,10 +22,10 @@ const PLAYER_VISIT_MS = 500;
  * page has no poster, no play button and no video, and the video file is never
  * downloaded.
  *
- * A player is built when its element holds something (a `<video>`, or the frame
- * of a video service) and the images of its cover have loaded or failed. Boxes
- * are visited in turn, so one that never builds holds up no other. A box that
- * scrolling the window does not bring on screen is left: its visitor sees none.
+ * A player is built when it holds a `<video>` or the frame of a video service,
+ * and the images of its cover have loaded or failed. Boxes are visited in turn,
+ * so one that never builds holds up no other. A box that scrolling the window
+ * does not bring on screen is left as it is: a visitor does not see it either.
  *
  * The window's scroll position is the caller's to restore.
  * @returns `none` when no player was waiting, `pending` when the bound ended the wait.
@@ -38,8 +38,8 @@ export async function mountWixVideoPlayers( page: Page, timeoutMs = PLAYER_MOUNT
 		const built = ( box: Element ) => {
 			const root = current( box );
 			if ( ! root ) return true;
-			const player = root.querySelector( '[data-player-name]' );
-			return !! player && ( player.matches( 'iframe' ) || player.childElementCount > 0 ) && [ ...root.querySelectorAll( 'img' ) ].every( image => image.complete );
+			// Before its file or frame a player holds a stand-in, and a cover image has no address yet.
+			return root.querySelector( 'video, iframe' ) !== null && [ ...root.querySelectorAll( 'img' ) ].every( image => image.currentSrc !== '' && image.complete );
 		};
 		const onScreen = ( box: Element ) => new Promise< boolean >( resolve => {
 			const observer = new IntersectionObserver( ( [ entry ] ) => {
@@ -48,7 +48,8 @@ export async function mountWixVideoPlayers( page: Page, timeoutMs = PLAYER_MOUNT
 			} );
 			observer.observe( box );
 		} );
-		let waiting = [ ...document.querySelectorAll( selector ) ].filter( box => ! box.childElementCount && box.getClientRects().length > 0 );
+		let waiting = [ ...document.querySelectorAll( selector ) ].filter( box =>
+			( ! box.childElementCount || box.querySelector( '[data-player-name]' ) ) && box.getClientRects().length > 0 && ! built( box ) );
 		if ( ! waiting.length ) return 'none';
 
 		let end = performance.now() + timeoutMs;
