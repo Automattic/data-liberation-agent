@@ -35,6 +35,8 @@ export interface DownloadMediaOpts {
   preserveOriginal?: boolean;
   /** Absolute acquisition deadline, including the response body. */
   deadline?: number;
+  /** Cancellation when the capture's deadline moves earlier. */
+  signal?: AbortSignal;
   /** Alternate address for this image, not a second file identity. */
   preferredUrl?: string;
   /**
@@ -290,17 +292,21 @@ export function isFontUrl(url: string): boolean {
  * recomputed for EACH hop's own origin so a redirect off the source can't
  * receive credentials meant only for it.
  */
-async function fetchMediaResponse(rawUrl: string, preserveOriginal = false, deadline?: number): Promise<Response> {
+async function fetchMediaResponse(rawUrl: string, preserveOriginal = false, deadline?: number, cancellation?: AbortSignal): Promise<Response> {
+  const cutoff = deadline === undefined ? cancellation : AbortSignal.any([
+    AbortSignal.timeout(Math.max(1, Math.min(2 ** 31 - 1, deadline - Date.now()))),
+    ...(cancellation ? [cancellation] : []),
+  ]);
   let currentUrl = assertPublicHttpUrl(rawUrl).toString();
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const cookie = await sourceSessionCookieHeader(new URL(currentUrl).origin);
     const request = () => fetchSourceHttp(currentUrl, {
-      signal: AbortSignal.timeout(Math.max(1, Math.min(30000, (deadline ?? Infinity) - Date.now()))),
+      signal: cutoff ? AbortSignal.any([cutoff, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000),
       redirect: 'manual',
       headers: { 'User-Agent': sourceUserAgent(), accept: preserveOriginal ? '*/*' : BROWSER_IMAGE_ACCEPT, ...(cookie ? { cookie } : {}) },
     });
     const governor = sourceRequestContext.getStore()?.forOrigin(currentUrl);
-    const res = governor ? (await governor.run(request, { category: preserveOriginal ? 'asset-original' : 'subresource', attribution: { phase: 'media', url: currentUrl } })).response : await request();
+    const res = governor ? (await governor.run(request, { category: preserveOriginal ? 'asset-original' : 'subresource', signal: cutoff, attribution: { phase: 'media', url: currentUrl } })).response : await request();
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get('location');
       try { await res.body?.cancel(); } catch { /* ignore */ }
@@ -346,7 +352,7 @@ export async function downloadMedia(
     if (opts?.preferredUrl && opts.preferredUrl !== url) {
       const preferred = await downloadMediaOnce(url, outputDir, seenNames, seenHashes, opts, opts.preferredUrl);
       if (preferred.localPath) return preferred;
-      if (opts.deadline !== undefined && Date.now() >= opts.deadline) {
+      if (opts.signal?.aborted || (opts.deadline !== undefined && Date.now() >= opts.deadline)) {
         return { ...preferred, error: 'resource acquisition deadline reached' };
       }
     }
@@ -389,7 +395,7 @@ async function downloadMediaOnce(
     // size (e.g. Wix fill transforms), but keep the filename/key derived from the
     // ORIGINAL url so the source→local rewrite map stays consistent. No-op for
     // URLs without a known upgrade rule.
-    response = await fetchMediaResponse(preferredUrl ?? (opts?.preserveOriginal ? url : upgradeMediaUrl(url)), opts?.preserveOriginal, opts?.deadline);
+    response = await fetchMediaResponse(preferredUrl ?? (opts?.preserveOriginal ? url : upgradeMediaUrl(url)), opts?.preserveOriginal, opts?.deadline, opts?.signal);
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     }

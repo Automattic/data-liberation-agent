@@ -13,6 +13,7 @@ import type { RouteDiagnostic } from '../capture-export-routes.js';
 import type { CaptureManifestEntry, ScreenshotManifest } from '../capture-export-collection.js';
 import { assertEntrypointHasContent } from '../source-content.js';
 import type { BrowserPass } from './browser-pass.js';
+import { capturedPagesDeadline } from './captured-routes.js';
 import type { CompletionConfig, TemplateClustersDecision } from './config.js';
 import type { EntrySource } from './entry-source.js';
 import type { CaptureOutcome } from './outcome.js';
@@ -36,7 +37,7 @@ async function writeWebsite( config: CompletionConfig, source: EntrySource, plan
 	const { precollectCapturedRoutes } = await import( '../capture-export-parallel.js' );
 	const recognizeDocument = adapter.liberation?.isEmbeddedDocument?.bind( adapter.liberation );
 	const embeddedDocumentAssets = recognizeDocument && ! outcome.blockedClient
-		? await ( await import( '../embedded-document-assets.js' ) ).acquireEmbeddedDocumentAssets( config.outputDir, recognizeDocument, config.limits, config.timeBudget?.abandonAt )
+		? await ( await import( '../embedded-document-assets.js' ) ).acquireEmbeddedDocumentAssets( config.outputDir, recognizeDocument, config.limits, capturedPagesDeadline( config ) )
 		: undefined;
 	const exportOptions: ExportCaptureOptions = {
 		embeddedDocumentAssets,
@@ -81,14 +82,14 @@ async function homepagePreview( outputDir: string ) {
 /** Engagement stats for every shipped route, unless the time budget is spent. */
 async function engagementStats( config: CompletionConfig, source: EntrySource, pass: BrowserPass, outcome: CaptureOutcome ) {
 	const { adapter } = source;
-	const { timeBudget } = config;
 	if ( ! adapter.engagementStats || outcome.blockedClient ) return undefined;
 	const engagementStartedAt = Date.now();
-	if ( timeBudget && engagementStartedAt >= timeBudget.abandonAt ) {
+	const deadline = capturedPagesDeadline( config );
+	if ( deadline !== undefined && engagementStartedAt >= deadline ) {
 		process.stderr.write( '[budget] engagement stats skipped: capture time budget spent\n' );
 		return undefined;
 	}
-	const reading = await adapter.engagementStats( [ ...pass.screenshotResult.urls, ...outcome.derivedUrls ], { deadline: timeBudget?.abandonAt } ).catch( () => undefined );
+	const reading = await adapter.engagementStats( [ ...pass.screenshotResult.urls, ...outcome.derivedUrls ], { deadline } ).catch( () => undefined );
 	const record = reading && ( reading.pages.length || reading.unavailable.length )
 		? ( await import( '../engagement-stats.js' ) ).engagementStatsRecord( reading, new Date( engagementStartedAt ).toISOString() )
 		: undefined;
@@ -111,7 +112,7 @@ async function commerceCatalog( config: CompletionConfig, source: EntrySource ) 
 		.filter( ( [ , entry ] ) => entry.html && ! entry.redirectedTo && ! entry.sourceAbsentStatus )
 		.map( ( [ url, entry ] ) => ( { url, html: () => readFileSync( join( config.outputDir, entry.html! ), 'utf8' ) } ) );
 	const record = await writeCommerceCatalog( config.outputDir, {
-		sourceUrl: source.sourceUrl, detectedPlatform: source.detection.platform, pages, deadline: config.timeBudget?.abandonAt,
+		sourceUrl: source.sourceUrl, detectedPlatform: source.detection.platform, pages, deadline: capturedPagesDeadline( config ), cancelAtDeadline: Boolean( config.timeBudget?.routeReserveMs ),
 	} );
 	process.stderr.write( commerceCatalogTiming( startedAt, record ) );
 	return record;

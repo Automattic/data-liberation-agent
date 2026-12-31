@@ -1,9 +1,24 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_CAPTURE_TIME_BUDGET_MS } from './route-budget.js';
-import { CAPTURE_BUDGET_DRAIN_MS, CAPTURE_BUDGET_MAX_GRACE_MS, captureTimeBudgetWindow, deriveRouteDeadlineMs, ROUTE_DEADLINE_MIN_MS, RouteDeadlines, RouteTimeBudget, routeProfileTimeoutDiagnostic, routeTimeoutDiagnostic, validateRouteDeadlineMs, validateTimeBudgetMs, type RouteDeadlineAbandonment } from './capture-time-budget.js';
+import { CAPTURE_BUDGET_DRAIN_MS, CAPTURE_BUDGET_MAX_GRACE_MS, captureEnrichmentDeadline, captureTimeBudgetWindow, deriveRouteDeadlineMs, ROUTE_DEADLINE_MIN_MS, RouteDeadlines, RouteTimeBudget, routeProfileTimeoutDiagnostic, routeTimeoutDiagnostic, validateRouteDeadlineMs, validateTimeBudgetMs, type RouteDeadlineAbandonment } from './capture-time-budget.js';
 import { isUsableCapture, missingRoutes } from './capture-usability.js';
 
 describe( 'capture time budget window', () => {
+	it.each( [
+		[ undefined, 3, 41_000 ],
+		[ 0, 3, 41_000 ],
+		[ 6_000, 0, 41_000 ],
+		[ 6_000, 1, 35_000 ],
+		[ 6_000, 3, 23_000 ],
+		[ 20_000, 3, -19_000 ],
+	] )( 'holds %sms per captured route (%s routes)', ( reserve, routes, deadline ) => {
+		expect( captureEnrichmentDeadline( captureTimeBudgetWindow( 1_000, 40_000, reserve ), routes ) ).toBe( deadline );
+	} );
+
+	it( 'has no enrichment deadline without a capture budget', () => {
+		expect( captureEnrichmentDeadline( undefined, 3 ) ).toBeUndefined();
+	} );
+
 	it( 'closes admission a grace window before the budget: 25% of it, at most 60s', () => {
 		expect( captureTimeBudgetWindow( 1_000, 40_000 ) ).toEqual( { timeBudgetMs: 40_000, admitUntil: 31_000, abandonAt: 41_000 } );
 		expect( captureTimeBudgetWindow( 0, 900_000 ) ).toEqual( { timeBudgetMs: 900_000, admitUntil: 900_000 - CAPTURE_BUDGET_MAX_GRACE_MS, abandonAt: 900_000 } );
@@ -42,6 +57,7 @@ describe( 'RouteTimeBudget', () => {
 		[ 'with a 5.5s reserve, projected admission', 5_500, true, 5 ],
 		// Each route leaves 20s of asset downloads: the last route admitted still gets its images before the deadline.
 		[ 'with an asset backlog, projected admission', undefined, true, 39, { queuedMs: 0, perRouteMs: 20_000 } ],
+		[ 'with both a reserve and an asset backlog', 5_000, true, 5, { queuedMs: 0, perRouteMs: 20_000 } ],
 		[ 'with queued assets that drain while the route runs', undefined, true, 44, { queuedMs: 1_000, perRouteMs: 0 } ],
 		[ 'with an asset backlog, clock-only admission', undefined, false, 44, { queuedMs: 0, perRouteMs: 20_000 } ],
 	] as const )( 'closes admission once the per-route reserve no longer fits: %s', ( _name, reserve, projectAdmission, admitted, assets? ) => {
