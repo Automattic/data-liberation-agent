@@ -11,6 +11,7 @@ import { canonicalLinkHref, entrypointCanonicalHost, rebaseCanonicalUrl } from '
 import { assembleDeviceDocuments, installDeviceSelection, type DocumentSelection } from './document-selection.js';
 import { withDeviceSelectChoices } from './device-select-choices.js';
 import { popupInteractionLosses } from './static-dialogs.js';
+import { reuseSharedDisclosures } from './shared-disclosures.js';
 import type { AccessGateEvidence } from './access-gate.js';
 import { capturedStyleHoistContext, type StyleHoistContext } from './shared-stylesheets.js';
 import type { RouteDiagnostic } from './capture-export-routes.js';
@@ -841,6 +842,7 @@ export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failure
 		}
 	}
 
+	reuseSharedDisclosures( capturedEntries, entry => readFileSync( entry.htmlPath, 'utf8' ) );
 	return { capturedEntries, interactionPages, scrollStatesPages, excludedRoutes, redirectAliases, switchWidths, deviceSelections, widthSelections, fluidReports, responsiveBodyClassProjections, collapsedBodyClassProjections, diagnostics: routeCaptureDiagnostics };
 }
 
