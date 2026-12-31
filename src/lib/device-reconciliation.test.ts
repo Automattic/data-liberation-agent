@@ -735,6 +735,20 @@ describe( 'ordered device reconciliation', () => {
 		expect( merge( page( '', '', 820, 240 ) )( 'iframe' ) ).toHaveLength( 2 );
 	} );
 
+	it( 'pairs form fields whose ids are new on every load, and never mixes the fields of two devices', () => {
+		const field = ( key: string, name: string, popup = '' ) => `<div><label for="${ key }">${ name }</label><div><input id="${ key }"${ popup && ` aria-controls="${ popup }"` }></div></div>`;
+		const page = ( fields: string ) => `<main id="feature" ${ prefix }geometry-id="frame"><p>Ask us</p><form>${ fields }<button>Send</button></form></main>`;
+		const merge = ( desktop: string, tablet: string, css = '' ) => cheerio.load( reconcileDeviceDocuments( { desktop: `<style>${ css }</style>${ page( desktop ) }`, tablet: `<style>${ css }</style>${ page( tablet ) }` }, selection ).body );
+		const desktop = field( 'a1', 'Street', ':r3:-list' ) + field( 'b1', 'Town' );
+		const $ = merge( desktop, field( 'a2', 'Street', ':r2:-list' ) + field( 'b2', 'Town' ) );
+		expect( [ $( 'form' ).length, $( 'input' ).length, $( 'label' ).length ] ).toEqual( [ 1, 2, 2 ] );
+		expect( $( 'label' ).map( ( _, node ) => $( node ).attr( 'for' ) ).get() ).toEqual( $( 'input' ).map( ( _, node ) => $( node ).attr( 'id' ) ).get() );
+		// A field only one device asks for keeps the forms apart, around shared text.
+		const other = merge( desktop, field( 'a2', 'Street' ) );
+		expect( [ other( 'form' ).length, other( 'p' ).length ] ).toEqual( [ 2, 1 ] );
+		expect( other( 'form' ).map( ( _, form ) => other( form ).find( 'input' ).length ).get() ).toEqual( [ 2, 1 ] );
+	} );
+
 	it( 'shares reordered components only when each has a grid cell of its own', () => {
 		const page = ( order: string[] ) => `<main id="feature" ${ prefix }geometry-id="frame">${ order.map( id => `<div id="${ id }"><p>Text ${ id }</p></div>` ).join( '' ) }</main>`;
 		const reconcile = ( css: string ) => cheerio.load( reconcileDeviceDocuments( { desktop: `<style>${ css }</style>${ page( [ 'a', 'b', 'c' ] ) }`, tablet: `<style>${ css }</style>${ page( [ 'c', 'b', 'a' ] ) }` }, selection ).body );

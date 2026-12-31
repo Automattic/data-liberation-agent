@@ -6,6 +6,7 @@ import { ID_REFERENCE_ATTRIBUTES, isElementNode } from './html-nodes.js';
 import { mergeViewportEntranceStates, VIEWPORT_ENTRANCE_ATTRIBUTE as ENTRANCE, usableViewportEntrance } from './viewport-entrances.js';
 import { stylesheetsReferenceIds, type LinkedStylesheetReader } from './responsive-stylesheets.js';
 import { CAPTURE_EVIDENCE_PREFIX as P } from './capture-vocabulary.js';
+import { adoptRegeneratedFieldIds } from './responsive-assembly.js';
 import { compatibleEmbeddedDocumentFrames } from './embedded-document-assets.js';
 import { EMBEDDED_DOCUMENT_ATTRIBUTE } from './embedded-document-path.js';
 
@@ -39,6 +40,17 @@ export function deviceTreeUnion( documents: Record<string, string>, baseKey: str
 	if ( keys.slice( 1 ).some( key => !compatibleEmbeddedDocumentFrames( documents[ baseKey ], documents[ key ] ) ) ) return;
 	const originals = new Map( keys.map( key => [ key, cheerio.load( documents[ key ] ) ] ) );
 	if ( [ ...originals.values() ].some( $ => $( `[${ ENTRANCE }]` ).toArray().some( node => !usableViewportEntrance( node.attribs[ ENTRANCE ] ) ) ) ) return;
+	// A form runtime names its fields anew on every load. Pair them by label and place.
+	const fields = ( key: string ) => {
+		const $ = originals.get( key )!, ids = new Map<string, Element>(), repeated = new Set<string>();
+		for ( const node of $( '[id]' ).toArray() ) { if ( ids.has( node.attribs.id! ) ) repeated.add( node.attribs.id! ); ids.set( node.attribs.id!, node ); }
+		return { $, ids, repeated };
+	};
+	if ( originals.get( baseKey )!( 'form' ).length ) for ( const key of keys.slice( 1 ) ) {
+		const own = fields( baseKey ), other = fields( key );
+		adoptRegeneratedFieldIds( own, other, { desktop: documents[ baseKey ]!, mobile: documents[ key ]! }, new Set( [ ...own.repeated, ...other.repeated ] ), read, true );
+	}
+	const dangling = ( value: string | undefined ) => value !== undefined && [ ...originals.values() ].every( $ => !value.split( /\s+/ ).some( id => id && $( `[id=${ JSON.stringify( id ) }]` ).length ) );
 	const styles = new Map( [ ...originals ].map( ( [ key, $ ] ) => [ key, deviceStyles( $, read ) ] ) );
 	const named = new Set( [ ...styles.values() ].flatMap( sheet => sheet ? [ ...sheet.attributes ] : [] ) );
 	const complete = [ ...styles.values() ].every( Boolean );
@@ -57,6 +69,8 @@ export function deviceTreeUnion( documents: Record<string, string>, baseKey: str
 			// percentage width is exported as authored, and a landmark's label given
 			// on one device names the same content on the others.
 			if ( name === STATE ) continue;
+			// A popup that is not on the page yet has a new id on every load.
+			if ( name === 'aria-controls' && complete && !named.has( name ) && dangling( a.attribs[ name ] ) && dangling( b.attribs[ name ] ) ) continue;
 			if ( name === `${ P }visual-iframe-width` && /^\d+(?:\.\d+)?%$/.test( a.attribs.width ?? '' ) && a.attribs.width === b.attribs.width ) continue;
 			if ( name === 'aria-label' && LANDMARK.test( a.tagName ) && ( a.attribs[ name ] === undefined || b.attribs[ name ] === undefined ) && complete && !named.has( name ) ) continue;
 			if ( complete && !named.has( name ) && ( /^(?:fetchpriority|loading|decoding)$/.test( name ) || name.startsWith( 'data-' ) && !name.startsWith( P ) ) ) continue;
@@ -279,7 +293,18 @@ export function deviceTreeUnion( documents: Record<string, string>, baseKey: str
 		for ( const slot of slots ) { slot.children = undefined; slot.wrapper = undefined; }
 		return true;
 	};
+	// A form is one thing to fill in: when any of its fields needs a copy per
+	// device, the whole form does, so no copy holds another device's fields.
+	const holdsControl = ( node: AnyNode ): boolean => isElementNode( node ) && ( /^(?:input|select|textarea)$/.test( node.tagName ) && node.attribs.type !== 'hidden' || node.children.some( holdsControl ) );
+	const splitsControl = ( slot: Slot ): boolean => slot.children!.some( child => child.children && child.sources.size === slot.sources.size ? splitsControl( child ) : isElementNode( first( child ) ) && [ ...child.sources.values() ].some( holdsControl ) );
+	const keepForms = ( slot: Slot ): void => {
+		const node = first( slot );
+		if ( !slot.children ) return;
+		if ( isElementNode( node ) && node.tagName === 'form' && slot.sources.size > 1 && splitsControl( slot ) ) { separate( new Set( [ slot ] ) ); reasons.add( 'Form fields differ per device' ); }
+		else slot.children.forEach( keepForms );
+	};
 	for ( ;; ) {
+		keepForms( root );
 		const split = new Set<Slot>();
 		for ( const map of restated.values() ) map.clear();
 		for ( const [ key, original ] of originals ) {

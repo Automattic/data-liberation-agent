@@ -721,12 +721,13 @@ function fieldPath( $: cheerio.CheerioAPI, field: Element ): string {
  * label take the default's ids. Uncaptioned controls (a popup's search box one
  * capture opened) are ignored. Sibling pairs keep `reconcileLabelledInputIds`.
  */
-function adoptRegeneratedFieldIds(
+export function adoptRegeneratedFieldIds(
 	desktop: { $: cheerio.CheerioAPI; ids: Map< string, Element > },
 	mobile: { $: cheerio.CheerioAPI; ids: Map< string, Element > },
 	documents: { desktop: string; mobile: string },
 	repeated: ReadonlySet< string >,
-	readLinkedStylesheet?: LinkedStylesheetReader
+	readLinkedStylesheet?: LinkedStylesheetReader,
+	siblings = false
 ): void {
 	const place = ( $: cheerio.CheerioAPI, node: Element ) => $( node ).parentsUntil( 'form' ).addBack().toArray().filter( isElementNode ).map( step => [ step.tagName, $( step ).index() ] );
 	const fields = ( { $ }: typeof desktop ) => {
@@ -746,7 +747,7 @@ function adoptRegeneratedFieldIds(
 		if ( left.input.attribs.id === right.input.attribs.id ) continue;
 		// An id another control carries on the other device proves no pairing.
 		if ( ! oneSided( left.input.attribs.id, left.input, desktop, mobile ) || ! oneSided( right.input.attribs.id, right.input, mobile, desktop ) ) return;
-		if ( left.label.parent === left.input.parent || right.label.parent === right.input.parent ) continue;
+		if ( ! siblings && ( left.label.parent === left.input.parent || right.label.parent === right.input.parent ) ) continue;
 		if ( JSON.stringify( [ place( desktop.$, left.input ), place( desktop.$, left.label ) ] ) !== JSON.stringify( [ place( mobile.$, right.input ), place( mobile.$, right.label ) ] ) ) continue;
 		renames.set( right.input.attribs.id!, left.input.attribs.id! );
 		if ( oneSided( left.label.attribs.id, left.label, desktop, mobile ) && oneSided( right.label.attribs.id, right.label, mobile, desktop ) )
