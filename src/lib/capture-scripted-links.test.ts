@@ -10,7 +10,7 @@ import { captureScreenshots } from './screenshot/screenshotter.js';
 import { readResolvedPage } from './site-includes.js';
 import { it as browserTest } from '../../test/browser.js';
 import { useShippedSettleWindows } from '../../test/settle-windows.js';
-import { lowerScriptedLinks, markInertFooterButtons, probeInertFooterButtons, probeScriptedLinks, stampScriptedLinkCandidates } from './screenshot/scripted-links.js';
+import { confirmMediaPresses, lowerScriptedLinks, markInertFooterButtons, probeInertFooterButtons, probeScriptedLinks, stampScriptedLinkCandidates } from './screenshot/scripted-links.js';
 
 // A client-routed site whose links are scripted click targets (#1465): the
 // router renders from its own state, so a cancelled pushState still replaces
@@ -644,6 +644,73 @@ browserTest( 'records one playback target per press and restores removed and hid
 	expect( await page.evaluate( 'presses' ) ).toEqual( [ 'first', 'second', 'listen' ] );
 	expect( page.url() ).toBe( `${ origin }/` );
 }, 20_000 );
+
+browserTest( 'records playback while an embedded frame sends its own requests', async ( { newPage, serve } ) => {
+	const { origin } = await serve( ( request, response ) => {
+		if ( request.url === '/clip.webm' ) { response.setHeader( 'Content-Type', 'video/webm' ); response.end( mediaFixture ); return; }
+		if ( request.method === 'POST' ) { response.statusCode = 204; response.end(); return; }
+		response.setHeader( 'Content-Type', 'text/html' );
+		response.end( request.url === '/embed' ? '<script>setInterval(() => fetch("/log", { method: "POST" }), 40);</script>' : `<!doctype html>${ playerStyles }<main>
+			${ coveredPlayer( 'first' ) }${ coveredPlayer( 'second' ) }${ coveredPlayer( 'reports' ) }</main><iframe src="/embed"></iframe><script>
+			for (const root of document.querySelectorAll('.player')) root.querySelector('button').onclick = () => {
+				root.querySelector('.cover').remove();
+				root.querySelector('video').play().catch(() => {});
+				if (root.id === 'reports') fetch('/enrol', { method: 'POST' });
+			};
+		</script>` );
+	} );
+	const page = await newPage();
+	await page.goto( origin );
+	const signatures = await stampScriptedLinkCandidates( page );
+	const evidence = await probeScriptedLinks( page, signatures );
+	expect( Object.values( evidence.actions ?? {} ).map( action => action.kind ) ).toEqual( [ 'play-media', 'play-media' ] );
+	// The page's own request is not the frame's: that press stays unproven.
+	expect( Object.keys( evidence.unconfirmedPlays ?? {} ) ).toEqual( [ '2' ] );
+	expect( evidence.reasons ).toEqual( { 'page-effect': 1 } );
+}, 20_000 );
+
+browserTest( 'records the next play button while the cover put back on the last one reloads its poster', async ( { newPage, serve } ) => {
+	const posters: string[] = [];
+	const { origin } = await serve( ( request, response ) => {
+		if ( request.url === '/clip.webm' ) { response.setHeader( 'Content-Type', 'video/webm' ); response.end( mediaFixture ); return; }
+		if ( request.url?.startsWith( '/poster' ) ) { posters.push( request.url ); response.statusCode = 404; response.end(); return; }
+		response.setHeader( 'Content-Type', 'text/html' );
+		response.end( `<!doctype html>${ playerStyles }<main>${ coveredPlayer( 'first' ) }${ coveredPlayer( 'second' ) }</main><script>
+			customElements.define('late-poster', class extends HTMLElement {
+				connectedCallback() {
+					if (window.pressed) for (let i = 0; i < 12; i++) setTimeout(() => { new Image().src = '/poster-' + i + '.jpg'; }, i * 40);
+				}
+			});
+			for (const root of document.querySelectorAll('.player')) {
+				if (root.id === 'first') root.querySelector('.cover').append(document.createElement('late-poster'));
+				root.querySelector('button').onclick = () => {
+					window.pressed = true;
+					root.querySelector('.cover').remove();
+					root.querySelector('video').play().catch(() => {});
+				};
+			}
+		</script>` );
+	} );
+	const page = await newPage();
+	await page.goto( origin );
+	const evidence = await probeScriptedLinks( page, await stampScriptedLinkCandidates( page ) );
+	expect( posters.length ).toBeGreaterThan( 0 );
+	expect( evidence.resolved ).toBe( 2 );
+	expect( evidence.reasons ).toBeUndefined();
+}, 20_000 );
+
+it( 'confirms a play press another request blurred only from the same button and media on another device', () => {
+	const clean = ( key: string, control: string ) => ( { candidates: 1, resolved: 1, unresolved: 0, links: {}, actions: { 4: { kind: 'play-media' as const, key, cover: '9', control } } } );
+	const blurred = () => ( { candidates: 2, resolved: 0, unresolved: 2, links: {}, reasons: { 'page-effect': 2 }, unconfirmedPlays: { 1: { key: 'media-a-1', cover: '3', control: 'play' } } } );
+	const confirmed = confirmMediaPresses( { desktop: blurred(), mobile: clean( 'media-a-1', 'play' ) } );
+	// Its own cover, not the other device's.
+	expect( confirmed.desktop ).toEqual( { candidates: 2, resolved: 1, unresolved: 1, links: {}, reasons: { 'page-effect': 1 },
+		actions: { 1: { kind: 'play-media', key: 'media-a-1', cover: '3', control: 'play' } } } );
+	expect( confirmed.mobile ).toEqual( clean( 'media-a-1', 'play' ) );
+	for ( const other of [ clean( 'media-b-1', 'play' ), clean( 'media-a-1', 'play-and-enrol' ), blurred() ] ) {
+		expect( confirmMediaPresses( { desktop: blurred(), mobile: other } ).desktop ).toEqual( blurred() );
+	}
+} );
 
 browserTest( 'only stamps a bounded number of distinct plain buttons', async ( { newPage } ) => {
 	const page = await newPage();

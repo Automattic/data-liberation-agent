@@ -7,6 +7,7 @@ import { PHONE_REDIRECT_DESKTOP_ONLY, profileRedirectMerge } from './document-in
 import { hasPromotableInteractionEvidence, mergeInteractionReports } from './interaction-report-merge.js';
 import type { ManifestEntry } from './manifest-queue.js';
 import type { RouteCapture } from './route-plan.js';
+import { confirmMediaPresses } from './scripted-links.js';
 import type { CaptureLogSink, RouteEvidenceConfig, Viewport } from './types.js';
 
 export interface ProfileMergeContext {
@@ -82,8 +83,8 @@ function mergeProfileArtifacts( route: RouteCapture, viewport: Viewport, profile
 	const blockLosses = [ ...previousBlockLosses, ...( profileEntry.blockLosses ?? [] ) ];
 	entry.blockLosses = blockLosses.length ? blockLosses : undefined;
 	if ( ! additional && profileEntry.nativeViewTimelines ) entry.nativeViewTimelines = { ...previousNativeViewTimelines, ...profileEntry.nativeViewTimelines };
-	// Each profile's document is lowered with its own observations.
-	entry.scriptedLinks = previousScriptedLinks || profileEntry.scriptedLinks ? { ...previousScriptedLinks, ...profileEntry.scriptedLinks } : undefined;
+	// Each profile's document is lowered with its own observations; another device can only confirm one.
+	entry.scriptedLinks = previousScriptedLinks || profileEntry.scriptedLinks ? confirmMediaPresses( { ...previousScriptedLinks, ...profileEntry.scriptedLinks } ) : undefined;
 	entry.imageRenditions = previousImageRenditions || profileEntry.imageRenditions ? { ...previousImageRenditions, ...profileEntry.imageRenditions } : undefined;
 	if ( ! additional ) {
 		const latest = profileEntry.interactions;
