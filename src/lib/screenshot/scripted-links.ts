@@ -38,7 +38,7 @@ import { orElse } from '../failure-class.js';
 import type { WindowOpenSeam } from './probe-guards.js';
 import { PORTABLE_WIDGET_OWNERSHIP_SOURCE } from './portable-widget-ownership.js';
 import { SETTLE_WINDOWS } from './settle-windows.js';
-import { ACTION_MEDIA, MEDIA_COVER, MEDIA_COVER_STAMP, MEDIA_COVERS_SOURCE, MEDIA_KEY, MEDIA_STAMP, STAMP_MEDIA_SOURCE, type MediaPress } from './scripted-media.js';
+import { ACTION_MEDIA, COVERED_PLAYER_SOURCE, MEDIA_COVER, MEDIA_COVER_STAMP, MEDIA_COVERS_SOURCE, MEDIA_KEY, MEDIA_PLAYER_STAMP, MEDIA_STAMP, STAMP_MEDIA_SOURCE, type MediaPress } from './scripted-media.js';
 
 /** Stamp naming a candidate in the captured document; on a lowered anchor, its original tag. */
 export const SCRIPTED_LINK_ATTRIBUTE = 'data-blocks-engine-capture-scripted-link';
@@ -149,10 +149,11 @@ const SIGNATURE_SOURCE = `(element) => {
  */
 export async function stampScriptedLinkCandidates( page: Page, timeoutMs = 5_000, previous: readonly string[] = [], footer = false ): Promise< string[] > {
 	try {
-		return await withEvaluateTimeout( page.evaluate( ( { attribute, tags, candidatesSource, signatureSource, runtimeSource, limit, buttonLimit, previous, stampMediaSource, mediaStamp, coverStamp, coversSource } ) => {
+		return await withEvaluateTimeout( page.evaluate( ( { attribute, tags, candidatesSource, signatureSource, runtimeSource, limit, buttonLimit, previous, stampMediaSource, mediaStamp, coverStamp, playerStamp, coversSource, playerSource } ) => {
 			const media = Array.from( document.querySelectorAll< HTMLMediaElement >( 'video,audio' ) );
 			new Function( `return (${ stampMediaSource })` )()( media, mediaStamp );
 			const covers = new Function( `return (${ coversSource })` )() as ( button: Element, media: HTMLMediaElement ) => Element[];
+			const coveredPlayer = new Function( `return (${ playerSource })` )() as ( button: Element, media: HTMLMediaElement, covers: Element[] ) => Element;
 			const runtimeOwned = new Function( `return (${ runtimeSource })` )();
 			const candidates = ( new Function( `return (${ candidatesSource })` )() as ( tags: string[], owned: unknown ) => Element[] )( tags, runtimeOwned );
 			const signature = new Function( `return (${ signatureSource })` )() as ( element: Element ) => string;
@@ -215,14 +216,18 @@ export async function stampScriptedLinkCandidates( page: Page, timeoutMs = 5_000
 				element.setAttribute( attribute, String( known.length ) );
 				known.push( value );
 			}
-			for ( const node of document.querySelectorAll( `[${ coverStamp }]` ) ) node.removeAttribute( coverStamp );
+			for ( const stamp of [ coverStamp, playerStamp ] ) for ( const node of document.querySelectorAll( `[${ stamp }]` ) ) node.removeAttribute( stamp );
 			let coverId = 0;
 			for ( const [ button, nodes ] of covering ) {
 				if ( ! button.hasAttribute( attribute ) ) continue;
 				for ( const node of nodes ) if ( ! node.hasAttribute( coverStamp ) ) node.setAttribute( coverStamp, String( coverId++ ) );
+				for ( const node of media ) {
+					const over = node.autoplay ? [] : covers( button, node );
+					if ( over.length ) coveredPlayer( button, node, over ).setAttribute( playerStamp, '' );
+				}
 			}
 			return known;
-		}, { attribute: SCRIPTED_LINK_ATTRIBUTE, tags: LOWERABLE_TAGS, candidatesSource: candidatesSource( footer ), signatureSource: SIGNATURE_SOURCE, runtimeSource: PORTABLE_WIDGET_OWNERSHIP_SOURCE, limit: SCRIPTED_LINK_LIMIT, buttonLimit: SCRIPTED_BUTTON_LIMIT, previous: [ ...previous ], stampMediaSource: STAMP_MEDIA_SOURCE, mediaStamp: MEDIA_STAMP, coverStamp: MEDIA_COVER_STAMP, coversSource: MEDIA_COVERS_SOURCE } ), timeoutMs );
+		}, { attribute: SCRIPTED_LINK_ATTRIBUTE, tags: LOWERABLE_TAGS, candidatesSource: candidatesSource( footer ), signatureSource: SIGNATURE_SOURCE, runtimeSource: PORTABLE_WIDGET_OWNERSHIP_SOURCE, limit: SCRIPTED_LINK_LIMIT, buttonLimit: SCRIPTED_BUTTON_LIMIT, previous: [ ...previous ], stampMediaSource: STAMP_MEDIA_SOURCE, mediaStamp: MEDIA_STAMP, coverStamp: MEDIA_COVER_STAMP, playerStamp: MEDIA_PLAYER_STAMP, coversSource: MEDIA_COVERS_SOURCE, playerSource: COVERED_PLAYER_SOURCE } ), timeoutMs );
 	} catch {
 		return [ ...previous ];
 	}
@@ -815,7 +820,7 @@ export function lowerScriptedLinks( html: string, evidence?: Pick< ScriptedLinkE
 		if ( tag === 'button' && styles ) link.attr( 'style', `${ styles }${ link.attr( 'style' ) ?? '' }` );
 		lowered.add( tag );
 	} );
-	$( `[${ MEDIA_STAMP }],[${ MEDIA_COVER_STAMP }]` ).removeAttr( MEDIA_STAMP ).removeAttr( MEDIA_COVER_STAMP );
+	$( `[${ MEDIA_STAMP }],[${ MEDIA_COVER_STAMP }],[${ MEDIA_PLAYER_STAMP }]` ).removeAttr( MEDIA_STAMP ).removeAttr( MEDIA_COVER_STAMP ).removeAttr( MEDIA_PLAYER_STAMP );
 	if ( lowered.size ) {
 		const selector = `a[${ SCRIPTED_LINK_ATTRIBUTE }]`;
 		const block = [ ...lowered ].filter( tag => BLOCK_TAGS.has( tag ) ).map( tag => `a[${ SCRIPTED_LINK_ATTRIBUTE }="${ tag }"]` );

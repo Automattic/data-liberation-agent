@@ -2,6 +2,8 @@
 // They run in the page so cover geometry is measured before the handler changes it.
 export const MEDIA_STAMP = 'data-blocks-engine-capture-media-probe';
 export const MEDIA_COVER_STAMP = 'data-blocks-engine-capture-media-cover-probe';
+/** The part of a covered player that its cover hides: the media and the runtime's own controls. */
+export const MEDIA_PLAYER_STAMP = 'data-blocks-engine-capture-media-player-probe';
 export const MEDIA_KEY = 'data-blocks-engine-capture-media-key';
 export const MEDIA_COVER = 'data-blocks-engine-capture-media-cover';
 export const ACTION_MEDIA = 'data-blocks-engine-capture-action-media';
@@ -34,6 +36,17 @@ export const MEDIA_COVERS_SOURCE = `(button, media) => {
 		}
 	}
 	return covers;
+}`;
+
+// The media and what sits with it under the cover, such as the player's own
+// control bar: the outermost box around the media, without the button, that no
+// cover leaves uncovered.
+export const COVERED_PLAYER_SOURCE = `(button, media, covers) => {
+	const boxes = covers.map(cover => cover.getBoundingClientRect());
+	const covered = box => boxes.some(cover => cover.left <= box.left + 1 && cover.top <= box.top + 1 && cover.right >= box.right - 1 && cover.bottom >= box.bottom - 1);
+	let player = media;
+	for (let node = media.parentElement; node && node !== document.body && !node.contains(button) && covered(node.getBoundingClientRect()); node = node.parentElement) player = node;
+	return player;
 }`;
 
 // Use authored identity first, then the tag and declared sources. Count repeated

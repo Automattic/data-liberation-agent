@@ -493,6 +493,43 @@ browserTest( 'exports lazy covered playback with the same key in three device do
 	}
 }, 90_000 );
 
+browserTest( 'records covered play buttons when the video under each cover also answers a click', async ( { serve } ) => {
+	const ids = [ 'first', 'second' ];
+	const { origin } = await serve( ( request, response ) => {
+		if ( request.url === '/clip.webm' ) { response.setHeader( 'Content-Type', 'video/webm' ); response.end( mediaFixture ); return; }
+		response.setHeader( 'Content-Type', 'text/html' );
+		// The player's own controls sit under the poster, where only a script reaches them.
+		response.end( `<!doctype html><meta name="viewport" content="width=device-width">${ playerStyles }
+			<style>.player video { cursor: pointer; } .row { display: flex; gap: 20px; }</style>
+			<main><h1>Clips</h1><div class="row">${ ids.map( id => coveredPlayer( id ) ).join( '' ) }</div></main><script>
+			for (const root of document.querySelectorAll('.player')) {
+				const video = root.querySelector('video');
+				video.addEventListener('play', () => root.querySelector('.cover')?.remove());
+				video.onclick = root.querySelector('button').onclick = () => { video.play().catch(() => {}); };
+			}
+		</script>` );
+	} );
+	const parent = join( process.cwd(), '.tmp-test' );
+	mkdirSync( parent, { recursive: true } );
+	const outputDir = mkdtempSync( join( parent, 'scripted-media-under-cover-' ) );
+	const sourceUrl = `${ origin }/`;
+	try {
+		await captureScreenshots( { urls: [ sourceUrl ], outputDir, viewports: [ { id: 'desktop', width: 1440, height: 900 } ], settleMs: 0, captureImages: false, learnFluid: false } );
+		exportWebsiteCapture( { outputDir, sourceUrl, platform: 'generic', summary: {}, failures: [] } );
+		const website = join( outputDir, 'website' );
+		const $ = cheerio.load( readResolvedPage( website, join( website, 'index.html' ) ) );
+		for ( const id of ids ) {
+			const button = $( `#${ id } button` );
+			expect( button.attr( mediaAttributes.action ), id ).toBe( 'play-media' );
+			expect( $( `#${ id } video` ).attr( mediaAttributes.key ), id ).toBe( button.attr( mediaAttributes.target ) );
+			expect( $( `#${ id } .cover` ).length, id ).toBe( 1 );
+		}
+		expect( $.html() ).not.toMatch( /capture-media(?:-cover|-player)?-probe/ );
+	} finally {
+		rmSync( outputDir, { recursive: true, force: true } );
+	}
+}, 90_000 );
+
 browserTest( 'records one playback target per press and restores removed and hidden covers', async ( { newPage, serve } ) => {
 	// Two seconds of silent PCM; the audio test can seek without a codec dependency.
 	const wav = Buffer.alloc( 44 + 32_000 );

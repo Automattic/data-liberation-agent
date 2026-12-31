@@ -17,7 +17,7 @@ import { withReadOnlyProbes } from './probe-guards.js';
 import type { CapturedResourceStore } from './resource-capture.js';
 import { captureScrollStates } from './scroll-state-capture.js';
 import { probeScriptedLinks, SCRIPTED_LINK_BUDGET_MS } from './scripted-links.js';
-import { hasCoveredMediaCandidate, MEDIA_COVER_STAMP } from './scripted-media.js';
+import { hasCoveredMediaCandidate, MEDIA_COVER_STAMP, MEDIA_PLAYER_STAMP } from './scripted-media.js';
 import { captureSelectableSetStates } from './selectable-set-capture.js';
 import { captureSteppedFlows, steppedFlowControls, steppedFlowLoss } from './stepped-flow-capture.js';
 import { exploreTransformToggles } from './transform-toggles.js';
@@ -78,11 +78,14 @@ export function createPostBaselineState(): PostBaselineState {
 }
 
 /**
- * A speculative press can permanently remove a player's poster. The
- * selectable probe leaves the stamped covers, and everything in them, for the
- * final scripted press (the dialog probe skips the cover buttons the same way).
+ * A speculative press can permanently remove a player's poster. A visitor can
+ * only reach the cover, but a scripted click also reaches the video and the
+ * player's own controls under it, and starting those removes the poster too. The
+ * selectable probe leaves the stamped covers and players, and everything in them,
+ * for the final scripted press (the dialog probe skips their buttons the same way).
  */
-const mediaCoverSkip = ( c: PostBaselineContext ) => hasCoveredMediaCandidate( c.scriptedLinkSignatures ) ? `[${ MEDIA_COVER_STAMP }], [${ MEDIA_COVER_STAMP }] *` : undefined;
+const coveredPlayerSkip = `[${ MEDIA_PLAYER_STAMP }], [${ MEDIA_PLAYER_STAMP }] *`;
+const mediaCoverSkip = ( c: PostBaselineContext ) => hasCoveredMediaCandidate( c.scriptedLinkSignatures ) ? `[${ MEDIA_COVER_STAMP }], [${ MEDIA_COVER_STAMP }] *, ${ coveredPlayerSkip }` : undefined;
 
 const phoneOnlyChrome = ( c: PostBaselineContext ) => Boolean( c.isDesktop && c.reflowPhoneViewport && c.state.chrome?.phoneRoots?.length );
 const collectionSkip = ( s: PostBaselineState ) => s.collections.flatMap( component => component.collection?.controls ?? [] ).join( ',' ) || undefined;
@@ -230,8 +233,8 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		// (a phone drawer around the matched nav) must not record the marks.
 		const states = c.state.dialogStates, popupTriggers = c.state.popupTriggers, opensElsewhere = chromeOpensElsewhere( c.page, c.sharedChrome, c.state.chrome );
 		const onRoutesIncomplete = ( diagnostic: ProfileDiagnostic ) => c.diagnostics?.push( diagnostic );
-		// Leave cover buttons for the final scripted press, see `mediaCoverSkip`.
-		const mediaButtons = hasCoveredMediaCandidate( c.scriptedLinkSignatures ) ? `button[${ MEDIA_COVER_STAMP }]` : undefined;
+		// Leave cover buttons and the player under them for the final scripted press, see `mediaCoverSkip`.
+		const mediaButtons = hasCoveredMediaCandidate( c.scriptedLinkSignatures ) ? `button[${ MEDIA_COVER_STAMP }], ${ coveredPlayerSkip }` : undefined;
 		c.state.interactions = withoutChromeMarks( await captureTriggeredDialogs( c.page, c.url, {
 			states, popupTriggers, opensElsewhere, onRoutesIncomplete,
 			...( skip ? { skip, disclosedSkip } : {} ),
