@@ -299,6 +299,23 @@ describe( 'device component reconciliation', () => {
 		if ( images === 2 ) expect( $( 'img' ).last().attr( 'src' ) ).toBe( `https://cdn.test/a.png/v1/fill/${ size }/a.png` );
 	} );
 
+	it( 'stores a list without an id once when the phone puts it in a section a button opens', () => {
+		const plan = ( name: string, extras: string ) => `<li class="plan"><h3>${ name }</h3><div class="extras">${ extras }</div></li>`;
+		const list = ( name: string ) => `<ul class="benefits"><li>Bread by post for ${ name }</li></ul>`;
+		const section = ( name: string ) => `<div class="fold"><div id="panel-${ name }" class="panel" style="height:0;overflow:hidden">${ list( name ) }</div><p class="more"><button aria-label="expand" aria-expanded="false" aria-controls="panel-${ name }"></button></p></div>`;
+		const page = ( extras: ( name: string ) => string ) => document( `<div id="plans"><ul>${ [ 'one', 'two' ].map( name => plan( name, extras( name ) ) ).join( '' ) }</ul></div>` );
+		const { body } = reconcileDeviceDocuments( { desktop: page( list ), tablet: page( section ) }, selection, () => '.benefits{color:red}.fold{flex:1}' );
+		const $ = cheerio.load( body );
+		expect( $( '.benefits li' ).toArray().map( node => $( node ).text() ) ).toEqual( [ 'Bread by post for one', 'Bread by post for two' ] );
+		expect( $( '.benefits' ).closest( '[data-blocks-engine-capture-device-only],[data-blocks-engine-capture-device-hide]' ) ).toHaveLength( 0 );
+		// The button still names the section around the list, which has no box where there is no button.
+		const panel = $( '#panel-one' );
+		expect( panel.find( '.benefits' ) ).toHaveLength( 1 );
+		expect( panel.attr( 'style' ) ).toBe( 'display:contents' );
+		expect( shownOn( body, 'tablet' )( '#panel-one' ).attr( 'style' ) ).toBe( 'height:0;overflow:hidden' );
+		expect( $( 'button' ).closest( '[data-blocks-engine-capture-device-only="tablet"]' ) ).toHaveLength( 2 );
+	} );
+
 	describe( 'one picture in files of each device\'s own', () => {
 		const css = '<style>body{margin:0}.photo{width:100%;height:100%;display:block}.frame .photo{border-radius:9px}.frame .photo:before{content:""}</style>';
 		const file = ( name: string, width: number, height: number ) => `https://cdn.test/${ name }.png/v1/fill/w_${ width },h_${ height }/${ name }.png`;
