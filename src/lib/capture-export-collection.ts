@@ -9,6 +9,7 @@ import { readAssets, type AssetRecord } from './image-assets.js';
 import { readDocument } from './parsed-documents.js';
 import { canonicalLinkHref, entrypointCanonicalHost, rebaseCanonicalUrl } from './route-aliases.js';
 import { assembleDeviceDocuments, installDeviceSelection, type DocumentSelection } from './document-selection.js';
+import { capturedBoxes } from './device-moved-component.js';
 import { withDeviceSelectChoices } from './device-select-choices.js';
 import { popupInteractionLosses } from './static-dialogs.js';
 import { reuseSharedDisclosures } from './shared-disclosures.js';
@@ -282,7 +283,7 @@ export function mediaDimension( sourceUrl: string ): number {
 }
 
 /** The pixel size a rendition URL names; an axis the URL leaves out is 0. */
-function namedRenditionSize( url: string ): { width: number; height: number } | undefined {
+export function namedRenditionSize( url: string ): { width: number; height: number } | undefined {
 	const { pathname, searchParams } = new URL( url, 'https://portable.invalid/' );
 	const suffix = /-(\d+)x(\d+)\.[^./]+$/.exec( pathname );
 	const transformation = finalTransformation( pathname ) ?? '';
@@ -621,7 +622,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 	if ( selection?.kind === 'device' ) {
 		const documents = Object.fromEntries( Object.entries( sourceDocuments ).map( ( [ key, html ] ) => [ key, portableDocument( html, paintedNodes[ key ] ) ] ) );
 		for ( const key of missingDevices ) documents[ key ] = documents[ selection.defaultDocument ];
-		deviceAssembly = assembleDeviceDocuments( documents, selection, onUnparseableStylesheet, readCapturedStylesheet );
+		deviceAssembly = assembleDeviceDocuments( documents, selection, onUnparseableStylesheet, readCapturedStylesheet, capturedBoxes( outputDir, entry.html!, selection.defaultDocument ) );
 		result.deviceSelections.push( { url, id: selection.id, documents: selection.documents, missing: missingDevices, evidence: selection.evidence } );
 		for ( const key of missingDevices ) result.diagnostics.push( { code: 'device_document_uncaptured', url, reason: `Source identity ${ key } has no captured document; the copy shows it the ${ selection.defaultDocument } document` } );
 	}
