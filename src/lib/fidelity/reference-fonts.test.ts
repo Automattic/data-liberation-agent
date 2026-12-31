@@ -2,7 +2,10 @@ import { it } from '../../../test/browser.js';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
+import { PNG } from 'pngjs';
 import { describe, expect } from 'vitest';
+import { useShortSourceDeadlines } from '../../../test/settle-windows.js';
+import { SOURCE_DEADLINES } from '../screenshot/settle-windows.js';
 import { createReferenceCollector, type FidelityReference, type ReferenceEntry } from './reference.js';
 import { squareFont } from './font-fixture.js';
 
@@ -87,6 +90,47 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 	}, 120_000 );
 
 	// Two loads of one cell plus the 5s bound (~10s).
+	// Three loads of one view (~20s): the frame's font comes 5s late, then never.
+	it( 'waits for the font of an embedded frame, and refuses the view when it never comes', async ({ serve, newContext }) => {
+		useShortSourceDeadlines( { loadMs: 300, frameFontMs: 15_000 } );
+		mkdirSync( '.tmp-test', { recursive: true } );
+		let answer = true;
+		const { origin } = await serve( ( request, response ) => {
+			if ( request.url === '/square.ttf' ) {
+				if ( answer ) setTimeout( () => { response.writeHead( 200, { 'content-type': 'font/ttf' } ).end( squareFont ); }, 5_000 );
+				return;
+			}
+			response.setHeader( 'content-type', 'text/html' );
+			response.end( request.url === '/' ? '<!doctype html><style>body{margin:0}iframe{display:block;border:0;width:400px;height:200px}</style><iframe src="/form"></iframe>'
+				: '<!doctype html><style>@font-face{font-family:Square;src:url(/square.ttf)}body{margin:0;font:100px/100px Square,serif}</style>XX' );
+		} );
+		const url = `${ origin }/`;
+		const observe = async () => {
+			const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-frame-font-' ) );
+			const context = await newContext();
+			try {
+				const collector = createReferenceCollector( directory, url, [ url ] );
+				await collector.observe( await context.newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+				const receipt = join( directory, 'receipt.json' ); writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+				const [ entry ] = ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries;
+				// The square font fills its two letters' boxes; fallback text leaves their corner white.
+				return { readiness: entry.readiness, corner: entry.screenshot && [ ...PNG.sync.read( readFileSync( join( directory, entry.screenshot.path ) ) ).data.subarray( ( 5 * 1440 + 195 ) * 4, ( 5 * 1440 + 195 ) * 4 + 3 ) ] };
+			} finally {
+				await context.close();
+				rmSync( directory, { recursive: true, force: true } );
+			}
+		};
+		const late = await observe();
+		expect( late.readiness.reasons ).toEqual( [] );
+		expect( late.corner ).toEqual( [ 0, 0, 0 ] );
+
+		answer = false;
+		SOURCE_DEADLINES.frameFontMs = 500;
+		const never = await observe();
+		expect( never.readiness ).toMatchObject( { ready: false, reasons: [ 'Error: source page still loading: font Square of an embedded frame' ] } );
+		expect( never.corner ).toBeUndefined();
+	}, 60_000 );
+
 	it( 'loads a cell once more after a page answered too late', async ({ serve, newContext }) => {
 		mkdirSync( '.tmp-test', { recursive: true } );
 		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-evaluate-timeout-' ) );

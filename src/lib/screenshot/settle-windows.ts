@@ -45,4 +45,6 @@ export const SOURCE_DEADLINES = {
 	embedMs: 15_000,
 	/** A page another load finished, whose own scripts, fonts or pictures are still arriving. */
 	lateLoadMs: 10_000,
+	/** Fonts the text of an embedded frame is still loading, before the reference is measured. */
+	frameFontMs: 20_000,
 };

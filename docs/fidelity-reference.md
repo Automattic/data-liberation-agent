@@ -21,6 +21,20 @@ remaining route time, capped at 60 seconds. When that budget runs out, capture
 closes the reference sessions, keeps finished cells, and records unfinished cells
 as not ready (`reference observation exceeded its budget`) before continuing.
 
+A view is measured once its page has finished building itself. After the usual
+stability waits, a page whose `load` event is still to come is waited for while
+its own scripts, styles, fonts or script-made pictures are in flight, or its main
+thread is too busy to sit idle, for at most 10 seconds (`SOURCE_DEADLINES.lateLoadMs`,
+the `late-load` step and wait). This applies only when the capture page itself
+finished loading; media, frames and images already in the document do not hold it.
+A picture the capture page shows and this view has requested, but not placed yet,
+is waited for in any case. When that picture is still missing at the bound, or the
+scripts never came to rest, the view is loaded once more, and then stays not ready
+with `source page still loading`. The same applies to a font that text in a shown
+embedded frame is still loading after `SOURCE_DEADLINES.frameFontMs` (20 seconds,
+the `frame-fonts` wait). A second load that lacks text the first one had
+is treated the same way (`source view lacks most of the captured text`).
+
 A busy machine can fail a healthy page this way, or with `evaluate timeout`, a
 navigation timeout or `source document did not settle`. A stalled connection fails
 it with `source images pending or failed` when an image request got no response at

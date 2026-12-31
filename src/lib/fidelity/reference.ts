@@ -64,7 +64,7 @@ const SOURCE_EMBED_STALLED = 'source embed still loading';
 const SOURCE_ENTRANCES_UNWATCHED = 'source entrances held and nothing plays them';
 const SOURCE_WIDGET_UNFINISHED = 'source widget still loading';
 const SOURCE_TEXT_ABSENT = 'source view lacks most of the captured text';
-/** The page never finished building itself in this load: its scripts still ran, or a picture capture shows was still coming. */
+/** The page never finished building itself in this load: its scripts still ran, or a picture capture shows or a frame's font was still coming. */
 const SOURCE_PAGE_UNFINISHED = 'source page still loading';
 /** An autoplay video the source shows never began in this load, or its first frame never came. */
 const SOURCE_VIDEO_UNREADY = 'source video still loading';
@@ -144,6 +144,35 @@ async function fontsFinishLoading( page: Page ): Promise<void> {
 		const deadline = Date.now() + timeoutMs;
 		while ( Date.now() < deadline && [ ...document.fonts ].some( face => face.status === 'loading' ) ) await new Promise( resolve => setTimeout( resolve, 50 ) );
 	}, FONT_READY_TIMEOUT_MS ), FONT_READY_TIMEOUT_MS + 1_000 ).catch( orElse( undefined ) );
+}
+
+/**
+ * The same wait for the frames the page shows: a frame's fonts are its own
+ * document's, so the page never reports them, and the pictures would hold the
+ * frame's fallback text. Returns a font still loading at the bound. A page
+ * without a shown frame costs nothing.
+ */
+async function frameFontsFinishLoading( page: Page, timeoutMs: number ): Promise<string | undefined> {
+	const deadline = Date.now() + timeoutMs;
+	const pending = await Promise.all( page.frames().filter( frame => frame !== page.mainFrame() ).map( async frame => {
+		// A frame that leaves or never answers has no font to wait for.
+		const read = <T>( value: Promise<T> ) => withEvaluateTimeout( value, 5_000 ).catch( orElse( undefined ) );
+		const element = await read( frame.frameElement() );
+		const shown = element && await read( element.evaluate( node => {
+			const { width, height } = ( node as Element ).getBoundingClientRect();
+			return width > 50 && height > 50 && ( node as Element ).checkVisibility( { checkVisibilityCSS: true, checkOpacity: true } );
+		} ) );
+		await element?.dispose().catch( orElse( undefined ) );
+		if ( ! shown ) return undefined;
+		const loading = () => read( frame.evaluate( () => [ ...document.fonts ].find( face => face.status === 'loading' )?.family ) );
+		let face = await loading();
+		if ( ! face ) return undefined;
+		while ( ( face = await loading() ) && Date.now() < deadline ) await page.waitForTimeout( 100 );
+		// The frame can lay itself out again for the font that arrived.
+		if ( ! face ) await settleDocument( frame, 'frame-fonts', { quietMs: 500, timeoutMs: 2_000 } );
+		return face;
+	} ) );
+	return pending.find( face => face );
 }
 
 /** A painted face that did not load. `key` names its declaration (stylesheet and descriptors), whatever file it points at. */
@@ -1092,6 +1121,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							// flight for painted text gets longer before it is measured.
 							steps.enter( 'fonts' );
 							await timedWait( 'fonts', FONT_READY_TIMEOUT_MS, fontsFinishLoading( referencePage! ) );
+							const frameFont = await timedWait( 'frame-fonts', SOURCE_DEADLINES.frameFontMs, frameFontsFinishLoading( referencePage!, SOURCE_DEADLINES.frameFontMs ) );
+							if ( frameFont && referencePage !== page ) throw new Error( `${ SOURCE_PAGE_UNFINISHED }: font ${ frameFont } of an embedded frame` );
 							steps.enter( 'measure' );
 							if ( await restoreFramedStills( referencePage!, capturedStills ) ) await waitForImages( referencePage!, SOURCE_DEADLINES.swappedMs );
 							// A consent banner can mount after the last dismissal.
