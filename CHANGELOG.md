@@ -15,6 +15,12 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.67.40] - 2026-12-31
+
+### Fixed
+- let embedded documents finish streaming
+- keep video players of a page that hydrates late
+
 ## [0.67.39] - 2026-12-31
 
 ### Fixed
