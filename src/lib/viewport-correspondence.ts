@@ -225,8 +225,6 @@ export interface ViewportTreeReconciliation {
 	desktopClassAliases?: ReadonlyMap<string, string>;
 	/** Shared components the phone layout re-parents; node correspondence declines instead of splitting, so it always returns 0. */
 	divergedComponents: number;
-	/** Components that must keep one copy per device however alike their content is. */
-	keptApart?: ReadonlySet<string>;
 	/** Elements of a device document that matched nothing in the default: their content and presentation are not in the body. */
 	unpairedElements?: number;
 	/** Which identity signal anchored the match, for the receipt reason. */
