@@ -24,6 +24,7 @@ import { normalizedUrl } from '../url/route-key.js';
 import type { BrowserPassConfig } from './config.js';
 import type { ImageViews } from '../template-grouping/image-views.js';
 import type { EntrySource } from './entry-source.js';
+import { capturedRouteUrls } from './captured-routes.js';
 import { linkedRouteHooks } from './linked-routes.js';
 import type { CaptureProgressClock } from './progress.js';
 import type { RoutePlan } from './route-plan.js';
@@ -145,7 +146,8 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 	} );
 	const imageAcquisition = plan.structuredContent?.imageAcquisition;
 	const resolveOriginal = imageAcquisition?.resolveOriginal ?? adapter.resolveImageOriginal?.bind( adapter );
-	const assetQueue = new AssetAcquisitionQueue( outputDir, timeBudget?.abandonAt, resolveOriginal, undefined, timeBudget?.admitUntil, config.portableMediaTotalBytes, imageAcquisition?.preferredUrl );
+	const assetQueue = new AssetAcquisitionQueue( outputDir, timeBudget, resolveOriginal, undefined, timeBudget?.admitUntil, config.portableMediaTotalBytes, imageAcquisition?.preferredUrl, sourceUrl );
+	if ( config.resume && timeBudget?.routeReserveMs ) assetQueue.includeCapturedRoutes( capturedRouteUrls( outputDir ).filter( url => ! plan.imageViews?.get( url ) ) );
 	const catalogImages = catalogImageSources( plan.contentEntries.map( entry => entry.product ) ).sources;
 	assetQueue.enqueueCatalog( sourceUrl, catalogImages );
 	const contract = derivationContract( adapter );
@@ -219,6 +221,7 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 	const catalogImagesOmitted = await assetQueue.drain();
 	if ( config.resume && plan.imageViews ) await forgetStoredImageViews( outputDir, plan.imageViews );
 	enqueueMedia( outputDir, plan.imageViews?.unnamedImages() ?? [], adapter.resolveImageOriginal?.bind( adapter ) );
+	// Finish reference cells attempted in the route pass; this does not add to the exported pages.
 	if ( ! config.deferReference ) await reference.reobserveUnready( timeBudget?.abandonAt );
 	process.stderr.write(
 		`[timing] browser-capture ${ screenshotResult.durationMs }ms (${ screenshotResult.captured } captured, ${ screenshotResult.failed } failed)\n`

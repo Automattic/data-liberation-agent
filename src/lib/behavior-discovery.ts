@@ -3,8 +3,8 @@ import { join } from 'node:path';
 import { createSourcePage, launchChromium, sourceContextOptions } from './browser-kit/browser-kit.js';
 import { captureSourceBehavior } from './screenshot/behavior-capture.js';
 import { modelSourceBehavior, timeDependentTargets } from './behavior-model.js';
-import { withTimeout } from './concurrency.js';
-import { orElse } from './failure-class.js';
+import { TimeoutError, withTimeout } from './concurrency.js';
+import { isIntegrityError, orElse } from './failure-class.js';
 import { sourceRequestContext } from './source-request-governor.js';
 import { learnMotion, type LearnedMotion } from './learned-motion.js';
 import { promoteLearnedMotion, type LearnedPromotion } from './learned-motion-promotion.js';
@@ -26,13 +26,21 @@ const CLOSE_TIMEOUT_MS = 10_000;
  * Learn diagnosed behavior from the source itself (bounded site-wide browser
  * budget), then promote it only if the staged portable site reproduces it.
  */
-export async function discoverCapturedBehavior( directory: string, observationTimeoutMs = OBSERVATION_TIMEOUT_MS ): Promise< void > {
+export async function discoverCapturedBehavior( directory: string, observationTimeoutMs = OBSERVATION_TIMEOUT_MS, deadline?: number ): Promise< void > {
 	const path = join( directory, 'source-interactivity.json' );
 	if ( ! existsSync( path ) ) return;
 	const source = JSON.parse( readFileSync( path, 'utf8' ) ) as { pages?: Array< { url: string; status: string } > };
 	const pages = ( source.pages ?? [] ).filter( ( page ) => page.status === 'unreproduced' );
-	if ( ! pages.length ) return;
-	const browser = await launchChromium();
+	const remaining = () => ( deadline ?? Infinity ) - Date.now();
+	if ( ! pages.length || remaining() <= 0 ) return;
+	const browser = deadline === undefined ? await launchChromium() : await withTimeout( launchChromium(), remaining(), 'behavior browser launch', late => { void late.close().catch( orElse( undefined ) ); } ).catch( error => {
+		if ( !( error instanceof TimeoutError ) ) throw error; // failure-class: operational — preserve existing launch errors
+		return undefined;
+	} );
+	if ( ! browser ) return;
+	let closing: Promise< void > | undefined;
+	const close = () => closing ??= browser.close().catch( orElse( undefined ) );
+	const cutoff = deadline === undefined ? undefined : setTimeout( () => { void close(); }, Math.max( 1, Math.min( 2 ** 31 - 1, remaining() ) ) );
 	const observations: Array< Record< string, unknown > > = [];
 	const learned: Array< { url: string; learned: LearnedMotion } > = [];
 	const failures: Array< { url: string; error: string } > = [];
@@ -40,6 +48,7 @@ export async function discoverCapturedBehavior( directory: string, observationTi
 	const attempts: Array< { sandboxCanvas: boolean; promoted: boolean; failures: string[] } > = [];
 	try {
 		for ( const { url } of pages.slice( 0, 4 ) ) {
+			if ( remaining() <= 0 ) break;
 			const open = async ( timezoneId: string ) => createSourcePage( browser, { ...await sourceContextOptions( browser, url ), timezoneId, viewport: { width: 1440, height: 900 } } );
 			const page = await open( FIRST_TIME.timezone );
 			const counterfactualPage = await open( SECOND_TIME.timezone );
@@ -65,7 +74,7 @@ export async function discoverCapturedBehavior( directory: string, observationTi
 				await withTimeout( Promise.all( [ page.close(), counterfactualPage.close() ] ), CLOSE_TIMEOUT_MS, 'behavior page close' ).catch( orElse( undefined ) );
 			}
 		}
-		if ( learned.length ) {
+		if ( learned.length && remaining() > 0 ) {
 			// Prefer running the source's own canvas code behind the content membrane;
 			// if that does not verify, promote the learned motion alone with canvas as a residual.
 			const canvas = learned.some( ( row ) => row.learned.unsupported.some( ( item ) => item.kind === 'canvas' ) );
@@ -74,9 +83,15 @@ export async function discoverCapturedBehavior( directory: string, observationTi
 				attempts.push( { sandboxCanvas: true, promoted: sandboxed.promoted, failures: sandboxed.failures } );
 				if ( sandboxed.promoted ) promotion = sandboxed;
 			}
-			promotion ??= await promoteLearnedMotion( directory, learned, browser );
+			if ( remaining() > 0 ) promotion ??= await promoteLearnedMotion( directory, learned, browser );
 		}
-	} finally { await browser.close(); }
+	} catch ( error ) {
+		if ( remaining() > 0 || isIntegrityError( error ) ) throw error; // failure-class: operational — preserve existing discovery error handling
+	} finally {
+		clearTimeout( cutoff );
+		if ( deadline === undefined ) await browser.close();
+		else await withTimeout( close(), CLOSE_TIMEOUT_MS, 'behavior browser close' ).catch( orElse( undefined ) );
+	}
 	const receipt = existsSync( join( directory, 'portable-motion.json' ) ) ? JSON.parse( readFileSync( join( directory, 'portable-motion.json' ), 'utf8' ) ) as { unsupported?: Record< string, unknown[] > } : null;
 	const residual = Object.values( receipt?.unsupported ?? {} ).some( ( rows ) => rows.length );
 	writeFileSync( join( directory, 'source-behavior.json' ), JSON.stringify( {

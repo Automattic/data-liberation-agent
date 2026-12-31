@@ -10,6 +10,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { CaptureResult } from '../capture.js';
 import type { RouteDiagnostic } from '../capture-export-routes.js';
+import { captureEnrichmentDeadline } from '../capture-time-budget.js';
 import { budgetOmittedRoutes, missingRoutes } from '../capture-usability.js';
 import { pathWithin } from '../portable-assets.js';
 import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING } from '../route-budget.js';
@@ -125,7 +126,7 @@ function exportReservePending( config: CompletionConfig, source: EntrySource, pa
 		const htmlPath = resolve( outputDir, entry.html );
 		return pathWithin( outputDir, htmlPath ) && existsSync( htmlPath );
 	} ).length;
-	return exportRoutes * timeBudget.routeReserveMs! > timeBudget.abandonAt - Date.now();
+	return Date.now() > captureEnrichmentDeadline( timeBudget, exportRoutes )!;
 }
 
 /** The checkpoint result, or undefined when the run should export now. */

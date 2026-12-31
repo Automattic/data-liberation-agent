@@ -67,19 +67,20 @@ export interface BuildCommerceCatalogOptions {
 	fetchJson?: CatalogFetchJson;
 	/** Epoch ms after which no network extractor starts a request. */
 	deadline?: number;
+	cancelAtDeadline?: boolean;
 }
 
 /** A bounded JSON GET through the capture's source governor; null on any failure. */
-export const governedFetchJson: CatalogFetchJson = async ( url ) => {
+export async function governedFetchJson( url: string, signal?: AbortSignal ): ReturnType< CatalogFetchJson > {
 	try {
 		// Catalog data, not a page: its 404 or 403 must not read as the source refusing this client.
-		const response = await safeFetch( url, { category: 'subresource', timeoutMs: 15_000, maxBytes: 32 * 1024 * 1024, headers: { Accept: 'application/json' } } );
+		const response = await safeFetch( url, { category: 'subresource', signal, timeoutMs: 15_000, maxBytes: 32 * 1024 * 1024, headers: { Accept: 'application/json' } } );
 		if ( response.status !== 200 ) return null;
 		return JSON.parse( response.body.toString( 'utf8' ) );
 	} catch {
 		return null;
 	}
-};
+}
 
 function score( product: CommerceProduct ): number {
 	return [ product.price, product.currency, product.sku, product.description, product.available ].filter( value => value !== null ).length +
@@ -178,7 +179,10 @@ export async function buildCommerceCatalog( options: BuildCommerceCatalogOptions
 	let complete = false;
 	let shopifyDetected = false;
 	let wooDetected = false;
-	const fetchJson = options.fetchJson ?? governedFetchJson;
+	const signal = options.cancelAtDeadline && options.deadline !== undefined
+		? AbortSignal.timeout( Math.max( 1, Math.min( 2 ** 31 - 1, options.deadline - Date.now() ) ) )
+		: undefined;
+	const fetchJson = options.fetchJson ?? ( url => governedFetchJson( url, signal ) );
 	if ( options.detectedPlatform === 'shopify' || options.detectedPlatform === 'unknown' || shopifyMarkers ) {
 		const shopify = await enumerateShopifyCatalog( origin, fetchJson, { deadline: options.deadline } );
 		shopifyDetected = shopify.detected;

@@ -9,6 +9,7 @@ import { defaultAdapter } from '../adapters/default/index.js';
 import { nextjsAdapter } from '../adapters/nextjs/index.js';
 import { captureAssets, collectAssets as collectImageAssets, imageContentType, readAssets, resourceContentType, resolvedImageOriginal, svgDeclaredSize } from './image-assets.js';
 import { AssetAcquisitionQueue, catalogImageHtml } from './asset-acquisition-queue.js';
+import { captureEnrichmentDeadline, captureTimeBudgetWindow } from './capture-time-budget.js';
 import { exportWebsiteCapture } from './capture-export.js';
 import { captureExportLimits, resolvePortableMediaTotalBytes } from './export-total-budget.js';
 import { catalogImageSources } from './product-row.js';
@@ -383,6 +384,86 @@ describe.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('Next.js-shaped public 
    expect(hits.sort()).toEqual(paths);
   } finally {
 
+   rmSync(root, { recursive: true, force: true });
+  }
+ });
+
+ it.for([1_200, undefined])('drains page images before catalog images (per-route reserve: %s)', async (reserve, { serve }) => {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGP4z8DA8J8BAAf/Af8Bf4mnAAAAAElFTkSuQmCC', 'base64');
+  const hits: string[] = [];
+  let slowFinished = false;
+  let slowClosed!: () => void;
+  const closed = new Promise<void>(resolve => { slowClosed = resolve; });
+  let slowStarted!: () => void;
+  const started = new Promise<void>(resolve => { slowStarted = resolve; });
+  const { origin } = await serve((request, response) => {
+   hits.push(request.url!);
+   response.writeHead(200, { 'content-type': 'image/png' });
+   if (request.url !== '/slow.png') { response.end(png); return; }
+   response.write(png.subarray(0, 12));
+   slowStarted();
+   const timer = setTimeout(() => {
+    slowFinished = true;
+    response.end(png.subarray(12));
+   }, 1_000);
+   response.on('close', () => { clearTimeout(timer); slowClosed(); });
+  });
+  const url = `${origin}/`;
+  mkdirSync('.tmp-test', { recursive: true });
+  const root = mkdtempSync(join(process.cwd(), '.tmp-test', 'asset-queue-reserve-'));
+  const html = '<img src="/page.png"><img src="/slow.png">';
+  try {
+   writeFileSync(join(root, 'index.html'), html);
+   writeFileSync(join(root, 'second.html'), '<main>Second page</main>');
+   const governors = new SourceRequestGovernors();
+   await runWithTrustedOrigins([url], () => sourceRequestContext.run(governors, async () => {
+    const budget = captureTimeBudgetWindow(Date.now(), 2_800, reserve);
+    const queue = new AssetAcquisitionQueue(root, budget, undefined, 1);
+    queue.enqueueRoute(url, ['index.html']);
+    queue.enqueueCatalog(url, [`${url}catalog.png`]);
+    await started;
+    // A second page finishes while the slow response is streaming: the old
+    // cutoff is still over a second away, but the new one is not.
+    queue.enqueueRoute(`${url}second`, ['second.html']);
+    await queue.drain();
+    await closed;
+    expect(Date.now()).toBeLessThan(budget.abandonAt);
+    expect(slowFinished).toBe(!reserve);
+    expect(hits).toEqual(reserve ? ['/page.png', '/slow.png'] : ['/page.png', '/slow.png', '/catalog.png']);
+    const records = await captureAssets(root, [{ url, html }], captureEnrichmentDeadline(budget, 2));
+    expect(records[0].original?.width).toBe(2);
+    expect(records[1].resolved_original).toBe(`${url}slow.png`);
+    if (reserve) {
+     expect(records[1].original).toBeNull();
+     expect(records[1].error).toContain('resource acquisition deadline reached');
+    } else expect(records[1].original?.width).toBe(2);
+   }));
+  } finally {
+   rmSync(root, { recursive: true, force: true });
+  }
+ });
+
+ it('gives entry images a short chance when the reserve leaves no time', async ({ serve }) => {
+  const hits: string[] = [];
+  const { origin } = await serve((request, response) => {
+   hits.push(request.url!);
+   response.writeHead(200, { 'content-type': 'image/svg+xml' }).end('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"/>');
+  });
+  const url = `${origin}/`;
+  mkdirSync('.tmp-test', { recursive: true });
+  const root = mkdtempSync(join(process.cwd(), '.tmp-test', 'asset-queue-entry-'));
+  try {
+   writeFileSync(join(root, 'index.html'), '<img src="/page.svg">');
+   await runWithTrustedOrigins([url], async () => {
+    const budget = captureTimeBudgetWindow(Date.now(), 2_000, 2_000);
+    const queue = new AssetAcquisitionQueue(root, budget, undefined, 1, undefined, undefined, undefined, url);
+    queue.enqueueRoute(url, ['index.html']);
+    queue.enqueueCatalog(url, [`${url}catalog.svg`]);
+    await queue.drain();
+    expect(MediaStubStore.load(root).get(`${url}page.svg`)?.status).toBe('success');
+   });
+   expect(hits).toEqual(['/page.svg']);
+  } finally {
    rmSync(root, { recursive: true, force: true });
   }
  });
