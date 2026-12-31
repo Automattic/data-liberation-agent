@@ -330,6 +330,76 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix runtime embed
 		}
 	}, 30_000 );
 
+	/**
+	 * A Wix page as served: the map's host is empty and its box is reserved. The
+	 * viewer mounts the wrapper only once the host nears the viewport, and the
+	 * page model (which the document links) holds the map's locations.
+	 */
+	const MODEL_MAP = { mapData: { locations: [ { latitude: 10, longitude: 20 }, { latitude: 42.5089929, longitude: -83.4006792 } ], defaultLocation: 1, zoom: 12 }, language: 'en' };
+	const MODEL_EMBED = 'https://maps.google.com/maps?q=42.508993%2C-83.400679&z=12&hl=en&output=embed';
+	async function lazyMapPage( page: Page, options: { mounts?: 'near-viewport'; wrapperKnows?: boolean; model?: unknown; modelFailures?: number; host?: string; hidden?: boolean } ): Promise< void > {
+		let failures = options.modelFailures ?? 0;
+		await page.route( 'https://siteassets.parastorage.com/**', ( route ) => failures-- > 0
+			? route.fulfill( { status: 503, headers: { 'access-control-allow-origin': '*' }, body: 'busy' } )
+			: route.fulfill( { contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify( options.model ?? {} ) } ) );
+		await page.route( 'https://static.parastorage.com/**', ( route ) => route.fulfill( { contentType: 'text/html', body: options.wrapperKnows
+			? '<script>window.googleMapsMarkerInstances = [ { getPosition: () => ( { lat: () => 42.5089929, lng: () => -83.4006792 } ) } ]; window.googleMapsInstance = { getZoom: () => 12 };</script>'
+			: '<p>waiting for the Wix viewer</p>' } ) );
+		await page.route( /maps\.google\.com/, ( route ) => route.fulfill( { contentType: 'text/html', body: '<p>map</p>' } ) );
+		const mount = options.mounts ? `<script>new IntersectionObserver( ( entries, observer ) => { if ( ! entries.some( ( entry ) => entry.isIntersecting ) ) return; observer.disconnect(); setTimeout( () => { document.getElementById( 'comp-map' ).innerHTML = ${ JSON.stringify( `<wix-iframe data-src=""><div class="fill"><iframe title="Google Maps" width="100%" height="100%" frameborder="0" src="${ MAP_WRAPPER }"></iframe></div></wix-iframe>` ) }; }, 300 ); } ).observe( document.getElementById( 'comp-map' ) );</script>` : '';
+		await page.route( 'https://www.example-hoa.test/**', ( route ) => route.fulfill( { contentType: 'text/html', body: `<!doctype html><link href="https://siteassets.parastorage.com/pages/pages/thunderbolt?module=thunderbolt-features" as="fetch">
+			<style>body{margin:0}.fill{position:absolute;inset:0}.wixui-google-map{position:relative;height:240px;width:320px}</style>
+			<div style="height:3000px"></div><div id="comp-map" class="wixui-google-map"${ options.hidden ? ' style="display:none"' : '' }>${ options.host ?? '' }</div>${ mount }` } ) );
+		await page.goto( 'https://www.example-hoa.test/contact-us' );
+	}
+	const MAP_MODEL = { props: { render: { compProps: { 'comp-map': MODEL_MAP } } } };
+	const mapIn = ( page: Page ) => page.locator( '#comp-map iframe' );
+
+	it( 'mounts a map the viewer has not scrolled to and ports it', async ({ newPage }) => {
+		const page = await newPage();
+		await lazyMapPage( page, { mounts: 'near-viewport', wrapperKnows: true } );
+		await portWixRuntimeEmbeds( page );
+		expect( await mapIn( page ).getAttribute( 'src' ) ).toBe( MODEL_EMBED );
+		expect( await page.evaluate( () => scrollY ) ).toBe( 0 );
+	}, 30_000 );
+
+	it( 'reads a map\'s location from the page model when its wrapper never draws it', async ({ newPage }) => {
+		const page = await newPage();
+		// One failed request is not an absent model.
+		await lazyMapPage( page, { mounts: 'near-viewport', model: MAP_MODEL, modelFailures: 1 } );
+		await portWixRuntimeEmbeds( page );
+		expect( await mapIn( page ).getAttribute( 'src' ) ).toBe( MODEL_EMBED );
+		expect( await page.locator( '[data-blocks-engine-capture-unported-embed]' ).count() ).toBe( 0 );
+	}, 30_000 );
+
+	it( 'fills a map box the viewer never mounts from the page model', async ({ newPage }) => {
+		const page = await newPage();
+		await lazyMapPage( page, { model: MAP_MODEL } );
+		await portWixRuntimeEmbeds( page );
+		const map = mapIn( page );
+		expect( await map.getAttribute( 'src' ) ).toBe( MODEL_EMBED );
+		expect( await map.getAttribute( 'title' ) ).toBe( 'Google Maps' );
+		expect( await map.evaluate( ( frame ) => [ frame.getBoundingClientRect().width, frame.getBoundingClientRect().height ] ) ).toEqual( [ 320, 240 ] );
+	}, 30_000 );
+
+	it( 'leaves the note in a map box that never mounts and has no known location', async ({ newPage }) => {
+		const page = await newPage();
+		await lazyMapPage( page, {} );
+		await portWixRuntimeEmbeds( page );
+		expect( await page.locator( '#comp-map [data-blocks-engine-capture-unported-embed="wix"]' ).textContent() ).toBe( wixEmbedNote( 'Google Maps' ) );
+	}, 30_000 );
+
+	it( 'leaves a map alone that is hidden here or that the source replaced by a consent message', async ({ newPage }) => {
+		const hidden = await newPage();
+		await lazyMapPage( hidden, { model: MAP_MODEL, hidden: true } );
+		await portWixRuntimeEmbeds( hidden );
+		expect( await hidden.locator( '#comp-map' ).innerHTML() ).toBe( '' );
+		const blocked = await newPage();
+		await lazyMapPage( blocked, { model: MAP_MODEL, host: '<div>Google Maps was blocked due to your cookie settings.</div>' } );
+		await portWixRuntimeEmbeds( blocked );
+		expect( await blocked.locator( '#comp-map iframe, #comp-map [data-blocks-engine-capture-unported-embed]' ).count() ).toBe( 0 );
+	}, 30_000 );
+
 	const EVENT_EMBED = 'https://maps.google.com/maps?q=48.8566%2C2.3522&z=15&hl=fr&output=embed';
 	const phoneEventMap = ( mountAfterMs?: number ) => `<!doctype html><html lang="fr"><style>body{margin:0}.map{width:320px}.map img{display:block;width:100%;height:auto}</style>
 		<div class="map"><a href="https://www.google.com/maps/search/?api=1&amp;query=48.8566,2.3522" target="_blank"><img id="event-details-page-map" data-hook="map" class="venue" alt="Venue map" width="640" height="360"></a></div>

@@ -15,6 +15,11 @@
 //   Wix's "App Unavailable" page, and the token (which carries the owner's site
 //   and account ids) would be published with the copy.
 //
+// The viewer mounts the wrapper only once the map's box nears the viewport, and
+// the wrapper draws only after Google's script has loaded, so either can be
+// missing when a device's document is frozen. Neither is needed to know the
+// location: the page model every document links names it (see readWixMapModel).
+//
 // Some App Market map widgets (Wix Events' venue map) are app iframes too,
 // but their URL already names the location (`lat`/`lng` query parameters), so
 // they are pointed at a Google Maps embed rather than replaced by a note.
@@ -41,6 +46,12 @@ const WIX_PINNED_CHAT_SELECTOR = `${ WIX_AI_ASSISTANT_LAYER }, ${ WIX_CHAT_LAUNC
 const MAP_LOCATION_WAIT_MILLISECONDS = 5_000;
 const MAP_EMBED_LOAD_MILLISECONDS = 5_000;
 const EVENT_MAP_MOUNT_MILLISECONDS = 8_000;
+const MAP_MOUNT_MILLISECONDS = 5_000;
+const MAP_MODEL_ATTEMPTS = 3;
+const MAP_MODEL_REQUEST_MILLISECONDS = 5_000;
+
+/** The host of a Wix Google Maps element: an empty box until the viewer mounts the wrapper in it. */
+const WIX_MAP_SELECTOR = '.wixui-google-map[id]';
 
 /**
  * Wix Events' venue map on an event details page. Its widget renders the host
@@ -252,6 +263,80 @@ async function wixMapView( frame: Frame ): Promise< MapView | null > {
 	}
 }
 
+interface WixMapModel {
+	mapData?: { locations?: unknown; defaultLocation?: unknown; zoom?: unknown };
+	language?: unknown;
+}
+
+/** The location a Wix map element opens on, from its entry in the page model. */
+function wixMapModelView( model: WixMapModel | undefined ): MapView | null {
+	const locations = Array.isArray( model?.mapData?.locations ) ? model.mapData.locations : [];
+	const opened = ( locations[ Number( model?.mapData?.defaultLocation ?? 0 ) ] ?? locations[ 0 ] ) as { latitude?: number; longitude?: number } | undefined;
+	return validMapView( { lat: opened?.latitude, lng: opened?.longitude, zoom: model?.mapData?.zoom as number | undefined } );
+}
+
+/**
+ * Runs in the page: the map elements the Wix page model describes, by element
+ * id. The document links the model it was rendered from; the browser usually
+ * still holds that response, and a request that fails is tried again.
+ */
+async function readWixMapModel( args: { attempts: number; timeout: number } ): Promise< Record< string, WixMapModel > > {
+	const maps: Record< string, WixMapModel > = {};
+	const urls = new Set( [
+		...[ ...document.querySelectorAll< HTMLLinkElement >( 'link[href*="/pages/thunderbolt"]' ) ].map( ( link ) => link.href ),
+		...performance.getEntriesByType( 'resource' ).map( ( entry ) => entry.name ).filter( ( name ) => name.includes( '/pages/thunderbolt' ) ),
+	] );
+	await Promise.all( [ ...urls ].map( async ( url ) => {
+		for ( let attempt = 0; attempt < args.attempts; attempt++ ) {
+			try {
+				const response = await fetch( url, { signal: AbortSignal.timeout( args.timeout ) } );
+				if ( ! response.ok ) throw new Error( String( response.status ) );
+				const model = await response.json() as { props?: { render?: { compProps?: Record< string, WixMapModel | null > } } };
+				for ( const [ id, props ] of Object.entries( model.props?.render?.compProps ?? {} ) ) {
+					if ( props?.mapData ) maps[ id ] = { mapData: props.mapData, language: props.language };
+				}
+				return;
+			} catch {
+				await new Promise( ( resolve ) => setTimeout( resolve, 250 * ( attempt + 1 ) ) );
+			}
+		}
+	} ) );
+	return maps;
+}
+
+/** Runs in the page: whether a map's host shows a box with nothing in it yet. */
+function isUnmountedWixMap( host: Element ): boolean {
+	const bounds = host.getBoundingClientRect();
+	// A host with other content is not waiting: the source shows that instead,
+	// such as the message for a map the visitor's cookie choice blocks.
+	return bounds.width > 0 && bounds.height > 0 && ! host.querySelector( 'iframe' ) && ! host.textContent?.trim();
+}
+
+/** Bring every map the viewer has not mounted yet near the viewport, which is what mounts it. */
+async function mountWixMaps( page: Page ): Promise< void > {
+	const scroll = await page.evaluate( () => [ scrollX, scrollY ] );
+	let scrolled = false;
+	for ( const handle of await page.$$( WIX_MAP_SELECTOR ) ) {
+		if ( ! ( await handle.evaluate( isUnmountedWixMap ).catch( () => false ) ) ) continue;
+		scrolled = true;
+		await handle.evaluate( ( host ) => host.scrollIntoView( { block: 'center', behavior: 'instant' } ) );
+		await page.waitForFunction( ( host ) => host.querySelector( 'iframe[src]' ), handle, { timeout: MAP_MOUNT_MILLISECONDS, polling: 100 } ).catch( () => undefined );
+	}
+	if ( scrolled ) await page.evaluate( ( [ left, top ] ) => window.scrollTo( { left, top, behavior: 'instant' } ), scroll );
+}
+
+/** Runs in the page: put a frame where the viewer never mounted one, filling the map's box as its own would. */
+function installWixMapFrame( host: Element ): void {
+	const frame = document.createElement( 'iframe' );
+	frame.setAttribute( 'title', 'Google Maps' );
+	frame.setAttribute( 'width', '100%' );
+	frame.setAttribute( 'height', '100%' );
+	frame.setAttribute( 'frameborder', '0' );
+	frame.setAttribute( 'allowfullscreen', '' );
+	frame.style.display = 'block';
+	host.replaceChildren( frame );
+}
+
 /** Runs in the page: swap an iframe for a visible note of the same size. */
 function installWixEmbedNote( frame: Element, args: { note: string; attribute: string; sizedByHost?: boolean } ): void {
 	// A custom element's Wix host owns its box; the element itself may be an
@@ -400,10 +485,34 @@ export async function portWixRuntimeEmbeds( page: Page ): Promise< void > {
 			await handle.evaluate( installWixEmbedNote, { note: wixEmbedNote( label ), attribute: WIX_UNPORTED_EMBED_ATTRIBUTE, sizedByHost: true } );
 		}
 	}
+	await mountWixMaps( page ).catch( () => undefined );
+	const hasMap = await page.evaluate( ( selector ) => Boolean( document.querySelector( `${ selector }, iframe[src*="/googleMap"]` ) ), WIX_MAP_SELECTOR );
+	const mapModel = hasMap
+		? await page.evaluate( readWixMapModel, { attempts: MAP_MODEL_ATTEMPTS, timeout: MAP_MODEL_REQUEST_MILLISECONDS } ).catch( () => ( {} as Record< string, WixMapModel > ) )
+		: {};
+	const modelEmbed = ( id: string ): string | null => {
+		const model = Object.hasOwn( mapModel, id ) ? mapModel[ id ] : undefined;
+		const view = wixMapModelView( model );
+		return view ? googleMapsEmbedUrl( view, typeof model?.language === 'string' ? model.language : undefined ) : null;
+	};
+	for ( const handle of await page.$$( WIX_MAP_SELECTOR ) ) {
+		if ( ! ( await handle.evaluate( isUnmountedWixMap ).catch( () => false ) ) ) continue;
+		const embed = modelEmbed( ( await handle.getAttribute( 'id' ) ) ?? '' );
+		await handle.evaluate( installWixMapFrame );
+		const frame = await handle.$( 'iframe' );
+		if ( ! frame ) continue;
+		if ( embed ) await pointAtGoogleMap( frame, embed );
+		else await frame.evaluate( installWixEmbedNote, { note: wixEmbedNote( 'Google Maps' ), attribute: WIX_UNPORTED_EMBED_ATTRIBUTE } );
+	}
 	for ( const handle of await page.$$( 'iframe[src]' ) ) {
 		const src = ( await handle.getAttribute( 'src' ).catch( () => null ) ) ?? '';
 		const title = ( await handle.getAttribute( 'title' ).catch( () => null ) ) ?? '';
 		if ( isWixGoogleMapFrame( src, page.url() ) ) {
+			const known = modelEmbed( await handle.evaluate( ( element, selector ) => element.closest( selector )?.id ?? '', WIX_MAP_SELECTOR ).catch( () => '' ) );
+			if ( known ) {
+				await pointAtGoogleMap( handle, known );
+				continue;
+			}
 			const frame = await handle.contentFrame().catch( () => null );
 			if ( frame ) {
 				await frame.evaluate( () => {
