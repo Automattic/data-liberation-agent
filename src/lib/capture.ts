@@ -37,6 +37,7 @@ import { sourceRequestContext, SourceRequestGovernors } from './source-request-g
 import { withInPlaceViews } from './screenshot/in-place-views.js';
 import { assertEntrypointHasContent } from './source-content.js';
 import { runBrowserPass } from './capture/browser-pass.js';
+import { capturedPagesDeadline } from './capture/captured-routes.js';
 import { captureRunConfig, type CaptureRunConfig } from './capture/config.js';
 import { resolveEntrySource, type EntrySource } from './capture/entry-source.js';
 import { exportSite } from './capture/export-site.js';
@@ -147,8 +148,8 @@ export interface CaptureOptions {
 	 * Capture time budget in milliseconds, measured from the start of this call
 	 * until export must begin (browser acquisition only). Route admission
 	 * closes at the budget minus a grace window (25% of the budget, at most
-	 * 60s); routes still running at the budget are abandoned, and section media
-	 * stops downloading. Export then runs on what was captured. The entrypoint
+	 * 60s); routes still running at the budget are abandoned. Enrichment stops
+	 * at the budget, or earlier with a per-route reserve. The entrypoint
 	 * is always captured first and never skipped. Default: 17 minutes unless
 	 * `routeLimit` is explicit. Without an explicit route limit, admission uses
 	 * observed route durations and actual overlap; unadmitted routes are
@@ -171,7 +172,8 @@ export interface CaptureOptions {
 	 * Use it when what follows capture costs a fixed amount per captured route
 	 * (e.g. a site build): pass the measured per-route downstream cost and
 	 * capture admits only as many routes as the reserved budget covers.
-	 * `abandonAt` is unchanged: routes already running finish or are abandoned
+	 * Enrichment stops when the captured pages' reserve begins. `abandonAt`
+	 * is unchanged: routes already running finish or are abandoned
 	 * as before. Has no effect when no time budget governs the capture.
 	 * Default: 0 (no per-route reserve).
 	 */
@@ -360,7 +362,7 @@ async function runCaptureWebsite(
 	const pass = await runBrowserPass( config.browser, source, plan, governors, progress );
 	const mediaStartedAt = await collectSectionMedia( config.media, source, plan, pass, governors, progress );
 	const derivation = await deriveTemplateRoutes( config.derivation, source, plan, pass, governors, mediaStartedAt );
-	await observeRearrangedWidths( config.media );
+	await observeRearrangedWidths( { outputDir: config.media.outputDir, deadline: capturedPagesDeadline( config.media ) } );
 	const exportStartedAt = Date.now();
 	progress.emit( { phase: 'finalizing', current: pass.screenshotResult.captured, total: pass.screenshotResult.urls.length } );
 	const outcome = summarizeCapture( config.completion, source, plan, pass, derivation, governors );
