@@ -260,21 +260,6 @@ describe( 'device component reconciliation', () => {
 	} );
 
 	it.each( [
-		[ 'once when only the desktop names it', ' aria-label="Posts"', '', '', '', 1 ],
-		[ 'once when only the phone states the direction text runs in anyway', '', ' dir="ltr"', '', '', 1 ],
-		[ 'per device when the phone turns the direction', '', ' dir="rtl"', '', '', 2 ],
-		[ 'per device when the page runs the other way', '', ' dir="ltr"', ' dir="rtl"', '', 2 ],
-		[ 'per device when the names differ', ' aria-label="Posts"', ' aria-label="Articles"', '', '', 2 ],
-		[ 'per device when a rule waits for the name', ' aria-label="Posts"', '', '', '[aria-label] p:hover{color:red}', 2 ],
-	] )( 'stores a listing %s', ( _case, desktop, tablet, page, css, copies ) => {
-		const listing = ( own: string, container: string ) => document( `<div id="list"><div class="${ container }"${ own }><p id="cake">Cake</p></div></div>` ).replace( '<body', `<body${ page }` );
-		const { body } = reconcileDeviceDocuments( { desktop: listing( desktop, 'wide' ), tablet: listing( tablet, 'narrow' ) }, selection, () => `p{margin:0}${ css }` );
-		const $ = cheerio.load( body );
-		expect( $( 'p[id^="cake"]' ) ).toHaveLength( copies );
-		if ( copies === 1 ) expect( $( `[class="wide"]${ desktop || tablet ? `[${ ( desktop || tablet ).trim() }]` : '' }` ) ).toHaveLength( 1 );
-	} );
-
-	it.each( [
 		[ 'one image where the default file covers the phone', 'w_240,h_120', 'width:120px;height:60px', 1, undefined ],
 		[ 'one image with the phone\'s denser file', 'w_960,h_480', 'width:240px;height:120px', 1, 'https://cdn.test/a.png/v1/fill/w_480,h_240/a.png 1x, https://cdn.test/a.png/v1/fill/w_960,h_480/a.png 2x' ],
 		[ 'an image per device where the phone crops the picture', 'w_240,h_240', 'width:120px;height:120px', 2, undefined ],

@@ -61,11 +61,6 @@ const contentNodes = ( nodes: readonly AnyNode[] ): AnyNode[] => nodes.filter( n
 /** What a container without a meaning of its own tells a reader. */
 const TOLD = /^(?:title|lang|dir|hidden|inert|aria-(?!controls|labelledby|describedby|owns).*)$/;
 const attributesOf = ( node: Element, except?: string ): string => JSON.stringify( Object.entries( node.attribs ).filter( ( [ name ] ) => name !== except && ( plain( node ) ? TOLD.test( name ) : ! INCIDENTAL.test( name ) ) ).sort( ( [ a ], [ b ] ) => a < b ? -1 : 1 ) );
-/** The direction an element's text runs in. */
-function direction( node: Element ): string {
-	for ( let current: AnyNode | null = node; current; current = current.parent ) if ( isElementNode( current ) && /^(?:ltr|rtl|auto)$/i.test( current.attribs.dir ?? '' ) ) return current.attribs.dir!.toLowerCase();
-	return 'ltr';
-}
 /** What a node is, without the ids, classes and styles each device gives it. */
 const outline = ( node: AnyNode ): string => ! isElementNode( node ) ? JSON.stringify( ( node.type === 'text' ? node.data : '' ).replace( /\s+/g, ' ' ).trim() )
 	: `<${ node.tagName } ${ attributesOf( node ) }${ node.tagName === 'svg' || childNodes( node ).length === 0 ? '' : ' ' }>${ contentNodes( childNodes( node ) ).map( outline ).join( '' ) }`;
@@ -209,27 +204,11 @@ class ComponentUnion {
 		return own && isElementNode( theirs ) && own.attribs.src !== theirs.attribs.src ? sharedPicture( own, theirs ) : undefined;
 	}
 
-	/**
-	 * Gives a shared container what only one device states about it, where that
-	 * is as true on the others: a name for the same content, or the direction
-	 * its text runs in anyway. False when the containers differ in anything
-	 * else. The cascade comparison proves that no style reads the attribute.
-	 */
-	private adopt( mine: Element, theirs: Element ): boolean {
-		if ( ! plain( mine ) || ! plain( theirs ) ) return false;
-		const names = [ ...new Set( [ ...Object.keys( mine.attribs ), ...Object.keys( theirs.attribs ) ] ) ].filter( name => TOLD.test( name ) && mine.attribs[ name ] !== theirs.attribs[ name ] );
-		// The tree is out of its page; each device's own element still has the direction around it.
-		const directions = new Set( [ theirs, ...this.own.get( mine )!.values() ].map( direction ) );
-		if ( ! names.every( name => ( mine.attribs[ name ] === undefined || theirs.attribs[ name ] === undefined ) && ( name === 'aria-label' || ( name === 'dir' && directions.size === 1 ) ) ) ) return false;
-		for ( const name of names ) mine.attribs[ name ] ??= theirs.attribs[ name ]!;
-		return true;
-	}
-
 	private pair( mine: AnyNode, theirs: AnyNode, key: string, spans: Map< AnyNode, [ number, number ] > ): void {
 		if ( ! isElementNode( mine ) || ! isElementNode( theirs ) ) return;
 		const picture = this.picture( mine, theirs );
 		if ( picture ) this.files.set( mine, [ ...new Set( [ ...this.files.get( mine ) ?? [], ...picture ] ) ] );
-		else if ( attributesOf( mine ) !== attributesOf( theirs ) && ! this.adopt( mine, theirs ) ) throw new Unmergeable( `<${ mine.tagName }> attributes differ: ${ attributesOf( mine ) } ${ attributesOf( theirs ) }` ); // failure-class: representability:block
+		else if ( attributesOf( mine ) !== attributesOf( theirs ) ) throw new Unmergeable( `<${ mine.tagName }> attributes differ: ${ attributesOf( mine ) } ${ attributesOf( theirs ) }` ); // failure-class: representability:block
 		if ( mine.attribs.id !== theirs.attribs.id && /^(?:input|select|textarea|label|form)$/.test( mine.tagName ) ) throw new Unmergeable( 'field ids differ' ); // failure-class: representability:block
 		if ( mine.attribs[ VIEWPORT_ENTRANCE_ATTRIBUTE ] !== theirs.attribs[ VIEWPORT_ENTRANCE_ATTRIBUTE ] ) throw new Unmergeable( 'entrances differ' ); // failure-class: representability:block
 		this.own.get( mine )!.set( key, theirs );
