@@ -15,6 +15,7 @@ import { CHROME_HYDRATION_LANDMARKS, CHROME_HYDRATION_TIMEOUT_MS, waitForChromeP
 import { normalizeCaptureState, normalizeGeneratedIds, CSS_ENTRANCE_SETTLE_TIMEOUT_MS, SCRIPT_FADE_EXTENSION_MS, SCRIPT_MOTION_BUDGET_MS, settleScriptMotion } from './capture-state.js';
 import { snapshotComponents, type ComponentBaseline } from './component-states.js';
 import { captureContentFrames, inlineContentFrames } from './content-frames.js';
+import { ContentFrameWidths } from './content-frame-widths.js';
 import {
 	countBodyTags,
 	isRouteDrift,
@@ -23,7 +24,7 @@ import {
 } from './document-integrity.js';
 import { withDocumentTitle } from './document-title.js';
 import { decideResponsiveStrategy } from '../responsive-strategy/decisions.js';
-import { fluidSweepLogLine, learnAndApplyFluidGeometry, visitWidths, type FluidSeriesMemo, type FluidSweepStats, type FluidWidthRange } from './fluid-capture.js';
+import { COARSE_SWEEP_WIDTHS, fluidSweepLogLine, learnAndApplyFluidGeometry, visitWidths, type FluidSeriesMemo, type FluidSweepStats, type FluidWidthRange } from './fluid-capture.js';
 import { sanitizeFrozenHtml } from './freeze.js';
 import { markGalleryRoots } from './gallery-capture.js';
 import { GlyphColorCache, recordGlyphColors } from './glyph-color.js';
@@ -255,6 +256,8 @@ export function baselineSteps(
 	const observesBoxes = viewport.id !== MIDDLE_PROFILE_ID;
 	const canonicalize = ( html: string ) => args.canonicalizeHtml ? args.canonicalizeHtml( html ) : html;
 	let contentFrames: ReadonlyMap<string, string> | undefined;
+	const documentId = isDesktop ? 'desktop' : viewport.id === MIDDLE_PROFILE_ID ? 'middle' : 'mobile';
+	const frameWidths = new ContentFrameWidths( documentId );
 	const settleScriptEntrances = async () => {
 		const outcome = await settleScriptMotion( page );
 		if ( outcome?.swept || outcome?.fading ) process.stderr.write( `[timing] script-motion ${JSON.stringify( { url, viewport: viewport.id, ...outcome } )}\n` );
@@ -312,7 +315,7 @@ export function baselineSteps(
 		}
 		const { baseUrl } = documentUrl;
 		const projected = await resourceStore.withProfileStylesheets( page, projectRootClassContracts( releaseLineBreaks( projectInitialDocument( state.initialDocument, learned, linkedStylesheet ), state.releasedBreaks ), state.rootClassWidths, linkedStylesheet ), baseUrl );
-		const inlined = contentFrames ? inlineContentFrames( projected, contentFrames ) : projected;
+		const inlined = contentFrames ? inlineContentFrames( projected, frameWidths.project( contentFrames ) ) : projected;
 		const captured = typeof state.initialTitle === 'string' ? withDocumentTitle( inlined, state.initialTitle ) : inlined;
 		const isAuthoredFrame = args.isEmbeddedDocument && ( ( src: string ) => {
 			let url: URL;
@@ -363,6 +366,7 @@ export function baselineSteps(
 	const observeWidth = async ( width: number ) => {
 		lineBreaks.set( width, await withEvaluateTimeout( page.evaluate( collectLineBreakRuns, {} ), evaluateTimeoutMs ).catch( orElse( [] ) ) );
 		await observeRenditions( width );
+		await frameWidths.observe( width );
 	};
 	const bindSavedBoxTree = ( html: string, document: string, report: boolean ) => {
 		const bound = bindBoxTreeEvidence( html, state.boxTree );
@@ -486,7 +490,7 @@ export function baselineSteps(
 				}
 				playerSwaps = await readPlayerSwaps( page, state.initialDocument ).catch( orElse( undefined ) );
 				if ( args.contentFrameSelectors?.length && ( plan.captureHtml || plan.captureMobileHtml ) ) {
-					contentFrames = await captureContentFrames( page, args.contentFrameSelectors, resourceStore, args.diagnostics );
+					contentFrames = await captureContentFrames( page, args.contentFrameSelectors, resourceStore, args.diagnostics, fluidStrategy() === 'skip' ? undefined : frameWidths );
 				}
 				if ( await args.absentDocument?.( state.initialDocument ) ) {
 					fail( 'goto', 'HTTP 404 (render matches absent nonce sibling)' );
@@ -629,7 +633,6 @@ export function baselineSteps(
 					onWidth: observeWidth,
 				} ).catch ( orElse( undefined ) ) : undefined;
 				if ( classes?.budgetExhausted ) args.diagnostics?.push( { code: 'viewport_class_sweep_budget_exhausted', reason: `viewport class sweep stopped at its probe or time budget after ${ classes.sampledWidths.length } widths; unproven class toggles stay at the capture width` } );
-				const documentId = isDesktop ? 'desktop' : viewport.id === MIDDLE_PROFILE_ID ? 'middle' : 'mobile';
 				let sweep: FluidSweepStats | undefined;
 				try {
 					await args.beforeFluid?.( page, { url, viewport: viewport.id, serverHtml } ).catch ( orElse( undefined ) );
@@ -640,6 +643,7 @@ export function baselineSteps(
 						...( args.fluidWidthRange ? { widthRange: args.fluidWidthRange } : {} ),
 						settleMs: Math.max( args.settleMs, 800 ),
 						...( args.fluidMemo ? { memo: args.fluidMemo } : {} ),
+						coarse: frameWidths.size > 0,
 						onSweep: stats => { sweep = stats; },
 						onWidth: observeWidth,
 					} );
@@ -681,6 +685,9 @@ export function baselineSteps(
 					const missing = recoverable ? ( args.renditionWidths ?? [] ).filter( width => width !== pose.width && ! renditions.has( width ) ) : [];
 					await visitWidths( page, missing, pose, Math.max( args.settleMs, 800 ), observeRenditions ).catch ( orElse( undefined ) );
 				}
+				// The same holds for what the page embeds: it can follow a width the page's own geometry ignores.
+				if ( pose && fluidRecord && ! fluidRecord.diagnostic && fluidRecord.applied === 0 && ! classes?.aliased && frameWidths.size > 0 )
+					await visitWidths( page, frameWidths.missing( args.fluidWidths ?? COARSE_SWEEP_WIDTHS ), pose, Math.max( args.settleMs, 800 ), width => frameWidths.observe( width ) ).catch( orElse( undefined ) );
 				const releasable = releasableBreakRuns( lineBreaks.values() );
 				if ( releasable.length > 0 ) {
 					state.releasedBreaks = await withEvaluateTimeout( page.evaluate( verifyReleasedBreaks, releasable ), evaluateTimeoutMs ).catch( orElse( [] ) );
