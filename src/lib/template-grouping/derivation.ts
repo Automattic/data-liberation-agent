@@ -5,6 +5,7 @@ import type { HttpAcquisitionProfile } from '../../platform/acquisition.js';
 import type { LiberationHooks } from '../../adapters/page-actions.js';
 import type { CanonicalRouteAlias } from '../route-aliases.js';
 import type { RouteDiagnostic } from '../capture-export-routes.js';
+import type { RouteTimeBudget } from '../capture-time-budget.js';
 import { fetchTemplateDocument } from './fetch.js';
 import { pathWithin } from '../portable-assets.js';
 import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING } from '../route-budget.js';
@@ -13,7 +14,7 @@ import { documentRequestUrl, normalizedUrl } from '../url/route-key.js';
 import { RouteSpellings, routeInScope, scopedRouteKey } from '../url/route-scope.js';
 import { onSiteOrigin } from '../screenshot/same-origin.js';
 import {
-	decide, feedCohort, feedPostSamples, frontierGroupingLimits, frontierRoundLimits, maxDerivedMembers, postCaptureFrontierBounds,
+	decide, feedCohort, feedPostSamples, frontierGroupingLimits, frontierRoundLimits, maxDerivedMembers, postCaptureFrontierBounds, rankTemplateClusterRoutes,
 	TEMPLATE_DECISION_TABLE, TEMPLATE_DEFERRAL_LIMITS, TEMPLATE_CLUSTER_LIMITS, templateGroupingLimits, templateVerificationMember, clusterRepresentative, runtimeRenderBudgetMs, sourceNonDocument, templateClusterUnits, templateRepresentatives, templateSelectionCoverage, TEMPLATE_SAMPLE_OMISSION,
 } from './decisions.js';
 import type { ImageViews } from './image-views.js';
@@ -182,6 +183,9 @@ export async function deriveTemplateClusterMembers( input: {
 	canonicalizeHtml?: ( html: string ) => string;
 	/** Absolute capture deadline, including source throttle waits. */
 	deadline?: number;
+	routeBudget?: RouteTimeBudget;
+	/** Route priority from the browser pass when not every member fits. */
+	rankRoutes?: ( urls: string[] ) => string[];
 	/** Runtime-render stage budget; defaults to `runtimeRenderBudgetMs( timeBudgetMs )`. */
 	runtimeRenderBudgetMs?: number;
 	frontierUrls: string[];
@@ -253,6 +257,10 @@ export async function deriveTemplateClusterMembers( input: {
 	const deferredMedia = new Set< string >();
 	const deferMedia = ( url: string ) => { deferredMedia.add( url ); };
 	const diagnostics: RouteDiagnostic[] = [];
+	const budget = input.routeBudget?.reservesDerived ? input.routeBudget : undefined;
+	const budgetSkips = new Map< string, RouteDiagnostic >();
+	const skip = ( url: string ) => budgetSkips.set( normalizedUrl( url ), budget!.derivedSkip( url ) );
+	let exhausted = false;
 	const clusters: TemplateClusterRecord[] = [];
 	const derivedUrls: string[] = [];
 	let escalated = 0;
@@ -376,10 +384,31 @@ export async function deriveTemplateClusterMembers( input: {
 			}
 			return units;
 		} );
+		const usable = ( url: string ) => { const entry = capturedEntry( url ); return Boolean( entry?.html && ! entry.redirectedTo ) && ! derivedUrls.includes( url ); };
+		const pendingMembers = ( members: string[], record?: TemplateClusterRecord ) => {
+			const attempted = new Set( [ ...record?.escalated ?? [], ...record?.unavailable ?? [] ].map( member => member.url ) );
+			return members.filter( url => canDerive( url ) && ! attempted.has( url ) && ( ! budget || ! budgetSkips.has( normalizedUrl( url ) ) ) )
+				.sort( ( a, b ) => a.localeCompare( b ) );
+		};
+		let selected: Set< string > | undefined;
+		let order: Map< string, number > | undefined;
+		if ( budget ) {
+			const candidates = units.flatMap( unit => {
+				const record = clusters.find( cluster => cluster.id === unit.id );
+				return record?.verification?.equal === false || ! clusterRepresentative( unit, usable ) ? [] : pendingMembers( unit.members, record );
+			} );
+			const ranked = input.rankRoutes?.( candidates ) ?? rankTemplateClusterRoutes( candidates, input.sourceUrl, units, new Set() );
+			selected = new Set( exhausted ? [] : budget.selectDerived( ranked ) );
+			for ( const url of ranked ) if ( ! selected.has( url ) ) skip( url );
+			if ( selected.size < ranked.length ) {
+				order = new Map( [ ...selected ].map( ( url, index ) => [ url, index ] ) );
+				const unitRanks = new Map( units.map( unit => [ unit, unit.members.reduce( ( first, url ) => Math.min( first, order!.get( url ) ?? Infinity ), Infinity ) ] ) );
+				units.sort( ( a, b ) => unitRanks.get( a )! - unitRanks.get( b )! );
+			}
+		}
 		for ( const unit of units ) {
 			// A representative that failed capture (a timeout under throttling, a
 			// redirect) must not drop its cluster: a captured member stands in.
-			const usable = ( url: string ) => { const entry = capturedEntry( url ); return Boolean( entry?.html && ! entry.redirectedTo ) && ! derivedUrls.includes( url ); };
 			const representative = clusterRepresentative( unit, usable );
 			if ( ! representative ) continue;
 			const group = { ...unit, representative };
@@ -394,10 +423,12 @@ export async function deriveTemplateClusterMembers( input: {
 			}
 			const startedAt = Date.now();
 			try {
-				const attempted = new Set( [ ...record.escalated, ...record.unavailable ].map( member => member.url ) );
-				const members = group.members
-					.filter( url => canDerive( url ) && ! attempted.has( url ) )
-					.sort( ( a, b ) => a.localeCompare( b ) );
+				const members = pendingMembers( group.members, record ).filter( url => ! selected || selected.has( url ) );
+				if ( order ) members.sort( ( a, b ) => order!.get( a )! - order!.get( b )! );
+				if ( budget && ( exhausted || ! members.length ) ) {
+					for ( const url of members ) skip( url );
+					continue;
+				}
 				const sourceUnavailable = ( url: string, reason: string ) => {
 					const why = `source unavailable: ${ reason }`;
 					for ( const member of members ) record.unavailable.push( { url: member, reason: why } );
@@ -578,6 +609,11 @@ export async function deriveTemplateClusterMembers( input: {
 				};
 				for ( const [ index, url ] of members.entries() ) {
 					if ( derivedInCluster >= maxDerivedMembers( feedEntries.size ) ) break;
+					if ( budget && ! budget.derivedFits( url ) ) {
+						exhausted = true;
+						for ( const remaining of members.slice( index ) ) skip( remaining );
+						break;
+					}
 					const memberFeed = feedEntries.get( normalizedUrl( url ) );
 					phaseStart = Date.now();
 					// A prefetched governed request can time out while derivation holds
@@ -727,6 +763,7 @@ export async function deriveTemplateClusterMembers( input: {
 					} );
 					if ( derivation.unobservedSlots > 0 ) diagnostics.push( { code: TEMPLATE_SLOT_RUNTIME_UNOBSERVED, url, reason: `${ derivation.unobservedSlots } slot(s) hold data-* swapped media whose rendered URL capture never observed`, unit: 'block', severity: 'warning' } );
 					record.derived.push( { url, slots: derivation.stats.slots, subtreeSlots: derivation.stats.subtreeSlots } );
+					budget?.deliverDerived( url );
 					derivedUrls.push( url );
 					documentUrls.add( url );
 					documentIdentities.set( normalizedUrl( url ), url );
@@ -787,7 +824,7 @@ export async function deriveTemplateClusterMembers( input: {
 			}
 			const fallback = input.acquireRemaining ? await input.acquireRemaining( escalations, lateSampled, heldAliases ) : await acquireEscalatedMembers( {
 				outputDir: input.outputDir, sourceUrl: input.sourceUrl, routeScope: input.routeScope, profile: input.acquisition,
-				governors: input.governors, members: escalations, queue: fallbackQueue, maxTotalBytes: input.maxTotalBytes,
+				governors: input.governors, members: escalations, queue: fallbackQueue, maxTotalBytes: input.maxTotalBytes, routeBudget: budget,
 				runtimeRenderBudgetMs: input.runtimeRenderBudgetMs ?? runtimeRenderBudgetMs( input.timeBudgetMs ),
 				cleanupPolicy: input.cleanupPolicy,
 			} );
@@ -816,6 +853,7 @@ export async function deriveTemplateClusterMembers( input: {
 			? 'post-capture linked route was not grouped within the frontier grouping limits'
 			: 'post-capture linked route exceeds the browser capture budget' } );
 	}
+	for ( const [ key, row ] of budgetSkips ) if ( ! isCaptured( row.url ) && ! acquiredIdentities.has( key ) ) diagnostics.push( row );
 	const httpAcquiredUrls: string[] = [];
 	for ( const member of escalations ) {
 		const isRuntimeGate = member.gate === 'runtime_mount_member_keyed';

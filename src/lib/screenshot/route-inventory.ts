@@ -73,12 +73,20 @@ export function planRouteInventory( inventory: RouteInventoryConfig, source: Pic
 	if ( typeof inventory.limit === 'number' && inventory.limit >= 0 ) {
 		urls = sampleUrlsByType( urls, inventory.limit );
 	}
-	const frontier = createLinkedFrontier( { ...inventory, routeScope, routeSpellings: spellings }, startTime );
+	let routeBudget: RouteTimeBudget | undefined;
+	const pendingOmissions: string[] = [];
+	const frontier = createLinkedFrontier( { ...inventory, routeScope, routeSpellings: spellings }, startTime,
+		inventory.acquireFrontierOmissions ? url => { if ( routeBudget ) routeBudget.holdDerived( url ); else pendingOmissions.push( url ); } : undefined );
 	if (frontier) urls = [...new Set(urls.map(documentRequestUrl))].filter(url => frontier.admit(url, 0, startTime, 'inventory'));
 	// Under a time budget the entrypoint starts first, so the budget never skips it.
 	const budgetEntrypoint = inventory.timeBudget ? urls.find( url => isSourceCaptureUrl( url, inventory.primaryUrl ) ) ?? urls[ 0 ] : undefined;
 	if ( budgetEntrypoint !== undefined ) urls = [ budgetEntrypoint, ...urls.filter( url => url !== budgetEntrypoint ) ];
-	const routeBudget = inventory.timeBudget && budgetEntrypoint !== undefined ? new RouteTimeBudget( inventory.timeBudget, budgetEntrypoint ) : undefined;
+	routeBudget = inventory.timeBudget && budgetEntrypoint !== undefined ? new RouteTimeBudget( inventory.timeBudget, budgetEntrypoint ) : undefined;
+	if ( routeBudget ) {
+		for ( const url of pendingOmissions ) routeBudget.holdDerived( url );
+		pendingOmissions.length = 0;
+		inventory.onRouteBudget?.( routeBudget );
+	}
 	return {
 		urls, primaryRef, frontier, routeBudget, spellings, routeDiagnostics,
 		entrypoint: urls.find( url => isSourceCaptureUrl( url, inventory.primaryUrl ) ) ?? urls[ 0 ],
@@ -109,9 +117,10 @@ function linkedAliasMap( aliases?: readonly import('../route-aliases.js').Canoni
 }
 
 /** Build linked admission alongside route admission from the same capture window. */
-export function createLinkedFrontier( opts: Pick< RouteInventoryConfig & SourceAccessConfig, 'linkedPages' | 'limit' | 'templateSample' | 'nonPage' | 'routeScope' | 'routeSpellings' | 'linkedCanonicalAliases' | 'primaryUrl' | 'runtimePaths' | 'timeBudget' >, startTime: number ): LinkedFrontier | undefined {
+export function createLinkedFrontier( opts: Pick< RouteInventoryConfig & SourceAccessConfig, 'linkedPages' | 'limit' | 'templateSample' | 'nonPage' | 'routeScope' | 'routeSpellings' | 'linkedCanonicalAliases' | 'primaryUrl' | 'runtimePaths' | 'timeBudget' >, startTime: number, onBudgetOmission?: ( url: string ) => void ): LinkedFrontier | undefined {
 	return opts.linkedPages ? new LinkedFrontier( {
 		...opts.linkedPages,
+		onBudgetOmission,
 		timeoutMs: opts.linkedPages.timeoutMs ?? ( opts.timeBudget ? Math.max( 0, opts.timeBudget.admitUntil - startTime ) : undefined ),
 		capturePageLimit: opts.limit !== undefined && opts.limit >= 0 ? opts.limit : undefined,
 		...( opts.templateSample ? { templateSample: opts.templateSample } : {} ),

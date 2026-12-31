@@ -1,3 +1,4 @@
+import { captureTimeBudgetWindow, RouteTimeBudget } from '../capture-time-budget.js';
 import { RouteSpellings } from '../url/route-scope.js';
 import { readMediaQueue } from '../media-queue.js';
 import { summarizeCapture } from '../capture/outcome.js';
@@ -17,10 +18,81 @@ import * as fetching from '../media-fetch/safe-fetch.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
 import { normalizedUrl } from '../url/route-key.js';
 import { TemplateClusterDeferral, templateFingerprint, TEMPLATE_GROUPING_LIMITS } from './index.js';
+import { rankTemplateClusterRoutes } from './decisions.js';
 import { INTERACTION_STATES_SCHEMA, TEMPLATE_GROUPS_SCHEMA } from '../diagnostics/schemas.js';
 import { captureRunConfig } from '../capture/config.js';
 import type { InteractionStatesReport } from '../screenshot/interaction-capture.js';
 import { popupComponents } from '../screenshot/component-states.js';
+
+describe( 'template derivation reserve', () => {
+	it.each( [
+		{ label: 'keeps all pages when they fit', reserve: 5_000, now: 30_000, kept: [ 'member-a', 'member-b', 'member-z' ], skipped: [] },
+		{ label: 'requests member documents in parallel with a reserve', reserve: 5_000, now: 30_000, kept: [ 'member-a', 'member-b', 'member-z' ], skipped: [], parallel: true },
+		{ label: 'lets a started member finish but skips the rest when time runs out', reserve: 5_000, now: 30_000, kept: [ 'member-a' ], skipped: [ 'member-b', 'member-z' ], overrun: true },
+		{ label: 'keeps only the highest-ranked page when one fits', reserve: 5_000, now: 44_000, kept: [ 'member-z' ], skipped: [ 'member-a', 'member-b' ] },
+		{ label: 'skips all members when no reserve remains', reserve: 5_000, now: 60_000, kept: [], skipped: [ 'member-a', 'member-b', 'member-z' ] },
+		{ label: 'keeps all pages without a reserve', reserve: undefined, now: 44_000, kept: [ 'member-a', 'member-b', 'member-z' ], skipped: [] },
+	] )( '$label', async ( { reserve, now, kept, skipped, parallel, overrun } ) => {
+		const parent = join( process.cwd(), '.tmp-test' );
+		mkdirSync( parent, { recursive: true } );
+		const outputDir = mkdtempSync( join( parent, 'derived-reserve-' ) );
+		mkdirSync( join( outputDir, 'screenshots' ) );
+		const at = ( id: string ) => `https://fixture.example/${ id }`;
+		const [ representative, verification ] = [ at( 'rep' ), at( 'verification' ) ];
+		const members = [ representative, verification, ...[ 'member-a', 'member-b', 'member-z' ].map( at ) ];
+		const page = ( url: string ) => `<html><head><title>Fixture</title></head><body><article id="post"><h1>${ new URL( url ).pathname }</h1><p>Complete post content.</p></article></body></html>`;
+		const startedAt = Date.now() - now;
+		let elapsed = now;
+		const routeBudget = new RouteTimeBudget( captureTimeBudgetWindow( startedAt, 60_000, reserve ), representative, () => startedAt + elapsed );
+		const entries = Object.fromEntries( [ representative, verification ].map( ( url, i ) => {
+			routeBudget.start( url );
+			routeBudget.finish( url );
+			writeFileSync( join( outputDir, `screenshots/${ i }.html` ), page( url ) );
+			return [ url, { slug: `post-${ i }`, html: `screenshots/${ i }.html`, capturedAt: new Date().toISOString() } ];
+		} ) );
+		writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries } ) );
+		const fetch = vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async url => {
+			if ( overrun && url === at( 'member-a' ) ) elapsed = 51_000;
+			return { body: Buffer.from( page( String( url ) ) ), status: 200, finalUrl: String( url ), headers: new Headers( { 'content-type': 'text/html' } ) };
+		} );
+		let inFlight = 0;
+		let peak = 0;
+		const memberDocument = async ( _: string, _rep: unknown, member: { permalink: string } ) => {
+			inFlight++;
+			peak = Math.max( peak, inFlight );
+			await Promise.resolve();
+			inFlight--;
+			return page( member.permalink );
+		};
+		const group = { id: 't1', ...templateFingerprint( page( representative ), representative ), representative, size: 5, members };
+		try {
+			const result = await deriveTemplateClusterMembers( {
+				sourceUrl: representative, outputDir, frontierUrls: [], governors: new SourceRequestGovernors(), routeBudget,
+				...( parallel ? {
+					contentEntries: members.map( permalink => ( { permalink, slug: new URL( permalink ).pathname.slice( 1 ), kind: 'post' as const, title: '', contentHtml: '', published: '', updated: '', author: '', terms: [] } ) ),
+					contentSource: { memberDocument, bodyEquivalent: () => true, enumerate: async () => ( { entries: [], diagnostics: [] } ), termArchiveUrl: () => '', termName: () => undefined },
+				} : {} ),
+				rankRoutes: urls => rankTemplateClusterRoutes( urls, representative, [ group ], new Set( [ at( 'member-z' ) ] ) ),
+				report: {
+					schema: TEMPLATE_GROUPS_SCHEMA, sourceUrl: representative, fingerprint: { version: 1, maxSkeletonDepth: 8 },
+					limits: { ...TEMPLATE_GROUPING_LIMITS }, throttle: { events: 0 }, unfingerprinted: [],
+					coverage: { routes: 5, fingerprinted: 5, unfingerprinted: 0, groups: 1, singletons: 0 },
+					groups: [ group ],
+				},
+			} );
+			expect( result.summary.derivedUrls ).toEqual( kept.map( at ) );
+			if ( parallel ) expect( peak ).toBeGreaterThan( 1 );
+			const skips = result.diagnostics.filter( row => row.code === 'route_capture_skipped_budget' );
+			expect( skips.map( row => row.url ).sort() ).toEqual( skipped.map( at ) );
+			expect( skips.every( row => row.unit === 'route' ) ).toBe( true );
+			const requests = fetch.mock.calls.map( ( [ url ] ) => String( url ) );
+			for ( const id of skipped ) expect( requests ).not.toContain( at( id ) );
+		} finally {
+			fetch.mockRestore();
+			rmSync( outputDir, { recursive: true, force: true } );
+		}
+	} );
+} );
 
 describe( 'failed template cluster HTTP fallback', () => {
 	// One Chromium pass, no full route capture/fluid sweep (~3s).

@@ -75,6 +75,7 @@ export interface TemplateClusterDeferralInput {
 	runtimeStateClasses?: readonly RegExp[];
 	/** No light render starts after this instant. */
 	deadline?: number;
+	onDeferred?: ( url: string ) => void;
 }
 
 /** `variant` is a light render's profile id, or the user agent a server document was requested with. */
@@ -272,6 +273,7 @@ export class TemplateClusterDeferral {
 			};
 			if ( step( { document: 'available', desktopDerives: true, profilesDerive: await profilesDerive() } ) !== 'defer' ) return;
 			this.deferred.set( normalizedUrl( url ), source );
+			this.input.onDeferred?.( url );
 			// Keep the memoized results (including unavailable/declined renders):
 			// post-capture derivation must not navigate this member a second time.
 		} );

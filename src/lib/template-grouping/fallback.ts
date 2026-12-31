@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { mapPool, withTimeout } from '../concurrency.js';
+import type { RouteTimeBudget } from '../capture-time-budget.js';
 import type { HttpAcquisitionProfile } from '../../platform/acquisition.js';
 import type { SiteRouteScope } from '../../platform/types.js';
 import type { RouteDiagnostic } from '../capture-export-routes.js';
@@ -56,6 +57,7 @@ export async function acquireEscalatedMembers( input: {
 	maxTotalBytes?: number;
 	/** Absolute HTTP deadline; defaults to a fresh HTTP_FALLBACK_BUDGET_MS window. */
 	deadline?: number;
+	routeBudget?: RouteTimeBudget;
 	/** Budget for runtime renders, measured from the start of that stage. */
 	runtimeRenderBudgetMs?: number;
 	/**
@@ -70,12 +72,31 @@ export async function acquireEscalatedMembers( input: {
 		budgetOmission: member.gate === 'route_omitted_by_budget',
 		clusterMember: Boolean( input.clusterMemberUrls?.has( normalizedUrl( member.url ) ) ),
 	} ).outcome;
-	input = { ...input, members: [ ...input.members ].sort( ( a, b ) => priority( a ) - priority( b ) ), deadline: input.deadline ?? Date.now() + HTTP_FALLBACK_BUDGET_MS };
+	const result: EscalationFallback = { acquired: [], failed: new Map(), diagnostics: [], runtime: new Map() };
+	const budget = input.routeBudget?.reservesDerived ? input.routeBudget : undefined;
+	let members = [ ...input.members ].sort( ( a, b ) => priority( a ) - priority( b ) );
+	let deadline = input.deadline ?? Date.now() + HTTP_FALLBACK_BUDGET_MS;
+	if ( budget ) {
+		const selected = new Set( budget.selectDerived( members.map( member => member.url ) ) );
+		const seen = new Set< string >();
+		members = members.filter( member => {
+			const key = normalizedUrl( member.url );
+			if ( seen.has( key ) ) return false;
+			seen.add( key );
+			if ( selected.has( member.url ) ) return true;
+			const row = budget.derivedSkip( member.url );
+			result.diagnostics.push( row );
+			result.failed.set( row.url, row.reason );
+			return false;
+		} );
+		deadline = Math.min( deadline, budget.derivedDeadline( [ ...selected ] ) );
+		if ( ! members.length ) return result;
+	}
+	input = { ...input, members, deadline };
 	const { acquireHttpDocuments } = await import( '../http-acquisition.js' );
 	const { CapturedResourceStore, resourceRequestHeaders } = await import( '../screenshot/resource-capture.js' );
 	const { slugify } = await import( '../url/index.js' );
 	const { cleanAcquiredDocument, cleanupPolicy, cleanupPolicyForResponse } = await import( '../source-cleanup.js' );
-	const result: EscalationFallback = { acquired: [], failed: new Map(), diagnostics: [], runtime: new Map() };
 	const failAll = ( reason: string ) => {
 		for ( const member of input.members ) result.failed.set( member.url, reason );
 		return result;
@@ -163,6 +184,7 @@ export async function acquireEscalatedMembers( input: {
 				mkdirSync( dirname( target ), { recursive: true } );
 				writeFileSync( target, html );
 				await input.queue.updateEntry( member.url, { slug, html: htmlPath, capturedAt: new Date().toISOString(), cleanup } as ManifestEntry );
+				budget?.deliverDerived( member.url );
 				result.acquired.push( member.url );
 				for ( const region of document.browserRegions ?? [] ) {
 					result.diagnostics.push( { code: 'http_browser_region_unobserved', url: member.url, reason: `${ document.variant }: ${ region.selector }: ${ region.reason }` } );

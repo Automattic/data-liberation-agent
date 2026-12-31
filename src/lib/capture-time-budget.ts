@@ -1,3 +1,4 @@
+import { normalizedUrl } from './url/route-key.js';
 import { ROUTE_OMITTED_BY_BUDGET } from './route-budget.js';
 import type { RouteDiagnostic } from './capture-export-routes.js';
 import { ROUTE_CAPTURE_SKIPPED_BUDGET, ROUTE_CAPTURE_TIMEOUT, ROUTE_PROFILE_CAPTURE_TIMEOUT } from './capture-usability.js';
@@ -12,7 +13,8 @@ import { ROUTE_CAPTURE_SKIPPED_BUDGET, ROUTE_CAPTURE_TIMEOUT, ROUTE_PROFILE_CAPT
  *    starts after that, except the entrypoint, which is always admitted first.
  *    With `routeReserveMs`, every started route (entrypoint included) also
  *    holds that much of the budget for downstream work — export, or a
- *    caller's build whose cost scales with captured routes — so admission
+ *    caller's build whose cost scales with captured routes. A bounded share
+ *    also covers pending template derivatives and HTTP acquisitions; admission
  *    closes once the remaining window can no longer cover all reserves plus
  *    the candidate's. Routes left out this way are reported like other budget
  *    skips (`route_capture_skipped_budget`), with the reserve named in the
@@ -128,7 +130,9 @@ async function bounded( promise: Promise< unknown >, ms: number ): Promise< void
  */
 export class RouteTimeBudget {
 	private readonly started = new Set< string >();
-	private readonly reused = new Set< string >();
+	private readonly pendingDerived = new Set< string >();
+	private readonly browserReserves = new Set< string >();
+	private readonly deliveredDerived = new Set< string >();
 	private readonly running = new Set< string >();
 	private readonly startTimes = new Map< string, number >();
 	/** Finished non-entrypoint routes: the evidence for what an ordinary route costs. */
@@ -147,9 +151,9 @@ export class RouteTimeBudget {
 	/** The entrypoint is always admitted; any other route only before admission closes. */
 	admits( url: string, admittedConcurrency = this.running.size + 1 ): boolean {
 		if ( url === this.entrypoint ) return true;
-		if ( this.abandoning || this.now() >= this.admitDeadline() ) return false;
+		if ( this.abandoning || this.now() >= this.admitDeadline( 1, url ) ) return false;
 		if ( ! this.window.projectAdmission ) return true;
-		if ( this.projectedFit( 1, admittedConcurrency ) ) return true;
+		if ( this.projectedFit( 1, admittedConcurrency, url ) ) return true;
 		// Running routes can still revise the estimate; only close permanently
 		// when the pool is idle, avoiding both premature truncation and a spin.
 		if ( ! this.running.size ) this.admissionClosed = true;
@@ -166,7 +170,7 @@ export class RouteTimeBudget {
 		return ! this.window.projectAdmission || this.projectedFit( routes, concurrency );
 	}
 
-	private projectedFit( routes: number, concurrency: number ): boolean {
+	private projectedFit( routes: number, concurrency: number, url?: string ): boolean {
 		// 127 seconds was the worst observed per-route duration behind the
 		// former count cap. Until a non-entrypoint route finishes, a faster
 		// entrypoint may lower it, but a slower one never raises it: the
@@ -181,7 +185,7 @@ export class RouteTimeBudget {
 		// first), download while the candidates run; the last one's assets follow it.
 		const assets = this.window.assetBacklog?.();
 		const assetTail = assets ? Math.max( 0, assets.queuedMs + ( this.running.size + routes - 1 ) * assets.perRouteMs - projected ) + assets.perRouteMs : 0;
-		return now + projected <= this.admitDeadline( routes ) && now + projected + assetTail <= this.window.abandonAt;
+		return now + projected <= this.admitDeadline( routes, url ) && now + projected + assetTail <= this.window.abandonAt;
 	}
 
 	/**
@@ -191,11 +195,57 @@ export class RouteTimeBudget {
 	 * more routes than the reserved budget covers. Without a reserve this is
 	 * `admitUntil`.
 	 */
-	private admitDeadline( candidates = 1 ): number {
+	private admitDeadline( candidates: number, url?: string ): number {
 		const reserve = this.window.routeReserveMs;
-		// Checkpoint export admission happens after capture, never at the last route.
-		const reused = this.window.checkpoint ? this.reused.size : 0;
-		return reserve === undefined ? this.window.admitUntil : this.window.admitUntil - reserve * ( this.started.size - reused + candidates );
+		if ( ! reserve ) return this.window.admitUntil;
+		const key = url === undefined ? undefined : normalizedUrl( url );
+		const pending = this.pendingDerived.size - Number( key !== undefined && this.pendingDerived.has( key ) );
+		// Limit pending pages to a quarter of the admission window's reserve slots,
+		// leaving at least three quarters for browser work even with a huge cluster.
+		const cap = Math.floor( ( this.window.timeBudgetMs - ( this.window.abandonAt - this.window.admitUntil ) ) / reserve / 4 );
+		return this.window.admitUntil - reserve * ( this.browserReserves.size + Math.min( pending, cap )
+			+ ( key !== undefined && this.browserReserves.has( key ) ? 0 : candidates ) );
+	}
+
+	get reservesDerived(): boolean { return ( this.window.routeReserveMs ?? 0 ) > 0; }
+
+	holdDerived( url: string ): void {
+		if ( ! this.reservesDerived ) return;
+		const key = normalizedUrl( url );
+		if ( ! this.browserReserves.has( key ) ) this.pendingDerived.add( key );
+	}
+
+	/** Latest work can finish while leaving the downstream reserve intact. */
+	derivedDeadline( candidates: readonly string[] = [] ): number {
+		if ( ! this.reservesDerived ) return Infinity;
+		const extra = new Set( candidates.map( normalizedUrl ).filter( key => ! this.browserReserves.has( key ) && ! this.deliveredDerived.has( key ) ) );
+		return this.window.abandonAt - this.window.routeReserveMs! * ( this.browserReserves.size + this.deliveredDerived.size + extra.size );
+	}
+
+	/** Take the ranked prefix that leaves time for work as well as downstream reserve. */
+	selectDerived( ranked: readonly string[] ): string[] {
+		if ( ! this.reservesDerived ) return [ ...ranked ];
+		const remaining = this.derivedDeadline() - this.now();
+		let slots = Math.ceil( remaining / this.window.routeReserveMs! ) - 1;
+		const seen = new Set< string >();
+		return ranked.filter( url => {
+			const key = normalizedUrl( url );
+			if ( remaining <= 0 || seen.has( key ) ) return false;
+			seen.add( key );
+			return this.browserReserves.has( key ) || this.deliveredDerived.has( key ) || slots-- > 0;
+		} );
+	}
+
+	derivedFits( url: string ): boolean { return this.now() < this.derivedDeadline( [ url ] ); }
+
+	deliverDerived( url: string ): void {
+		const key = normalizedUrl( url );
+		if ( ! this.browserReserves.has( key ) ) this.deliveredDerived.add( key );
+	}
+
+	derivedSkip( url: string ): RouteDiagnostic {
+		return { code: ROUTE_CAPTURE_SKIPPED_BUDGET, url, unit: 'route', severity: 'error', metrics: { timeBudgetMs: this.window.timeBudgetMs },
+			reason: `capture time budget ${ this.window.timeBudgetMs }ms: no time left for this page with ${ this.window.routeReserveMs }ms reserved per route` };
 	}
 
 	/** Admission has closed and the entrypoint has started: start no more work. */
@@ -205,6 +255,11 @@ export class RouteTimeBudget {
 
 	start( url: string ): void {
 		this.started.add( url );
+		if ( this.reservesDerived ) {
+			const key = normalizedUrl( url );
+			this.browserReserves.add( key );
+			this.pendingDerived.delete( key );
+		}
 		this.running.add( url );
 		// A second attempt has its own outcome to commit.
 		this.committed.delete( url );
@@ -214,7 +269,11 @@ export class RouteTimeBudget {
 	/** Reused artifacts need no capture time or checkpoint downstream reserve. */
 	reuse( url: string ): void {
 		this.started.add( url );
-		this.reused.add( url );
+		if ( this.reservesDerived ) {
+			const key = normalizedUrl( url );
+			if ( ! this.window.checkpoint ) this.browserReserves.add( key );
+			this.pendingDerived.delete( key );
+		}
 		this.committed.add( url );
 	}
 

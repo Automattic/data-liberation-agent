@@ -48,8 +48,9 @@ export class LinkedFrontier {
 	private readonly capturePageLimit?: number;
 	private readonly templateSample?: (url: string) => string | undefined;
 	private readonly nonPage?: (url: string) => NonPage | undefined;
+	private readonly onBudgetOmission?: (url: string) => void;
 
-	constructor(limits: LinkedPageLimits & {capturePageLimit?: number; templateSample?: (url: string) => string | undefined; nonPage?: (url: string) => NonPage | undefined} = {}, now = Date.now(), private readonly routeScope?: SiteRouteScope,
+	constructor(limits: LinkedPageLimits & {capturePageLimit?: number; templateSample?: (url: string) => string | undefined; nonPage?: (url: string) => NonPage | undefined; onBudgetOmission?: (url: string) => void} = {}, now = Date.now(), private readonly routeScope?: SiteRouteScope,
 		/** Routes dropped before capture because their rel=canonical is another inventory route. */
 		private aliases: ReadonlyMap<string, string> = new Map(),
 		private aliasRecords: readonly CanonicalRouteAlias[] = [],
@@ -58,6 +59,7 @@ export class LinkedFrontier {
 		this.capturePageLimit = limits.capturePageLimit;
 		this.templateSample = limits.templateSample;
 		this.nonPage = limits.nonPage;
+		this.onBudgetOmission = limits.onBudgetOmission;
 		if (routeScope) validateRouteScope(routeScope);
 		this.limits = {
 			maxPages: limits.maxPages ?? 256,
@@ -156,7 +158,9 @@ export class LinkedFrontier {
 	}
 
 	private omit(url: string, code: DiagnosticCode, reason: string): void {
-		if (!this.diagnostics.some(row => row.url === url && row.code === code)) this.diagnostics.push({code, url, reason});
+		if (this.diagnostics.some(row => row.url === url && row.code === code)) return;
+		this.diagnostics.push({code, url, reason});
+		if (code === ROUTE_OMITTED_BY_BUDGET || code === ROUTE_OMITTED_BY_TEMPLATE_SAMPLING || code === 'linked_page_budget_exhausted') this.onBudgetOmission?.(url);
 	}
 
 	coverage(): LinkedPageCoverage {

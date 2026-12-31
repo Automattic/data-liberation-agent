@@ -59,6 +59,7 @@ export function screenshotPhaseConfig( opts: ScreenshotOpts ): ScreenshotPhaseCo
 		inventory: {
 			urls: opts.urls, primaryUrl: opts.primaryUrl, runtimePaths: opts.runtimePaths, types: opts.types, limit: opts.limit, templateSample: opts.templateSample, nonPage: opts.nonPage,
 			linkedPages: opts.linkedPages, linkedCanonicalAliases: opts.linkedCanonicalAliases, timeBudget: opts.timeBudget, routeDeadlineMs: opts.routeDeadlineMs,
+			onRouteBudget: opts.onRouteBudget, acquireFrontierOmissions: opts.acquireFrontierOmissions,
 		},
 		run: {
 			outputDir: opts.outputDir, maxTotalBytes: opts.maxTotalBytes, server: opts.server, verbose: opts.verbose, referenceSampleUrls: opts.referenceSampleUrls,
