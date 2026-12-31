@@ -176,8 +176,12 @@ export function restoredCascade( styles: DeviceStyles, own: cheerio.CheerioAPI, 
 	const lost = elements.map( (): StyleRule[] => [] ), gained = elements.map( (): StyleRule[] => [] ), kept = elements.map( (): StyleRule[] => [] );
 	const ownIndex = new Map( elements.flatMap( ( { own: node }, index ) => node ? [ [ node, index ] as const ] : [] ) );
 	const mergedIndex = new Map( elements.map( ( { merged: node }, index ) => [ node, index ] ) );
-	const matches = ( $: cheerio.CheerioAPI, roots: Element[], selector: string, index: Map< Element, number > ) => new Set(
-		[ ...$( roots ).filter( selector ).toArray(), ...$( roots ).find( selector ).toArray() ].flatMap( node => index.get( node as Element ) ?? [] ) );
+	// A selector may name an element around the roots, which `find()` does not see.
+	const matcher = ( $: cheerio.CheerioAPI, roots: Element[], index: Map< Element, number > ) => {
+		const nodes = $( roots ).find( '*' ).addBack().filter( ( _i, node ) => index.has( node as Element ) );
+		return ( selector: string ) => new Set( nodes.filter( selector ).toArray().map( node => index.get( node as Element )! ) );
+	};
+	const matchesOwn = matcher( own, ownRoots, ownIndex ), matchesMerged = matcher( merged, mergedRoots, mergedIndex );
 	for ( const rule of styles ) {
 		if ( ! rule.sensitive ) continue;
 		if ( rule.selector === undefined ) {
@@ -186,8 +190,8 @@ export function restoredCascade( styles: DeviceStyles, own: cheerio.CheerioAPI, 
 		}
 		let before, after;
 		try {
-			before = matches( own, ownRoots, rule.selector, ownIndex );
-			after = matches( merged, mergedRoots, rule.selector, mergedIndex );
+			before = matchesOwn( rule.selector );
+			after = matchesMerged( rule.selector );
 		} catch {
 			if ( ! rule.names.some( name => names.has( name ) ) ) continue;
 			return `cannot match ${ rule.text }`;
