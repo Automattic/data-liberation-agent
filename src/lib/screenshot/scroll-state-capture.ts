@@ -43,6 +43,8 @@ const FLOATING_RETURN_NUDGE_PX = 40;
 const FLOATING_RECHECKS = 6;
 /** How long a control may take to answer the return to the top, or to hide itself on its own timer. A time, not a number of looks: a fast host looks often. */
 const FLOATING_HIDE_WAIT_MS = 7_000;
+/** How long a control is watched for hiding itself on a page that stands still. */
+const FLOATING_SELF_HIDE_WAIT_MS = 5_000;
 /** Longer than a throttled scroll listener takes to answer. */
 const SETTLE_SAMPLE_INTERVAL_MS = 250;
 const SETTLE_MAX_WAIT_MS = 1_500;
@@ -66,6 +68,8 @@ export interface ScrollToggle {
 	};
 	/** What pressing the control does, when the probe saw it. */
 	activate?: 'scroll-top';
+	/** How long after it appeared the control hides itself again, when the probe saw it do so. Approximate. */
+	hideAfterMs?: number;
 	/** Smallest probed scrollY (px) at which the mutation was observed. Approximate. */
 	thresholdPx: number;
 	classes: { add: string[]; remove: string[] };
@@ -329,6 +333,28 @@ async function probeFloatingControls( page: Page ): Promise< ScrollToggle[] > {
 		for ( let y = hidden + FLOATING_THRESHOLD_GRID_PX; y < end && await revealedAfter( before, y, waitMs ) === null; y += FLOATING_THRESHOLD_GRID_PX ) hidden = y;
 		return hidden;
 	};
+	/**
+	 * How long a control stays in its scrolled state on a page that does not
+	 * scroll any more, or null when it keeps it. Called right after one scroll from rest
+	 * to where it shows. Its classes are read, as they change before it has faded out.
+	 */
+	const hidesAfter = async ( selector: string ): Promise< number | null > => {
+		const resting = restingClasses.get( selector );
+		let seen = false;
+		for ( let start = performance.now(); ; await page.waitForTimeout( FLOATING_REVEAL_POLL_MS ) ) {
+			const waited = performance.now() - start;
+			const now = ( await floating() ).get( selector );
+			const scrolled = now !== undefined && now.classList.join( ' ' ) !== resting;
+			if ( seen && ! scrolled ) return Math.round( waited / FLOATING_REVEAL_POLL_MS ) * FLOATING_REVEAL_POLL_MS;
+			if ( ! seen && scrolled ) {
+				seen = true;
+				start = performance.now();
+				continue;
+			}
+			if ( waited >= ( seen ? FLOATING_SELF_HIDE_WAIT_MS : SETTLE_MAX_WAIT_MS ) ) return null;
+		}
+	};
+	const restingClasses = new Map< string, string >();
 	try {
 		// Capture has scrolled this page before: a control can still be shown from that.
 		// The sweep could only find a closed menu or its full-screen overlay to discard it.
@@ -336,14 +362,14 @@ async function probeFloatingControls( page: Page ): Promise< ScrollToggle[] > {
 		const rest = [ ...( await atRest( ( entry ) => entry.scrolledClass ) ).values() ].filter( ( entry ) => ! entry.shown && entry.control );
 		if ( rest.length === 0 ) return [];
 		selectors = rest.map( ( entry ) => entry.selector );
+		for ( const entry of rest ) restingClasses.set( entry.selector, entry.classList.join( ' ' ) );
 		// One sweep down, as a visitor scrolls. A control appears promptly but
 		// can fade out slowly, so its threshold is only read on the way down:
 		// the deepest offset still without it, which the replay must pass.
 		const hiddenAt = new Map< string, number >();
 		// A control can hide itself on a timer before the sweep ends, and the
 		// look after it then finds it fading out: remember it with its classes.
-		const restClasses = new Map( rest.map( ( entry ) => [ entry.selector, entry.classList.join( ' ' ) ] ) );
-		const reclassed = ( entry?: FloatingSnapshot ) => !! entry?.shown && entry.classList.join( ' ' ) !== restClasses.get( entry.selector );
+		const reclassed = ( entry?: FloatingSnapshot ) => !! entry?.shown && entry.classList.join( ' ' ) !== restingClasses.get( entry.selector );
 		const shownAs = new Map< string, FloatingSnapshot >();
 		for ( let step = 1; step <= FLOATING_SWEEP_STEPS; step++ ) {
 			const y = Math.floor( offset * step / FLOATING_SWEEP_STEPS );
@@ -382,6 +408,10 @@ async function probeFloatingControls( page: Page ): Promise< ScrollToggle[] > {
 			await scrollBackTo( page, offset );
 			await settled();
 			if ( await scrollsToTop( page, toggle.target.selector ) ) toggle.activate = 'scroll-top';
+			await atRest( ( entry ) => entry.selector === toggle.target.selector );
+			await scrollPage( page, offset );
+			const hideAfterMs = await hidesAfter( toggle.target.selector );
+			if ( hideAfterMs !== null ) toggle.hideAfterMs = hideAfterMs;
 		}
 		return toggles;
 	} finally {
