@@ -1,11 +1,11 @@
 import * as cheerio from 'cheerio';
 import type { AnyNode, Element } from 'domhandler';
-import { mediaFamily, namedRenditionSize } from './capture-export-collection.js';
+import { mediaFamily } from './capture-export-collection.js';
 import { cascadedValue, deviceStyles, restoredCascade, type ComparedElement, type DeviceStyles } from './device-cascade.js';
 import { isElementNode } from './html-nodes.js';
 import { positionalSelectorPath } from './positional-selector.js';
 import type { LinkedStylesheetReader } from './responsive-stylesheets.js';
-import { srcsetCandidates } from './srcset.js';
+import { renditionDensity, srcsetCandidates } from './srcset.js';
 import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
 import { inlineDeclarations } from './viewport-correspondence.js';
 import { VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
@@ -101,20 +101,19 @@ function pictureBox( node: Element ): { width: number; height: number; fit: stri
 }
 
 /**
- * Two devices' files of one picture, each requested for its own screen: one
- * image serves both. Returns the device's file with its density where the
- * default's is too small for it, or an empty list where the default's covers
- * it; undefined unless both show the same crop in boxes of one shape.
+ * Two devices' files of one picture for one box: one image serves both, with
+ * the device's file as its denser candidate. A file requested for another box
+ * is a rendition of its own, not a density: the browser would then choose it
+ * by the pixel density of the screen, not by the device.
  */
 function sharedPicture( mine: Element, theirs: Element ): string[] | undefined {
 	if ( mine.tagName !== 'img' || theirs.tagName !== 'img' || mine.attribs.srcset || theirs.attribs.srcset || attributesOf( mine, 'src' ) !== attributesOf( theirs, 'src' ) ) return undefined;
 	const left = pictureBox( mine ), right = pictureBox( theirs ), urls = [ mine.attribs.src ?? '', theirs.attribs.src ?? '' ] as const;
-	if ( ! left || ! right || left.fit !== right.fit || Math.abs( left.width / left.height / ( right.width / right.height ) - 1 ) > 0.01 ) return undefined;
+	if ( ! left || ! right || left.fit !== right.fit || left.width !== right.width || left.height !== right.height ) return undefined;
 	const crop = ( url: string ) => /\/crop\/[^/]+/i.exec( url )?.[ 0 ];
 	if ( ! urls.every( url => URL.canParse( url ) ) || mediaFamily( urls[ 0 ] ) !== mediaFamily( urls[ 1 ] ) || crop( urls[ 0 ] ) !== crop( urls[ 1 ] ) ) return undefined;
-	const [ base, denser ] = urls.map( namedRenditionSize );
-	if ( ! base?.width || ! denser?.width ) return undefined;
-	return base.width >= denser.width ? [] : [ `${ urls[ 1 ] } ${ +( denser.width / base.width ).toFixed( 2 ) }x` ];
+	const density = renditionDensity( ...urls );
+	return density ? [ `${ urls[ 1 ] } ${ density }x` ] : undefined;
 }
 
 /** What chooses an image's file and when it loads; the rest of an image is what it shows. */
@@ -206,7 +205,7 @@ class ComponentUnion {
 	private myIds: ReadonlySet< string > = new Set();
 	private theirIds: ReadonlySet< string > = new Set();
 
-	constructor( base: cheerio.CheerioAPI, component: Element, private readonly defaultKey: string, defaultOwn: Element, private readonly sources: DeviceSources ) {
+	constructor( base: cheerio.CheerioAPI, component: Element, private readonly defaultKey: string, defaultOwn: Element, private readonly sources: DeviceSources, private readonly joining: readonly string[] ) {
 		this.devices = [ defaultKey ];
 		const body = base( 'body' ).get( 0 ) as Element;
 		const copy = cheerio.load( base.html( component ), null, false );
@@ -259,6 +258,8 @@ class ComponentUnion {
 		if ( ! own || ! isElementNode( theirs ) || own.tagName !== 'img' || own.parent && isElementNode( own.parent ) && own.parent.tagName === 'picture' ) return undefined;
 		const candidates = pictureCandidates( own, theirs ), device = this.sources( key ), other = this.sources( this.defaultKey );
 		if ( ! candidates || ! device?.media || ! other || other.media ) return undefined;
+		// Another phone's document can meet the same condition.
+		if ( this.joining.some( name => name !== key && this.sources( name )?.media ) ) return undefined;
 		// The size of a file, and the size an image states for it, may not reach the page.
 		const boxed = ( { $, styles }: DeviceSource, node: Element ) => [ 'width', 'height' ].every( property => ! [ undefined, null, 'auto' ].includes( cascadedValue( styles, $, node, property ) ) );
 		return boxed( other, own ) && boxed( device, theirs ) ? candidates : undefined;
@@ -431,8 +432,6 @@ class ComponentUnion {
 	/** Puts an image that devices show from files of their own in a `<picture>` without a box. */
 	private offerFiles(): Element {
 		let root = this.root;
-		const narrow = this.devices.filter( key => this.sources( key )?.media );
-		if ( this.candidates.size && narrow.length > 1 ) throw Object.assign( new Unmergeable( 'two devices meet one media condition' ), { device: narrow.at( -1 ) } ); // failure-class: representability:block
 		for ( const [ image, devices ] of this.candidates ) {
 			this.restructured = true;
 			const picture = this.$( '<picture>' ).attr( SOURCES, '' ).get( 0 ) as Element;
@@ -540,7 +539,7 @@ export function mergeDeviceCopies( base: cheerio.CheerioAPI, id: string, default
 	while ( joining.length && [ ...required ].every( key => joining.includes( key ) ) ) {
 		let current: string | undefined;
 		try {
-			const union = new ComponentUnion( base, component, defaultKey, own, sources );
+			const union = new ComponentUnion( base, component, defaultKey, own, sources, joining );
 			for ( current of joining ) union.add( current, find( sources( current )!.$ )! );
 			current = undefined;
 			return { ...union.finish( value => used.has( value ) ), devices: joining };
