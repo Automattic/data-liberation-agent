@@ -162,11 +162,11 @@ export interface CaptureOptions {
 	/** Save resumable state without exporting when the time budget leaves missing routes. */
 	checkpoint?: boolean;
 	/**
-	 * Milliseconds of the capture time budget reserved per started route for
-	 * downstream work (browser acquisition only). Every route that starts —
-	 * the entrypoint included — holds this much of the budget unspent, and
-	 * admission closes once the remaining window can no longer cover all
-	 * reserves plus the candidate's; routes left out this way are
+	 * Milliseconds of the capture time budget reserved per route for downstream
+	 * work (browser acquisition only). Started routes, including the entrypoint,
+	 * and a bounded share of pending template and HTTP pages hold this reserve
+	 * during browser admission. After capture, template and HTTP pages are kept
+	 * in priority order as the remaining budget allows. Routes left out are
 	 * `route_capture_skipped_budget` findings whose reason names the reserve.
 	 * Use it when what follows capture costs a fixed amount per captured route
 	 * (e.g. a site build): pass the measured per-route downstream cost and

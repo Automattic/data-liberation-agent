@@ -3,6 +3,7 @@ import { dirname, join, resolve } from 'node:path';
 import { mapPool, withTimeout } from '../concurrency.js';
 import type { HttpAcquisitionProfile } from '../../platform/acquisition.js';
 import type { SiteRouteScope } from '../../platform/types.js';
+import type { RouteTimeBudget } from '../capture-time-budget.js';
 import type { RouteDiagnostic } from '../capture-export-routes.js';
 import type { SourceRequestGovernors } from '../source-request-governor.js';
 import type { ManifestQueue, ManifestEntry } from '../screenshot/manifest-queue.js';
@@ -56,6 +57,7 @@ export async function acquireEscalatedMembers( input: {
 	maxTotalBytes?: number;
 	/** Absolute HTTP deadline; defaults to a fresh HTTP_FALLBACK_BUDGET_MS window. */
 	deadline?: number;
+	routeBudget?: RouteTimeBudget;
 	/** Budget for runtime renders, measured from the start of that stage. */
 	runtimeRenderBudgetMs?: number;
 	/**
@@ -70,17 +72,40 @@ export async function acquireEscalatedMembers( input: {
 		budgetOmission: member.gate === 'route_omitted_by_budget',
 		clusterMember: Boolean( input.clusterMemberUrls?.has( normalizedUrl( member.url ) ) ),
 	} ).outcome;
-	input = { ...input, members: [ ...input.members ].sort( ( a, b ) => priority( a ) - priority( b ) ), deadline: input.deadline ?? Date.now() + HTTP_FALLBACK_BUDGET_MS };
+	const budget = input.routeBudget?.reservesDerived ? input.routeBudget : undefined;
+	const ranked = [ ...input.members ].sort( ( a, b ) => priority( a ) - priority( b ) );
+	const result: EscalationFallback = { acquired: [], failed: new Map(), diagnostics: [], runtime: new Map() };
+	const skip = ( url: string ) => {
+		const row = budget!.derivedSkip( url );
+		result.diagnostics.push( row );
+		result.failed.set( url, row.reason );
+	};
+	const selected = budget?.selectDerived( ranked.map( member => member.url ) );
+	const selectedUrls = selected && new Set( selected.map( normalizedUrl ) );
+	const seen = new Set< string >();
+	const members = selectedUrls ? ranked.filter( member => {
+		const key = normalizedUrl( member.url );
+		if ( seen.has( key ) ) return false;
+		seen.add( key );
+		if ( selectedUrls.has( key ) ) return true;
+		skip( member.url );
+		return false;
+	} ) : ranked;
+	if ( ! members.length ) return result;
+	input = { ...input, members, deadline: Math.min( input.deadline ?? Date.now() + HTTP_FALLBACK_BUDGET_MS, budget?.derivedDeadline( selected ) ?? Infinity ) };
+	const reserveExpired = ( url: string ) => Boolean( budget && ! budget.derivedFits( url ) );
+	const batchExpired = () => Boolean( budget && ! budget.derivedTimeLeft( selected ) );
 	const { acquireHttpDocuments } = await import( '../http-acquisition.js' );
 	const { CapturedResourceStore, resourceRequestHeaders } = await import( '../screenshot/resource-capture.js' );
 	const { slugify } = await import( '../url/index.js' );
 	const { cleanAcquiredDocument, cleanupPolicy, cleanupPolicyForResponse } = await import( '../source-cleanup.js' );
-	const result: EscalationFallback = { acquired: [], failed: new Map(), diagnostics: [], runtime: new Map() };
 	const failAll = ( reason: string ) => {
-		for ( const member of input.members ) result.failed.set( member.url, reason );
+		for ( const member of input.members ) {
+			if ( batchExpired() ) skip( member.url );
+			else result.failed.set( member.url, reason );
+		}
 		return result;
 	};
-	if ( ! input.members.length ) return result;
 	const desktop = fallbackDesktopVariant( input.profile );
 	const variants = input.profile.variants.filter( variant => variant.id === desktop );
 	if ( ! variants.length ) return failAll( `acquisition profile ${ input.profile.id } declares no desktop variant` );
@@ -123,12 +148,13 @@ export async function acquireEscalatedMembers( input: {
 	// Documents written to website/ are cleaned like browser-captured routes;
 	// one scripts-disabled browser serves every member, launched on first use.
 	let cleanupBrowser: Promise< import('playwright').Browser > | undefined;
-	const clean = async ( html: string, url: string ) => {
+	const clean = async ( html: string, url: string, memberUrl: string ) => {
 		const { connectBrowser } = await import( '../browser-kit/index.js' );
 		cleanupBrowser ??= connectBrowser( {} );
 		// Per-document host evidence, as load-baseline derives it for each response.
 		const policy = cleanupPolicyForResponse( input.cleanupPolicy ?? cleanupPolicy(), undefined, html );
-		const cleaned = await cleanAcquiredDocument( await cleanupBrowser, { url, html, policy, stylesheet: sheet => store.storedText( sheet ) } );
+		const cleanup = async () => cleanAcquiredDocument( await cleanupBrowser!, { url, html, policy, stylesheet: sheet => store.storedText( sheet ) } );
+		const cleaned = budget ? await withTimeout( cleanup(), Math.max( 1, budget.derivedTimeLeft( [ memberUrl ] ) ), 'HTTP fallback cleanup' ) : await cleanup();
 		if ( cleaned.report.failures.length || cleaned.report.residual ) throw new Error( 'Source cleanup incomplete; see cleanup evidence' ); // failure-class: operational
 		return { html: cleaned.html, cleanup: { policy, reports: [ cleaned.report ] } };
 	};
@@ -136,12 +162,14 @@ export async function acquireEscalatedMembers( input: {
 		for ( const member of input.members ) {
 			// Keep documents already acquired before the deadline, even when later
 			// cluster requests exhausted it. Dependencies still use the HTTP signal.
+			if ( reserveExpired( member.url ) ) { skip( member.url ); continue; }
 			const document = byUrl.get( member.url );
 			if ( ! document ) {
 				result.failed.set( member.url, 'route is outside the adapter route scope' );
 				continue;
 			}
 			if ( document.status !== 'acquired' || ! document.documentPath ) {
+				if ( document.httpStatus === undefined && batchExpired() ) { skip( member.url ); continue; }
 				if ( document.httpStatus === 404 || document.httpStatus === 410 ) {
 					result.diagnostics.push( { code: 'route_not_found', url: member.url, reason: `HTTP ${ document.httpStatus }` } );
 				}
@@ -152,7 +180,9 @@ export async function acquireEscalatedMembers( input: {
 				const hydrated = applyHydrationClassRules( rendered.get( member.url ) ?? readFileSync( sourcePath( member.url )!, 'utf8' ), hydrationRules ).html;
 				const baseUrl = document.finalUrl ?? member.url;
 				await store.captureDomDependencies( hydrated, baseUrl );
-				const { html, cleanup } = await clean( hydrated, baseUrl );
+				if ( reserveExpired( member.url ) ) { skip( member.url ); continue; }
+				const { html, cleanup } = await clean( hydrated, baseUrl, member.url );
+				if ( reserveExpired( member.url ) ) { skip( member.url ); continue; }
 				const hidden = hiddenMainContent( html, linkedHidingSelectors( html, baseUrl ) );
 				if ( hidden ) {
 					result.diagnostics.push( { code: HTTP_ROUTE_CONTENT_HIDDEN, url: member.url, reason: `main content matches the source's hiding rule \`${ hidden }\`; no class removal learned from a browser-captured route reveals it`, unit: 'route', severity: 'warning' } );
@@ -163,17 +193,21 @@ export async function acquireEscalatedMembers( input: {
 				mkdirSync( dirname( target ), { recursive: true } );
 				writeFileSync( target, html );
 				await input.queue.updateEntry( member.url, { slug, html: htmlPath, capturedAt: new Date().toISOString(), cleanup } as ManifestEntry );
+				budget?.deliverDerived( member.url );
 				result.acquired.push( member.url );
 				for ( const region of document.browserRegions ?? [] ) {
 					result.diagnostics.push( { code: 'http_browser_region_unobserved', url: member.url, reason: `${ document.variant }: ${ region.selector }: ${ region.reason }` } );
 				}
 			} catch ( error ) {
-				result.failed.set( member.url, error instanceof Error ? error.message : String( error ) );
+				if ( reserveExpired( member.url ) ) skip( member.url );
+				else result.failed.set( member.url, error instanceof Error ? error.message : String( error ) );
 			}
 		}
 	} finally {
 		await store.flush();
-		await cleanupBrowser?.then( shared => shared.close() ).catch( () => {} );
+		const close = cleanupBrowser?.then( shared => shared.close() ).catch( () => {} );
+		if ( ! budget ) await close;
+		else if ( close && budget.derivedTimeLeft() ) await withTimeout( close, budget.derivedTimeLeft(), 'HTTP fallback browser close' ).catch( () => {} );
 	}
 	return result;
 }
@@ -235,7 +269,8 @@ async function renderRuntimeMembers(
 	if ( ! members.length ) return rendered;
 	const { attributeSourceDocuments, connectBrowser, createSourceContext, sourceContextOptions } = await import( '../browser-kit/index.js' );
 	const { runtimeMountObserved, runtimeMountSelector, transplantRuntimeMount } = await import( './transplant.js' );
-	const stageDeadline = Date.now() + ( input.runtimeRenderBudgetMs ?? RUNTIME_RENDER_LIMITS.budgetMs );
+	const stageDeadline = Math.min( input.routeBudget?.reservesDerived ? input.deadline ?? Infinity : Infinity,
+		Date.now() + ( input.runtimeRenderBudgetMs ?? RUNTIME_RENDER_LIMITS.budgetMs ) );
 	let browser: Promise< import('playwright').Browser > | undefined;
 	try {
 		await mapPool( members, RUNTIME_RENDER_LIMITS.concurrency, async member => {

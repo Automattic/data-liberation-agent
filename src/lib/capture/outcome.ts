@@ -10,7 +10,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { CaptureResult } from '../capture.js';
 import type { RouteDiagnostic } from '../capture-export-routes.js';
-import { budgetOmittedRoutes, missingRoutes } from '../capture-usability.js';
+import { budgetOmittedRoutes, missingRoutes, ROUTE_CAPTURE_SKIPPED_BUDGET } from '../capture-usability.js';
 import { pathWithin } from '../portable-assets.js';
 import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING } from '../route-budget.js';
 import { NON_DOCUMENT_URL } from '../screenshot/linked-frontier.js';
@@ -78,11 +78,18 @@ export function summarizeCapture( { outputDir }: Pick< CompletionConfig, 'output
 		...( derived?.diagnostics ?? [] ), ...underived, ...budgetHttp.diagnostics,
 	];
 	const absentSampledRoutes = new Set( diagnostics.filter( row => row.code === 'route_not_found' && sampledOut.has( normalizedUrl( row.url ) ) ).map( row => normalizedUrl( row.url ) ) );
+	const budgetSkips = pass.routeBudget?.reservesDerived ? new Set( diagnostics.filter( row => row.code === ROUTE_CAPTURE_SKIPPED_BUDGET ).map( row => normalizedUrl( row.url ) ) ) : undefined;
+	const reportedSkips = new Set< string >();
 	const captureDiagnostics = diagnostics.map( row => row.code === 'linked_page_budget_exhausted' ? { ...row, code: ROUTE_OMITTED_BY_BUDGET } : row )
 		.filter( row => {
+			if ( budgetSkips && row.code === ROUTE_CAPTURE_SKIPPED_BUDGET ) {
+				const key = normalizedUrl( row.url );
+				if ( derivedIdentities.has( key ) || aliasIdentities.has( key ) || reportedSkips.has( key ) ) return false;
+				reportedSkips.add( key );
+			}
 			if ( row.code !== ROUTE_OMITTED_BY_BUDGET && row.code !== ROUTE_OMITTED_BY_TEMPLATE_SAMPLING ) return true;
 			const identity = normalizedUrl( row.url );
-			if ( derivedIdentities.has( identity ) || aliasIdentities.has( identity ) || plan.imageViews?.get( row.url ) || absentSampledRoutes.has( identity ) || budgetRows.has( identity ) ) return false;
+			if ( derivedIdentities.has( identity ) || aliasIdentities.has( identity ) || plan.imageViews?.get( row.url ) || absentSampledRoutes.has( identity ) || budgetRows.has( identity ) || budgetSkips?.has( identity ) ) return false;
 			budgetRows.add( identity );
 			return true;
 		} );
@@ -91,17 +98,22 @@ export function summarizeCapture( { outputDir }: Pick< CompletionConfig, 'output
 }
 
 /** The run's counters, over the same route set `captured`, `skipped` and `failed` count. */
-function captureSummary( { screenshotResult }: BrowserPass, { derived, budgetHttp }: TemplateDerivation, captureDiagnostics: RouteDiagnostic[], governors: SourceRequestGovernors, blockedClient: CaptureOutcome['blockedClient'] ) {
+function captureSummary( { screenshotResult, routeBudget }: BrowserPass, { derived, budgetHttp }: TemplateDerivation, captureDiagnostics: RouteDiagnostic[], governors: SourceRequestGovernors, blockedClient: CaptureOutcome['blockedClient'] ) {
+	const browserSkips = routeBudget?.reservesDerived ? ( screenshotResult.routeDiagnostics ?? [] ).filter( row => row.code === ROUTE_CAPTURE_SKIPPED_BUDGET ) : [];
+	const budgetSkips = routeBudget?.reservesDerived ? captureDiagnostics.filter( row => row.code === ROUTE_CAPTURE_SKIPPED_BUDGET ) : [];
+	const inventory = new Set( routeBudget?.reservesDerived ? screenshotResult.urls.map( normalizedUrl ) : [] );
+	const recovered = new Set( [ ...derived?.summary.derivedUrls ?? [], ...derived?.summary.httpAcquiredUrls ?? [], ...budgetHttp.acquired ].map( normalizedUrl ) );
+	const lateRoutes = routeBudget?.reservesDerived ? new Set( [ ...recovered, ...budgetSkips.map( row => normalizedUrl( row.url ) ) ].filter( key => ! inventory.has( key ) ) ) : new Set();
 	return {
 		// Same route set `captured`, `skipped` and `failed` are counted over.
-		routesDiscovered: screenshotResult.urls.length - ( screenshotResult.routeDiagnostics ?? [] ).filter( row => row.code === ROUTE_OMITTED_BY_BUDGET ).length,
+		routesDiscovered: screenshotResult.urls.length - ( screenshotResult.routeDiagnostics ?? [] ).filter( row => row.code === ROUTE_OMITTED_BY_BUDGET && ( ! routeBudget?.reservesDerived || ! recovered.has( normalizedUrl( row.url ) ) ) ).length + lateRoutes.size,
 		routesCaptured: screenshotResult.captured + ( derived?.summary.derived ?? 0 ) + ( derived?.summary.httpAcquired ?? 0 ) + budgetHttp.acquired.length,
 		routesSkipped: screenshotResult.skipped,
 		routesPending: captureDiagnostics.filter(row => row.code === 'route_capture_pending').length,
 		sourceRequests: governors.stats(),
 		documentLoads: governors.documentLoads.summary( screenshotResult.urls ),
 		...(blockedClient ? { resumable: true, stopReason: blockedClient.code } : {}),
-		routesFailed: screenshotResult.failed,
+		routesFailed: screenshotResult.failed + budgetSkips.length - browserSkips.length,
 		routesOmitted: budgetOmittedRoutes( captureDiagnostics ).length,
 		...( derived ? { routesDerived: derived.summary.derived } : {} ),
 		durationMs: screenshotResult.durationMs,

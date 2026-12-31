@@ -1,3 +1,4 @@
+import { captureTimeBudgetWindow, RouteTimeBudget } from '../capture-time-budget.js';
 import { RouteSpellings } from '../url/route-scope.js';
 import { readMediaQueue } from '../media-queue.js';
 import { summarizeCapture } from '../capture/outcome.js';
@@ -17,10 +18,63 @@ import * as fetching from '../media-fetch/safe-fetch.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
 import { normalizedUrl } from '../url/route-key.js';
 import { TemplateClusterDeferral, templateFingerprint, TEMPLATE_GROUPING_LIMITS } from './index.js';
+import { rankTemplateClusterRoutes } from './decisions.js';
 import { INTERACTION_STATES_SCHEMA, TEMPLATE_GROUPS_SCHEMA } from '../diagnostics/schemas.js';
 import { captureRunConfig } from '../capture/config.js';
 import type { InteractionStatesReport } from '../screenshot/interaction-capture.js';
 import { popupComponents } from '../screenshot/component-states.js';
+
+describe( 'template derivation reserve', () => {
+	it.each( [
+		{ reserve: 5_000, now: 30_000, kept: [ 'member-a', 'member-b', 'member-z' ], skipped: [] },
+		{ reserve: 5_000, now: 44_000, kept: [ 'member-z' ], skipped: [ 'member-a', 'member-b' ] },
+		{ reserve: 5_000, now: 60_000, kept: [], skipped: [ 'member-a', 'member-b', 'member-z' ] },
+		{ reserve: undefined, now: 44_000, kept: [ 'member-a', 'member-b', 'member-z' ], skipped: [] },
+	] )( 'derives the ranked pages that fit ($reserve ms reserve at $now ms)', async ( { reserve, now, kept, skipped } ) => {
+		const parent = join( process.cwd(), '.tmp-test' );
+		mkdirSync( parent, { recursive: true } );
+		const outputDir = mkdtempSync( join( parent, 'derived-reserve-' ) );
+		mkdirSync( join( outputDir, 'screenshots' ) );
+		const at = ( id: string ) => `https://fixture.example/${ id }`;
+		const [ representative, verification ] = [ at( 'rep' ), at( 'verification' ) ];
+		const members = [ representative, verification, ...[ 'member-a', 'member-b', 'member-z' ].map( at ) ];
+		const page = ( url: string ) => `<html><head><title>Fixture</title></head><body><article id="post"><h1>${ new URL( url ).pathname }</h1><p>Complete post content.</p></article></body></html>`;
+		const startedAt = Date.now() - now;
+		const routeBudget = new RouteTimeBudget( captureTimeBudgetWindow( startedAt, 60_000, reserve ), representative, () => startedAt + now );
+		const entries = Object.fromEntries( [ representative, verification ].map( ( url, i ) => {
+			routeBudget.start( url );
+			routeBudget.finish( url );
+			writeFileSync( join( outputDir, `screenshots/${ i }.html` ), page( url ) );
+			return [ url, { slug: `post-${ i }`, html: `screenshots/${ i }.html`, capturedAt: new Date().toISOString() } ];
+		} ) );
+		writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries } ) );
+		const fetch = vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async url => ( {
+			body: Buffer.from( page( String( url ) ) ), status: 200, finalUrl: String( url ), headers: new Headers( { 'content-type': 'text/html' } ),
+		} ) );
+		const group = { id: 't1', ...templateFingerprint( page( representative ), representative ), representative, size: 5, members };
+		try {
+			const result = await deriveTemplateClusterMembers( {
+				sourceUrl: representative, outputDir, frontierUrls: [], governors: new SourceRequestGovernors(), routeBudget,
+				rankRoutes: urls => rankTemplateClusterRoutes( urls, representative, [ group ], new Set( [ at( 'member-z' ) ] ) ),
+				report: {
+					schema: TEMPLATE_GROUPS_SCHEMA, sourceUrl: representative, fingerprint: { version: 1, maxSkeletonDepth: 8 },
+					limits: { ...TEMPLATE_GROUPING_LIMITS }, throttle: { events: 0 }, unfingerprinted: [],
+					coverage: { routes: 5, fingerprinted: 5, unfingerprinted: 0, groups: 1, singletons: 0 },
+					groups: [ group ],
+				},
+			} );
+			expect( result.summary.derivedUrls ).toEqual( kept.map( at ) );
+			const skips = result.diagnostics.filter( row => row.code === 'route_capture_skipped_budget' );
+			expect( skips.map( row => row.url ).sort() ).toEqual( skipped.map( at ) );
+			expect( skips.every( row => row.unit === 'route' ) ).toBe( true );
+			const requests = fetch.mock.calls.map( ( [ url ] ) => String( url ) );
+			for ( const id of skipped ) expect( requests ).not.toContain( at( id ) );
+		} finally {
+			fetch.mockRestore();
+			rmSync( outputDir, { recursive: true, force: true } );
+		}
+	} );
+} );
 
 describe( 'failed template cluster HTTP fallback', () => {
 	// One Chromium pass, no full route capture/fluid sweep (~3s).

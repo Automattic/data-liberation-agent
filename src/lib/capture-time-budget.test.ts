@@ -67,6 +67,35 @@ describe( 'RouteTimeBudget', () => {
 		expect( budget.admits( entrypoint ) ).toBe( true );
 	} );
 
+	it( 'caps the reserve of a huge deferred cluster without ignoring it', () => {
+		const entry = 'https://example.test/';
+		let now = 1_000;
+		const budget = new RouteTimeBudget( captureTimeBudgetWindow( 0, 60_000, 5_000 ), entry, () => now );
+		budget.start( entry );
+		for ( let i = 0; i < 500; i++ ) budget.holdDerived( `${ entry }member-${ i }` );
+		const next = `${ entry }standalone`;
+		expect( budget.admits( next ) ).toBe( true );
+		now = 25_001;
+		expect( budget.admits( next ) ).toBe( false );
+	} );
+
+	it( 'transfers a deferred member’s reserve when the browser starts it', () => {
+		const entry = 'https://example.test/';
+		const member = `${ entry }member/`;
+		const next = `${ entry }standalone`;
+		let now = 29_999;
+		const budget = new RouteTimeBudget( captureTimeBudgetWindow( 0, 60_000, 5_000 ), entry, () => now );
+		budget.start( entry );
+		budget.holdDerived( member );
+		budget.holdDerived( member.slice( 0, -1 ) );
+		expect( budget.admits( member ) ).toBe( true );
+		budget.start( member );
+		expect( budget.admits( next ) ).toBe( true );
+		now++;
+		expect( budget.admits( next ) ).toBe( false );
+		expect( budget.derivedDeadline() ).toBe( 50_000 );
+	} );
+
 	it( 'reserves only new checkpoint routes while retaining projection and asset-tail checks', () => {
 		const entrypoint = 'https://example.test/';
 		let assets = { queuedMs: 0, perRouteMs: 0 };

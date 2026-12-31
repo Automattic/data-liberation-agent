@@ -27,6 +27,7 @@ import type { EntrySource } from './entry-source.js';
 import { linkedRouteHooks } from './linked-routes.js';
 import type { CaptureProgressClock } from './progress.js';
 import type { RoutePlan } from './route-plan.js';
+import type { RouteTimeBudget } from '../capture-time-budget.js';
 
 export type ReferenceCollector = ReturnType< typeof import('../fidelity/reference.js').createReferenceCollector >;
 export type TemplateClusterDeferral = import('../template-grouping/deferral.js').TemplateClusterDeferral;
@@ -38,6 +39,7 @@ export interface BrowserPass {
 	screenshotResult: ScreenshotResult;
 	reference: ReferenceCollector;
 	deferral?: TemplateClusterDeferral;
+	routeBudget?: RouteTimeBudget;
 	/** Structured-content product images, verified with page images. */
 	catalogImages: string[];
 	imageAcquisition?: ImageAcquisition;
@@ -98,12 +100,14 @@ async function adapterPageOptions( adapter: PlatformAdapter ) {
 	};
 }
 
-async function openTemplateDeferral( config: BrowserPassConfig, source: EntrySource, plan: RoutePlan, governors: SourceRequestGovernors, contract: DerivationContract ): Promise< TemplateClusterDeferral | undefined > {
+async function openTemplateDeferral( config: BrowserPassConfig, source: EntrySource, plan: RoutePlan, governors: SourceRequestGovernors, contract: DerivationContract, budget?: () => RouteTimeBudget | undefined ): Promise< TemplateClusterDeferral | undefined > {
 	if ( ! config.templateClusters || ! plan.templateGrouping?.report ) return undefined;
 	const { TemplateClusterDeferral } = await import( '../template-grouping/deferral.js' );
 	return new TemplateClusterDeferral( {
 		sourceUrl: source.sourceUrl, outputDir: config.outputDir, routeScope: source.routeScope, governors,
 		...contract,
+		onDeferred: budget && ( url => budget()?.holdDerived( url ) ),
+		reserveDeadline: budget && ( () => budget()?.deferralDeadline() ),
 		// Light renders stop with the capture window, or the default one without a time budget.
 		deadline: config.timeBudget?.abandonAt ?? config.startedAt + DEFAULT_CAPTURE_TIME_BUDGET_MS,
 	}, () => plan.clusterRankingGroups );
@@ -150,7 +154,10 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 	assetQueue.enqueueCatalog( sourceUrl, catalogImages );
 	const contract = derivationContract( adapter );
 	// Verified clusters' members leave the browser pass for derivation (#784).
-	const deferral = await openTemplateDeferral( config, source, plan, governors, contract );
+	let routeBudget: RouteTimeBudget | undefined;
+	const reservesDerived = ( timeBudget?.routeReserveMs ?? 0 ) > 0;
+	const deferral = await openTemplateDeferral( config, source, plan, governors, contract,
+		reservesDerived && config.routeLimit !== 'templates' ? () => routeBudget : undefined );
 	const screenshotResult = await captureScreenshots( {
 		governors, maxTotalBytes: config.maxTotalBytes, urls: plan.urls, routeScope, routeSpellings: plan.spellings, outputDir, primaryUrl: sourceUrl,
 		runtimePaths: adapter.runtimePaths, sourceTelemetry: adapter.sourceTelemetry,
@@ -200,6 +207,10 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 		...( liberation?.responsiveImages ? { collectResponsiveImages: liberation.responsiveImages.bind( liberation ) } : {} ),
 		publicUrlsOnly: true,
 		...( timeBudget ? { timeBudget: { ...timeBudget, assetBacklog: () => assetQueue.backlog() } } : {} ),
+		...( reservesDerived ? {
+			onRouteBudget: ( budget: RouteTimeBudget ) => { routeBudget = budget; },
+			acquireFrontierOmissions: Boolean( adapter.acquisition ),
+		} : {} ),
 		...( config.routeDeadlineMs !== undefined ? { routeDeadlineMs: config.routeDeadlineMs } : {} ),
 		onProgress: ( current, total, url ) => progress.emit( { phase: 'capturing', current, total, url } ),
 		onRouteCaptured: ( url, documents, stored, interactions, profiles ) => {
@@ -223,5 +234,5 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 	process.stderr.write(
 		`[timing] browser-capture ${ screenshotResult.durationMs }ms (${ screenshotResult.captured } captured, ${ screenshotResult.failed } failed)\n`
 	);
-	return { screenshotResult, reference, deferral, catalogImages, catalogImagesOmitted, imageAcquisition, derivationContract: contract };
+	return { screenshotResult, reference, deferral, routeBudget, catalogImages, catalogImagesOmitted, imageAcquisition, derivationContract: contract };
 }

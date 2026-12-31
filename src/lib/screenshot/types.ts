@@ -63,6 +63,10 @@ export interface RouteInventoryConfig {
 	 * `route_capture_skipped_budget` and counted in `failed`. Default: none.
 	 */
 	timeBudget?: import('../capture-time-budget.js').CaptureTimeBudgetWindow;
+	/** Share the browser's admission ledger with post-capture stages. */
+	onRouteBudget?: ( budget: import('../capture-time-budget.js').RouteTimeBudget ) => void;
+	/** The adapter will try to acquire frontier omissions over HTTP. */
+	acquireFrontierOmissions?: boolean;
 	/**
 	 * Per-route deadline in milliseconds: a route that exceeds it is abandoned,
 	 * its contexts closed, and it records `route_capture_timeout` -- or, when a
