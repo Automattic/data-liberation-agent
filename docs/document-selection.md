@@ -165,10 +165,13 @@ component one tree cannot serve ships once per device and the rest stays shared:
 - a component whose per-device class sizes a button it directly holds.
 
 Such a component is stored once after all when every device can be shown to keep
-its look (`src/lib/device-copy-merge.ts`). One case needs no layout of its own:
+its look (`src/lib/device-copy-merge.ts`). Two cases need no layout of their own:
 
 - one image file each device states another size for, where its rules give the
-  box, or files that hold the same whole picture at one size.
+  box, or files that hold the same whole picture at one size;
+- the items of a flex container that a device lists in another order. They keep
+  the default's order in the document and state the device's with `order`, so on
+  that device the reading and focus order is the default's.
 
 Inside a header or footer that every device identifies, a component splits only
 at an authored `id` or at the header or footer itself. Other identifying

@@ -2,6 +2,7 @@ import * as cheerio from 'cheerio';
 import type { AnyNode, Element } from 'domhandler';
 import { mediaFamily, namedRenditionSize } from './capture-export-collection.js';
 import { cascadedValue, deviceStyles, restoredCascade, type ComparedElement, type DeviceStyles } from './device-cascade.js';
+import { inDefaultOrder } from './device-item-order.js';
 import { isElementNode } from './html-nodes.js';
 import { positionalSelectorPath } from './positional-selector.js';
 import type { LinkedStylesheetReader } from './responsive-stylesheets.js';
@@ -496,20 +497,33 @@ export function mergeDeviceCopies( base: cheerio.CheerioAPI, id: string, default
 	// An image can differ in what each device requested alone; nothing else that is one piece of content can.
 	if ( ! component || ! own || ( ATOMIC.has( component.tagName ) && component.tagName !== 'img' ) ) return undefined;
 	const used = new Set( base( '[id]' ).toArray().map( node => node.attribs.id ) );
-	let joining = devices.filter( key => sources( key ) && find( sources( key )!.$ ) );
-	while ( joining.length && [ ...required ].every( key => joining.includes( key ) ) ) {
-		let current: string | undefined;
-		try {
-			const union = new ComponentUnion( base, component, defaultKey, own, sources );
-			for ( current of joining ) union.add( current, find( sources( current )!.$ )! );
-			current = undefined;
-			return { ...union.finish( value => used.has( value ) ), devices: joining };
-		} catch ( error ) {
-			if ( ! ( error instanceof Unmergeable ) ) throw error; // failure-class: programmer
-			const device = current ?? error.device!;
-			if ( device === defaultKey ) return undefined;
-			joining = joining.filter( key => key !== device );
+	const available = devices.filter( key => sources( key ) && find( sources( key )!.$ ) );
+	const merge = ( read: DeviceSources ): MergedCopies | undefined => {
+		let joining = available;
+		while ( joining.length && [ ...required ].every( key => joining.includes( key ) ) ) {
+			let current: string | undefined;
+			try {
+				const union = new ComponentUnion( base, component, defaultKey, own, read );
+				for ( current of joining ) union.add( current, find( read( current )!.$ )! );
+				current = undefined;
+				return { ...union.finish( value => used.has( value ) ), devices: joining };
+			} catch ( error ) {
+				if ( ! ( error instanceof Unmergeable ) ) throw error; // failure-class: programmer
+				const device = current ?? error.device!;
+				if ( device === defaultKey ) return undefined;
+				joining = joining.filter( key => key !== device );
+			}
 		}
-	}
-	return undefined;
+		return undefined;
+	};
+	const merged = merge( sources );
+	const ordered = new Map( available.flatMap( key => {
+		const source = inDefaultOrder( own, sources( key )!, find( sources( key )!.$ )! );
+		return source ? [ [ key, source ] as const ] : [];
+	} ) );
+	if ( ! ordered.size ) return merged;
+	// Items in another order can also be other content; one order then stores nothing less.
+	const reordered = merge( key => ordered.get( key ) ?? sources( key ) );
+	const stored = ( copies: MergedCopies ) => cheerio.load( copies.html, null, false )( '*' ).length;
+	return ! merged || ( reordered && reordered.devices.length >= merged.devices.length && stored( reordered ) < stored( merged ) ) ? reordered : merged;
 }

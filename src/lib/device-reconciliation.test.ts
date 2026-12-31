@@ -307,6 +307,33 @@ describe( 'device component reconciliation', () => {
 	} );
 
 	it.each( [
+		[ 'once when the phone lists them row by row in a flex container', '.list{display:flex}', 2 ],
+		[ 'per device when the list is not a flex container', '.list{display:block}', 3 ],
+		[ 'per device when the list is a flex container at some widths only', '@media (min-width:300px){.list{display:flex}}', 3 ],
+		[ 'per device when the source orders the cards itself', '.list{display:flex}.card{order:1}', 3 ],
+		[ 'per device when a rule under a condition reads their position', '.list{display:flex}.list > .card:nth-child(2):hover{color:red}', 4 ],
+	] )( 'stores cards the desktop lists column by column %s', ( _case, css, stored ) => {
+		const card = ( name: string ) => `<div class="card"><p id="${ name }">${ name }</p></div>`;
+		const desktop = `<div id="menu"><div class="list"><div class="column">${ card( 'bread' ) }${ card( 'cake' ) }</div><div class="column">${ card( 'tea' ) }${ card( 'milk' ) }</div></div></div>`;
+		const tablet = `<div id="menu"><div class="list">${ card( 'bread' ) }${ card( 'tea' ) }${ card( 'cake' ) }${ card( 'milk' ) }</div></div>`;
+		const { body } = reconcileDeviceDocuments( { desktop: document( desktop ), tablet: document( tablet ) }, selection, () => css );
+		expect( cheerio.load( body )( 'p[id^="tea"],p[id^="cake"]' ) ).toHaveLength( stored );
+		expect( shownOn( body, 'desktop' )( '#menu' ).prop( 'outerHTML' ) ).toBe( desktop );
+		if ( stored > 2 ) return;
+		// The phone places each card where its own document has it.
+		expect( shownOn( body, 'tablet' )( '.card' ).toArray().map( node => [ cheerio.load( node ).text(), node.attribs.style ] ) )
+			.toEqual( [ [ 'bread', 'order:0' ], [ 'cake', 'order:2' ], [ 'tea', 'order:1' ], [ 'milk', 'order:3' ] ] );
+	} );
+
+	it( 'keeps the order of a flex container where another one would store more', () => {
+		// An empty slot moves with the first card on the phone, so ordering the cards by it parts texts that match in place.
+		const list = ( container: string, ...cards: string[] ) => document( `<div id="menu" class="${ container }"><div class="list">${ cards.map( card => `<div class="card">${ card }</div>` ).join( '' ) }</div></div>` );
+		const [ bread, cake, milk ] = [ 'bread', 'cake', 'milk' ].map( name => `<p id="${ name }">${ name }</p>` ) as [ string, string, string ], slot = '<div id="slot"></div>', top = '<div id="top"></div>';
+		const { body } = reconcileDeviceDocuments( { desktop: list( 'wide', slot + bread + cake + top, milk ), tablet: list( 'narrow', top + bread, cake, slot + milk ) }, selection, () => '.list{display:flex}' );
+		expect( cheerio.load( body )( 'p' ) ).toHaveLength( 4 );
+	} );
+
+	it.each( [
 		[ 'once when the phone stacks the two columns', {}, 1 ],
 		[ 'per device when the phone\'s first column has a height of its own', { 'min-height': '200px' }, 2 ],
 	] )( 'stores a heading that ends one column on a phone and opens the next on a desktop %s', ( _case, firstColumn, copies ) => {
