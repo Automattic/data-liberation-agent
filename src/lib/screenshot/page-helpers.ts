@@ -356,9 +356,9 @@ export async function waitForStable(
 ): Promise<void> {
   // Navigation already awaited `load` within its own budget; a subresource
   // that is still pending must not fail the route here either.
-  await page.waitForLoadState('load', { timeout: 5_000 }).catch(orElse( undefined ));
+  await page.waitForLoadState('load', { timeout: SOURCE_DEADLINES.loadMs }).catch(orElse( undefined ));
   const [, outcome] = await Promise.all([
-    waitForNetworkQuiet(page, 'network-quiet'),
+    waitForNetworkQuiet(page, 'network-quiet', { timeoutMs: SOURCE_DEADLINES.loadMs }),
     settleDocument(page, 'stable', { quietMs: 500, timeoutMs: domTimeoutMs, media: true }),
   ]);
   if (outcome.pendingMedia?.length) onPendingMedia?.(outcome.pendingMedia);
@@ -973,6 +973,79 @@ export function isTelemetryRequest( page: Page, request: Request ): boolean {
 /** The page's scripts still in flight. Code behind one has not run, so what it renders is not on the page. */
 export function pendingScripts( page: Page ): string[] {
   return [ ...trafficLedgers.get( page )?.renderActive.keys() ?? [] ].filter( request => request.resourceType() === 'script' ).map( request => recordedRequestUrl( request.url() ) );
+}
+
+/** Continuous time a page must sit idle, with nothing of its own in flight, before an unfinished load stops counting. */
+const IDLE_LOAD_MS = 1_500;
+
+/**
+ * Wait for a page that is still building itself after [[waitForStable]] spent
+ * its bounds: a script that runs late can place the content, correct it and
+ * only then ask for a picture, with gaps between those steps that look quiet.
+ *
+ * `finishes` says another load of this source reached its `load` event, and
+ * `shown` holds the pictures that load displayed. Only then is an unfinished
+ * load worth waiting for, and only while the page itself is why: one of its
+ * scripts, styles, fonts or script-made pictures is in flight, or its main
+ * thread is too busy to sit idle. Media, images in the document and frames have
+ * their own checks, so a page they keep loading does not wait here. A picture in
+ * `shown` that is requested but not in the document yet is waited for always.
+ *
+ * Returns what is still outstanding at the bound, or undefined once the page is
+ * done. A page that had already loaded costs one read.
+ */
+export async function waitForLateLoad( page: Page, finishes: boolean, shown: ReadonlySet< string >, timeoutMs: number = SOURCE_DEADLINES.lateLoadMs ): Promise< string | undefined > {
+  const ledger = trafficLedgers.get( page );
+  if ( ! ledger ) return undefined;
+  const started = Date.now();
+  const clock = readinessClock( timeoutMs, () => [ ...ledger.renderActive.keys() ].some( sourceRequestHeld ), ledger.activeTime );
+  let waited = false;
+  let idleSince: number | undefined;
+  let outstanding: string | undefined;
+  for ( ;; ) {
+    // A timer that comes back late ran behind the page's own work.
+    const state = await withEvaluateTimeout( page.evaluate( async ( sampleMs ) => {
+      const from = performance.now();
+      if ( sampleMs ) await new Promise( resolve => setTimeout( resolve, sampleMs ) );
+      const [ navigation ] = performance.getEntriesByType( 'navigation' ) as PerformanceNavigationTiming[];
+      return {
+        loaded: document.readyState === 'complete',
+        // Its reactions to `load` had no quiet period of their own yet.
+        justLoaded: Boolean( navigation?.loadEventEnd ) && performance.now() - navigation.loadEventEnd < 500,
+        busy: performance.now() - from - sampleMs > 100,
+        media: [ ...document.querySelectorAll( 'video,audio' ) ].some( media => ( media as HTMLMediaElement ).networkState === 2 && ( media as HTMLMediaElement ).readyState < 2 ),
+        // currentSrc stays empty until bytes arrive, so list every URL such an image may have requested.
+        images: [ ...document.images ].flatMap( image => image.complete ? [] : [ image.currentSrc, image.src,
+          ...[ image, ...image.closest( 'picture' )?.querySelectorAll( 'source' ) ?? [] ].flatMap( element => [ ...element.srcset.matchAll( /(?:^|,)\s*([^\s,]\S*[^\s,]|[^\s,])/g ) ].map( match => URL.parse( match[ 1 ], document.baseURI )?.href ?? '' ) ) ] ),
+      };
+    }, waited ? 100 : 0 ), Math.max( 1_000, clock.remaining() ) ).catch( orElse( null ) );
+    const inDocument = new Set( state?.images );
+    const own = [ ...ledger.renderActive.keys() ].filter( request => {
+      if ( ! [ 'script', 'stylesheet', 'font', 'image' ].includes( request.resourceType() ) || inDocument.has( request.url() ) ) return false;
+      try { return request.frame() === page.mainFrame(); } catch { return false; }
+    } );
+    const missing = own.find( request => shown.has( request.url() ) );
+    // Nothing answered: the main thread was busy for the whole read.
+    const busy = ! state || state.busy;
+    if ( own.length || busy ) idleSince = undefined;
+    else idleSince ??= Date.now();
+    const building = finishes && ! state?.loaded && ! state?.media &&
+      ( own.length > 0 || ( ! ledger.renderActive.size && ! ledger.pendingMedia.size && ( idleSince === undefined || Date.now() - idleSince < IDLE_LOAD_MS ) ) );
+    if ( ! missing && ! building ) {
+      waited ||= state?.justLoaded === true;
+      break;
+    }
+    waited = true;
+    if ( clock.expired() ) {
+      // A script or picture another load did not show can be a tracker that never answers.
+      outstanding = missing ? recordedRequestUrl( missing.url() ) : own.length ? undefined : 'scripts still running';
+      break;
+    }
+  }
+  if ( ! waited ) return undefined;
+  if ( ! outstanding ) await settleDocument( page, 'late-layout', { quietMs: 500, timeoutMs: 5_000 } );
+  readinessSinks.get( page )?.( 'late-load', { reason: outstanding ? 'deadline' : 'quiet', ms: Date.now() - started } );
+  return outstanding;
 }
 
 /** Give in-flight data reads one last bounded chance to populate form choices. */

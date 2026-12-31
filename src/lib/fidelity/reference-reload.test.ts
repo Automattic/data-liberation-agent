@@ -9,6 +9,7 @@ import { exportWebsiteCapture } from '../capture-export.js';
 import { observeViewportEntrances, stampViewportEntrances } from '../viewport-entrances.js';
 import { checkFidelity } from './check.js';
 import { createReferenceCollector, readFrozenObservation, type FidelityReference } from './reference.js';
+import { reportReadiness, waitForLateLoad } from '../screenshot/page-helpers.js';
 import { useShortSourceDeadlines } from '../../../test/settle-windows.js';
 
 const REFERENCE_TIMING_PREFIX = '[timing] reference-views ';
@@ -55,6 +56,77 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			rmSync( directory, { recursive: true, force: true } );
 		}
 	}, 30_000 );
+
+	// Two reference views (~15s): the page places its layer where 1440px has it,
+	// then shows a picture its script requests and corrects the layer. Load and
+	// network waits are cut short, as a busy machine's delays outlast them.
+	it( 'waits for a layout the page corrects late, and never admits a view still waiting for a captured picture', async ({ serve, newContext }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const logo = PNG.sync.write( new PNG( { width: 36, height: 36 } ) );
+		let answerLogo: ( ( send: () => void ) => void ) = send => send();
+		let documents = 0;
+		const { origin } = await serve( ( request, response ) => {
+			if ( request.url === '/logo.png' ) { answerLogo( () => response.setHeader( 'content-type', 'image/png' ).end( logo ) ); return; }
+			documents++;
+			response.setHeader( 'content-type', 'text/html' );
+			response.end( `<!doctype html><title>Late</title><style>body{margin:0}#layer{position:absolute;top:80px}</style><header></header><div id="layer" style="transform:translate(67px,0px)">Neutral text</div>
+				<script>const logo = new Image(); logo.onload = () => { document.querySelector( 'header' ).append( logo );
+				setTimeout( () => { document.querySelector( '#layer' ).style.transform = \`translate(\${ innerWidth === 768 ? 30 : 67 }px,0px)\`; }, 150 ); }; logo.src = '/logo.png';</script>` );
+		} );
+		const url = `${ origin }/`;
+		const observe = async ( lateLoadMs: number, answer: typeof answerLogo ) => {
+			useShortSourceDeadlines( { loadMs: 300, lateLoadMs } );
+			const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-late-layout-' ) );
+			const context = await newContext();
+			try {
+				answerLogo = send => send();
+				const capturePage = await context.newPage();
+				await capturePage.goto( url );
+				answerLogo = answer;
+				documents = 0;
+				const collector = createReferenceCollector( directory, url, [ url ] );
+				await collector.observe( capturePage, url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 768 ] } );
+				const receipt = join( directory, 'receipt.json' );
+				writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+				const entry = ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries[ 0 ];
+				return { entry, documents, left: entry.readiness.ready && readFrozenObservation( directory, entry ).observation.typography?.map( text => text.left ),
+					html: entry.document && load( readFileSync( join( directory, entry.document.path ), 'utf8' ) ) };
+			} finally {
+				await context.close();
+				rmSync( directory, { recursive: true, force: true } );
+			}
+		};
+		const late = await observe( 10_000, send => { setTimeout( send, 5_000 ); } );
+		expect( late.entry.readiness.reasons ).toEqual( [] );
+		expect( late.left ).toEqual( [ 30 ] );
+		expect( late.html!( 'header img' ) ).toHaveLength( 1 );
+		expect( late.documents ).toBeLessThanOrEqual( 1 );
+
+		const never = await observe( 800, () => {} );
+		expect( never.entry.readiness ).toMatchObject( { ready: false, reasons: [ `Error: source page still loading: ${ origin }/logo.png` ] } );
+		expect( [ never.entry.document, never.entry.screenshot ] ).toEqual( [ undefined, undefined ] );
+	}, 60_000 );
+
+	// One page (~2s): loads that the page's own layout does not wait for cost nothing here.
+	it( 'does not wait for a load held open by media, a frame or a picture nobody showed', async ({ serve, newPage }) => {
+		const { origin } = await serve( ( request, response ) => {
+			if ( request.url !== '/' && request.url !== '/plain' ) { response.writeHead( 200, { 'content-type': request.url === '/clip.mp4' ? 'video/mp4' : 'image/png' } ).flushHeaders(); return; }
+			response.setHeader( 'content-type', 'text/html' );
+			response.end( request.url === '/plain' ? '<p>Plain</p>' : '<video src="/clip.mp4" autoplay muted></video><img src="/hidden.png" srcset="/hidden-2x.png 1x" style="display:none"><p>Text</p>' );
+		} );
+		const page = await newPage();
+		const waits: string[] = [];
+		reportReadiness( page, wait => { waits.push( wait ); } );
+		await page.goto( `${ origin }/`, { waitUntil: 'domcontentloaded' } );
+		await page.waitForFunction( () => document.querySelector( 'video' )!.networkState === 2 );
+		expect( await waitForLateLoad( page, true, new Set() ) ).toBeUndefined();
+		await page.evaluate( () => { document.querySelector( 'video' )!.remove(); new Image().src = '/tracker.png'; } );
+		expect( await waitForLateLoad( page, false, new Set() ) ).toBeUndefined();
+		await page.goto( `${ origin }/plain` );
+		await page.waitForTimeout( 600 );
+		expect( await waitForLateLoad( page, true, new Set() ) ).toBeUndefined();
+		expect( waits ).toEqual( [] );
+	}, 20_000 );
 
 	// One reference cell (~5s): the capture page's preparation is read once and
 	// handed to every width that re-prepares the document (#822).

@@ -18,7 +18,7 @@ import { isRouteDrift, navigationDocumentUrl, matchClientErrorShell } from '../s
 import { readPageWithContentFrames } from '../screenshot/content-frames.js';
 import type { ProfileDiagnostic } from '../screenshot/manifest-queue.js';
 import { applyCaptureRemovals } from '../screenshot/apply-removals.js';
-import { dismissOverlays, installImageReachability, pendingScripts, stalledEmbeds, triggerLazyLoad, reportReadiness, reportReadinessPart, settleDocument, waitForImages, withEvaluateTimeout, type TelemetryRequest } from '../screenshot/page-helpers.js';
+import { dismissOverlays, installImageReachability, pendingScripts, stalledEmbeds, triggerLazyLoad, waitForLateLoad, reportReadiness, reportReadinessPart, settleDocument, waitForImages, withEvaluateTimeout, type TelemetryRequest } from '../screenshot/page-helpers.js';
 import { closeOpenedFixedSurfaces, closePassingSurfaceParts, INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialScrollClasses, observeAuthoredClasses, reopenFixedSurfaces } from '../screenshot/initial-document.js';
 import { createPhaseLedger, routePhaseBreakdown, type PhaseLedger } from '../screenshot/phase-ledger.js';
 import { observeViewportWork } from '../screenshot/viewport-work.js';
@@ -64,6 +64,8 @@ const SOURCE_EMBED_STALLED = 'source embed still loading';
 const SOURCE_ENTRANCES_UNWATCHED = 'source entrances held and nothing plays them';
 const SOURCE_WIDGET_UNFINISHED = 'source widget still loading';
 const SOURCE_TEXT_ABSENT = 'source view lacks most of the captured text';
+/** The page never finished building itself in this load: its scripts still ran, or a picture capture shows was still coming. */
+const SOURCE_PAGE_UNFINISHED = 'source page still loading';
 /** An autoplay video the source shows never began in this load, or its first frame never came. */
 const SOURCE_VIDEO_UNREADY = 'source video still loading';
 const SOURCE_UNSETTLED = 'source document did not settle';
@@ -270,7 +272,8 @@ function evaluateTimedOut( entry: ReferenceEntry ): boolean {
  */
 function loadDependent( entry: ReferenceEntry ): boolean {
 	return ! entry.readiness.ready && ( evaluateTimedOut( entry ) || navigationTimedOut( entry ) ||
-		entry.readiness.reasons.some( reason => reason === REFERENCE_BUDGET_EXCEEDED || reason === SOURCE_UNSETTLED || reason.startsWith( SOURCE_VIDEO_UNREADY ) ) );
+		entry.readiness.reasons.some( reason => reason === REFERENCE_BUDGET_EXCEEDED || reason === SOURCE_UNSETTLED || reason.startsWith( SOURCE_VIDEO_UNREADY ) ||
+			reason.startsWith( `Error: ${ SOURCE_PAGE_UNFINISHED }` ) || reason === `Error: ${ SOURCE_TEXT_ABSENT }` ) );
 }
 
 /** One profile's observation of one route, replayable without the page capture used. */
@@ -455,11 +458,11 @@ const LATE_TEXT_SWEEPS = 2;
 const LATE_TEXT_TIMEOUT_MS = 3_000;
 const MISSING_TEXT_SAMPLES_PER_VIEW = 3;
 
-/** In-page: the URLs of the pictures that loaded, leaving out icons and tracking pixels. */
-function paintedImageUrls(): string[] {
+/** In-page: the URLs of the pictures that loaded, by default leaving out icons and tracking pixels. */
+function paintedImageUrls( minimum = 50 ): string[] {
 	return [ ...document.images ].filter( image => {
 		const rect = image.getBoundingClientRect();
-		return image.complete && image.naturalWidth > 0 && rect.width > 50 && rect.height > 50;
+		return image.complete && image.naturalWidth > 0 && rect.width > minimum && rect.height > minimum;
 	} ).map( image => image.currentSrc );
 }
 
@@ -502,11 +505,12 @@ function documentTexts( capturePaths: boolean ): { texts: string[]; paths: strin
  * a script of the page is still in flight: then this load is not the whole
  * page, and with `refuseStalled` it is refused.
  *
- * Returns whether this load is short of most of the text: an application can
- * answer one load with its own error page, at the right address and with a 200.
- * That text stays expected until `acceptAbsent` says another load lacked it too.
+ * Returns the missing text when this load is short of most of it: an application
+ * can answer one load with its own error page, at the right address and with a
+ * 200. That text stays expected until another load, whose missing text is
+ * `absentBefore`, lacked it too.
  */
-async function loadCapturedText( page: Page, expected: Set< string >, paths: ReadonlyMap< string, string >, refuseStalled: boolean, acceptAbsent: boolean, timing: ViewTiming ): Promise< boolean > {
+async function loadCapturedText( page: Page, expected: Set< string >, paths: ReadonlyMap< string, string >, refuseStalled: boolean, absentBefore: ReadonlySet< string > | undefined, timing: ViewTiming ): Promise< string[] | undefined > {
 	const length = ( texts: Iterable< string > ) => [ ...texts ].reduce( ( total, text ) => total + text.length, 0 );
 	const sampled = new Map< string, MissingTextSample >();
 	const absent = async ( afterSweep?: number ) => {
@@ -536,8 +540,8 @@ async function loadCapturedText( page: Page, expected: Set< string >, paths: Rea
 	const stalled = missing.length && refuseStalled ? pendingScripts( page ) : [];
 	if ( stalled.length ) throw new Error( `${ SOURCE_SCRIPT_STALLED }: ${ stalled.join( ', ' ) }` );
 	const mostlyAbsent = length( missing ) * 2 > length( expected );
-	if ( ! mostlyAbsent || acceptAbsent ) for ( const text of missing ) expected.delete( text );
-	return mostlyAbsent;
+	for ( const text of missing ) if ( ! mostlyAbsent || absentBefore?.has( text ) ) expected.delete( text );
+	return mostlyAbsent ? missing : undefined;
 }
 
 /** A single capture invocation owns this collector. Resume never invents evidence for skipped sessions. */
@@ -655,8 +659,10 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 	const alwaysUnfinishedWidgets = new Set<string>();
 	/** Cells already loaded once more for an unfinished platform widget. */
 	const widgetRetried = new WeakSet<ReferenceCell>();
-	/** Cells already loaded once more because most of the captured text was absent. */
-	const textRetried = new WeakSet<ReferenceCell>();
+	/** Cells loaded once more because most of the captured text was absent, with the text every load so far lacked. */
+	const absentText = new WeakMap<ReferenceCell, Set<string>>();
+	/** Cells whose second load lacked text the first one had. */
+	const textLost = new WeakSet<ReferenceCell>();
 	const videoRetried = new WeakSet<ReferenceCell>();
 	const describeFailedFace = ( face: FailedFace ): string =>
 		`source font did not load${ loadsElsewhere( face ) ? ' although this capture loaded it elsewhere' : '' }: ${ face.label }${ face.urls.length ? ` (${ face.urls.join( ', ' ) })` : '' }`;
@@ -828,7 +834,10 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 				// the capture page, so each width confirms it instead of redoing it.
 				const { texts, paths } = await withEvaluateTimeout( page.evaluate( documentTexts, true ), 5_000 ).catch( orElse( { texts: [], paths: [] } ) );
 				const capturedText = new Set( texts );
-				for ( const image of await withEvaluateTimeout( page.evaluate( paintedImageUrls ), 5_000 ).catch( orElse( [] ) ) ) paintedImages.add( image );
+				for ( const image of await withEvaluateTimeout( page.evaluate( paintedImageUrls, undefined ), 5_000 ).catch( orElse( [] ) ) ) paintedImages.add( image );
+				// Whether this source finishes loading at all, and every picture it then shows, icons too.
+				const sourceFinishes = await withEvaluateTimeout( page.evaluate( () => document.readyState === 'complete' ), 5_000 ).catch( orElse( false ) );
+				const shownImages = new Set( await withEvaluateTimeout( page.evaluate( paintedImageUrls, 1 ), 5_000 ).catch( orElse( [] ) ) );
 				const capturedTextPaths = new Map( texts.map( ( text, index ) => [ text, paths[ index ]! ] ) );
 				const preparation = options.readPreparation ? await options.readPreparation( page ).catch( orElse( undefined ) ) : undefined;
 				if ( stopped ) return;
@@ -1050,9 +1059,14 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						const unfinished = new Set<string>();
 						const observation = await observePage( referencePage, url, viewport, 0, null, referencePolicy, async () => {
 							steps.enter( 'late-content' );
-							if ( referencePage !== page && await loadCapturedText( referencePage!, capturedText, capturedTextPaths, ! retry, textRetried.has( cell ), timing ) ) {
-								if ( ! textRetried.has( cell ) ) {
-									textRetried.add( cell );
+							const absentBefore = absentText.get( cell );
+							const absent = referencePage === page ? undefined : await loadCapturedText( referencePage!, capturedText, capturedTextPaths, ! retry, absentBefore, timing );
+							if ( absent ) {
+								absentText.set( cell, new Set( absent.filter( text => ! absentBefore || absentBefore.has( text ) ) ) );
+								if ( ! absentBefore ) throw new Error( SOURCE_TEXT_ABSENT );
+								// This width shows that text: an earlier load had it. The page was not there yet.
+								if ( absent.some( text => ! absentBefore.has( text ) ) ) {
+									textLost.add( cell );
 									throw new Error( SOURCE_TEXT_ABSENT );
 								}
 								entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], SOURCE_TEXT_ABSENT ];
@@ -1094,7 +1108,14 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							// Mark the initial pose where capture marks it, once the document
 							// is stable, so a surface the page opens later freezes as export
 							// restores it. A borrowed capture page keeps capture's own mark.
-							onStable: () => { steps.enter( 'clean' ); reportReadinessPart( referencePage!, 'scroll-classes' ); return markInitialScrollClasses( referencePage! ); },
+							onStable: async () => {
+								if ( referencePage !== page ) {
+									steps.enter( 'late-load' );
+									const outstanding = await waitForLateLoad( referencePage!, sourceFinishes, shownImages );
+									if ( outstanding ) throw new Error( `${ SOURCE_PAGE_UNFINISHED }: ${ outstanding }` );
+								}
+								steps.enter( 'clean' ); reportReadinessPart( referencePage!, 'scroll-classes' ); await markInitialScrollClasses( referencePage! );
+							},
 						} );
 						if ( referencePage !== page && ! widgetRetried.has( cell ) && [ ...unfinished ].some( widget => ! alwaysUnfinishedWidgets.has( widget ) ) ) {
 							widgetRetried.add( cell );
@@ -1188,7 +1209,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 								: isUnanswered( image ) ? `source image unanswered after ${ waited }: ${ image.url }` : `source image pending or failed: ${ image.url }` ) ];
 						}
 						entry.readiness.mediaReady = mediaReady;
-						for ( const image of await referencePage.evaluate( paintedImageUrls ) ) paintedImages.add( image );
+						for ( const image of await referencePage.evaluate( paintedImageUrls, undefined ) ) paintedImages.add( image );
 						if ( capturedMotion ) paintedEarlier.push( await readPaintedTokens( referencePage ) );
 						const sourceBrokenImages = await referencePage.evaluate( broken => broken.filter( item => [ ...document.images ].some( image => image.complete && image.naturalWidth === 0 && ( image.currentSrc || image.src ) === item.url ) ), [ ...brokenImages, ...orbBlockedImages ].map( ( [ url, status ] ) => ( { url, status } ) ) );
 						if ( sourceBrokenImages.length ) entry.readiness.sourceBrokenImages = sourceBrokenImages;
@@ -1346,6 +1367,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 					let evaluateRetry = true;
 					let motionRetry = true;
 					let scriptRetry = true;
+					let unfinishedRetry = true;
+					let lostTextRetry = true;
 					for ( let retry = false; ! stopped; retry = true ) {
 						const entry = await observeCell( cell, timing, retry );
 						if ( stopped ) return;
@@ -1370,7 +1393,11 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							timing.retries.push( SOURCE_WIDGET_UNFINISHED );
 						} else if ( reasons.some( reason => reason.startsWith( `Error: ${ SOURCE_VIDEO_UNREADY }` ) ) ) {
 							timing.retries.push( SOURCE_VIDEO_UNREADY );
-						} else if ( reasons.includes( `Error: ${ SOURCE_TEXT_ABSENT }` ) ) {
+						} else if ( unfinishedRetry && reasons.some( reason => reason.startsWith( `Error: ${ SOURCE_PAGE_UNFINISHED }` ) ) ) {
+							unfinishedRetry = false;
+							timing.retries.push( SOURCE_PAGE_UNFINISHED );
+						} else if ( reasons.includes( `Error: ${ SOURCE_TEXT_ABSENT }` ) && ( ! textLost.has( cell ) || lostTextRetry ) ) {
+							if ( textLost.has( cell ) ) lostTextRetry = false;
 							timing.retries.push( SOURCE_TEXT_ABSENT );
 						} else if ( motionRetry && reasons.length === 1 && reasons[ 0 ] === SOURCE_MOTION_DISAGREES ) {
 							motionRetry = false;

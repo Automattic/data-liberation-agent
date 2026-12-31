@@ -33,6 +33,8 @@ export const SETTLE_WINDOWS = {
 
 /** The longest capture waits for source content that never finishes. */
 export const SOURCE_DEADLINES = {
+	/** The `load` event, and then a quiet network, before a page's layout is taken as stable. */
+	loadMs: 5_000,
 	/** A rendition swapped by scrolling or preparation, before the baseline is measured. */
 	swappedMs: 4_000,
 	/** In-flight images, before the reference is frozen. */
@@ -41,4 +43,6 @@ export const SOURCE_DEADLINES = {
 	streamMs: 60_000,
 	/** An embedded document that still shows its loading notice, once per document. */
 	embedMs: 15_000,
+	/** A page another load finished, whose own scripts, fonts or pictures are still arriving. */
+	lateLoadMs: 10_000,
 };

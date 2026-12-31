@@ -371,6 +371,39 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			await context.close();
 		}
 	}, 30_000 );
+	// Chromium stops rendering another site's frame outside the viewport, and the
+	// raster starts at 1x1px. Which rasters lose the frame is a race, so ask where
+	// the frame is at that size.
+	it( 'keeps an embedded frame inside the 1x1px viewport a beyond-viewport raster starts at', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 1440, height: 900 } } );
+		await page.route( 'http://embed.test/', route => route.fulfill( { contentType: 'text/html', body: '<body style="margin:0;background:blue">' } ) );
+		await page.setContent( `<body style="margin:0"><div style="transform:translate(300px,80px);overflow:hidden;will-change:transform">
+			<iframe src="http://embed.test/" style="border:0;width:600px;height:400px"></iframe></div>` );
+		const markup = await page.content();
+		const frameAt = () => page.evaluate( () => { const { x, y } = document.querySelector( 'iframe' )!.getBoundingClientRect(); return [ innerWidth, x, y ]; } );
+		const context = page.context();
+		const open = context.newCDPSession.bind( context );
+		let atStart: number[] | undefined;
+		context.newCDPSession = async target => {
+			const session = await open( target );
+			const send = session.send.bind( session ) as ( method: string, params?: object ) => Promise<unknown>;
+			session.send = ( async ( method: string, params?: { width?: number } ) => {
+				const result = await send( method, params );
+				if ( method === 'Emulation.setDeviceMetricsOverride' ) {
+					await send( method, { ...params, width: 1, height: 1 } );
+					atStart = await frameAt();
+					await send( method, params );
+				}
+				return result;
+			} ) as typeof session.send;
+			return session;
+		};
+		const full = PNG.sync.read( await captureFullPageScreenshot( page ) );
+		expect( atStart ).toEqual( [ 1, 0, 0 ] );
+		expect( [ ...full.data.subarray( ( 200 * 1440 + 400 ) * 4, ( 200 * 1440 + 400 ) * 4 + 3 ) ] ).toEqual( [ 0, 0, 255 ] );
+		expect( await frameAt() ).toEqual( [ 1440, 300, 80 ] );
+		expect( await page.content() ).toBe( markup );
+	}, 30_000 );
 	it( 'paints a composited section from its final layout, however the page reached it', async ({ newContext }) => {
 		const lines = [ 10.1, 40.35, 70.6, 100.86, 130.99 ].map( top => `<p style="top:${ top }px">Neutral line</p>` ).join( '' );
 		const frames = async ( loadedAt: number, settledAt: number, firstLine = 10.1 ) => {

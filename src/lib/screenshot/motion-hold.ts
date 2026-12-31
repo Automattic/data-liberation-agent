@@ -636,19 +636,36 @@ export async function readScriptedPoses( page: Page | Frame ): Promise<ScriptedP
 		.map( element => [ window.__dlaPage.selectorPath( element, { tag: 'localName', index: 'child', detachedIndex: 1 } ), { transform: element.style.transform, opacity: element.style.opacity } ] ) ), MAX_POSES ).catch( orElse( {} ) ) ?? {};
 }
 
-/** Elements whose inline pose a script is changing right now. */
+/** Pose readings that follow the first change, and how many of all of them must differ for motion. */
+const MOTION_READINGS = 5;
+const MOTION_CHANGES = 3;
+
+/**
+ * Elements whose inline pose a script keeps changing. A page that lays out in
+ * passes also writes a pose twice, once: that is its layout, and pinning it to
+ * the captured pose would put the element where another width has it. So an
+ * element seen changing must change again and again. A still page is read twice.
+ */
 export async function readScriptedMotion( page: Page | Frame ): Promise<string[]> {
-	const before = await readScriptedPoses( page );
+	let before = await readScriptedPoses( page );
 	if ( ! Object.keys( before ).length ) return [];
-	await page.waitForTimeout( 100 );
-	// A busy machine paints less often than that: compare across real frames.
-	await page.evaluate( () => new Promise<void>( resolve => {
-		setTimeout( resolve, 1_000 );
-		requestAnimationFrame( () => requestAnimationFrame( () => resolve() ) );
-	} ) ).catch( orElse( undefined ) );
-	return Object.entries( await readScriptedPoses( page ) )
-		.filter( ( [ path, pose ] ) => before[ path ] && ( before[ path ].transform !== pose.transform || before[ path ].opacity !== pose.opacity ) )
-		.map( ( [ path ] ) => path );
+	const changes = new Map<string, number>();
+	for ( let reading = 1; reading <= MOTION_READINGS; reading++ ) {
+		await page.waitForTimeout( 100 );
+		// A busy machine paints less often than that: compare across real frames.
+		await page.evaluate( () => new Promise<void>( resolve => {
+			setTimeout( resolve, 1_000 );
+			requestAnimationFrame( () => requestAnimationFrame( () => resolve() ) );
+		} ) ).catch( orElse( undefined ) );
+		const after = await readScriptedPoses( page );
+		for ( const [ path, pose ] of Object.entries( after ) ) {
+			if ( before[ path ] && ( before[ path ].transform !== pose.transform || before[ path ].opacity !== pose.opacity ) ) changes.set( path, ( changes.get( path ) ?? 0 ) + 1 );
+		}
+		before = after;
+		// Done once no further reading can change a verdict.
+		if ( [ ...changes.values() ].every( count => count >= MOTION_CHANGES || count + MOTION_READINGS - reading < MOTION_CHANGES ) ) break;
+	}
+	return [ ...changes ].filter( ( [ , count ] ) => count >= MOTION_CHANGES ).map( ( [ path ] ) => path );
 }
 
 /**
