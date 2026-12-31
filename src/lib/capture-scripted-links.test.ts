@@ -410,6 +410,42 @@ it( 'applies observed button actions to their matching device documents', () => 
 	}
 } );
 
+it( 'keeps the video a play button names when only the phone recorded the press', () => {
+	const parent = join( process.cwd(), '.tmp-test' );
+	mkdirSync( parent, { recursive: true } );
+	const outputDir = mkdtempSync( join( parent, 'scripted-media-merge-' ) );
+	const sourceUrl = 'https://example.test/';
+	try {
+		mkdirSync( join( outputDir, 'screenshots' ) );
+		const profiles = [ 'desktop', 'mobile', 'tablet' ];
+		const documents = Object.fromEntries( profiles.map( profile => [ profile, { html: `${ profile }.html` } ] ) );
+		// The devices share the player; each draws the poster in its own size.
+		for ( const profile of profiles ) {
+			writeFileSync( join( outputDir, `${ profile }.html` ), `<!doctype html><meta name="viewport" content="width=device-width"><main id="page-main"><h1 id="page-title">Clips</h1><section id="player-one"><div id="stage-one"><video src="/clip.mp4" data-blocks-engine-capture-media-probe="media-a-1"></video></div>
+				<div id="cover-one" class="cover" data-blocks-engine-capture-media-cover-probe="0"><img alt="" src="/poster-${ profile === 'mobile' ? 'small' : 'large' }.jpg"><button aria-label="Play" data-blocks-engine-capture-scripted-link="0"></button></div></section></main>` );
+		}
+		const scriptedLinks = Object.fromEntries( profiles.map( profile => [ profile, profile === 'mobile'
+			? { candidates: 1, resolved: 1, unresolved: 0, links: {}, actions: { 0: { kind: 'play-media', key: 'media-a-1', cover: '0' } } }
+			: { candidates: 1, resolved: 0, unresolved: 1, links: {}, reasons: { missing: 1 } } ] ) );
+		writeFileSync( join( outputDir, 'screenshots', 'manifest.json' ), JSON.stringify( { version: 1, entries: {
+			[ sourceUrl ]: { slug: 'index', html: documents.desktop.html, mobileHtml: documents.mobile.html, profiles: documents, scriptedLinks },
+		} } ) );
+		exportWebsiteCapture( {
+			outputDir, sourceUrl, platform: 'generic', summary: {}, failures: [],
+			resolveDocumentSelection: () => ( { kind: 'device', id: 'fixture', defaultDocument: 'desktop', documents: profiles,
+				rules: [ { userAgent: 'Mobile', document: 'mobile' }, { userAgent: 'Tablet', document: 'tablet' } ], evidence: 'Fixture device identities' } ),
+		} );
+		const website = join( outputDir, 'website' );
+		const $ = cheerio.load( readResolvedPage( website, join( website, 'index.html' ) ) );
+		expect( $( 'video' ).length ).toBe( 1 );
+		expect( $( `button[${ mediaAttributes.action }="play-media"]` ).length ).toBeGreaterThan( 0 );
+		expect( $( `button[${ mediaAttributes.action }]` ).attr( mediaAttributes.target ) ).toBe( 'media-a-1' );
+		expect( $( 'video' ).attr( mediaAttributes.key ) ).toBe( 'media-a-1' );
+	} finally {
+		rmSync( outputDir, { recursive: true, force: true } );
+	}
+} );
+
 browserTest( 'reserves the bounded button slots for a share row after unrelated buttons', async ( { newPage } ) => {
 	const page = await newPage();
 	const unrelated = Array.from( { length: 12 }, ( _, i ) => `<button aria-label="Unrelated ${ i }"></button>` ).join( '' );

@@ -777,10 +777,18 @@ export async function markInertFooterButtons( page: Page, signatures: readonly s
  * zero-specificity rule restores the UA display, colour and decoration the
  * element had, without outranking author CSS.
  */
-export function lowerScriptedLinks( html: string, evidence?: Pick< ScriptedLinkEvidence, 'links' | 'newWindows' | 'buttonStyles' | 'actions' | 'inertControls' > ): string {
+export function lowerScriptedLinks( html: string, evidence?: Pick< ScriptedLinkEvidence, 'links' | 'newWindows' | 'buttonStyles' | 'actions' | 'inertControls' >, route?: Record< string, Pick< ScriptedLinkEvidence, 'actions' > > ): string {
 	if ( ! html.includes( SCRIPTED_LINK_ATTRIBUTE ) && ! html.includes( MEDIA_STAMP ) ) return html;
 	const $ = cheerio.load( html );
 	const lowered = new Set< string >();
+	// A press recorded on one device names media that every device document holds
+	// under the same key. Mark it in each of them, or a document that merges the
+	// devices can keep the button's target and lose the media it names.
+	for ( const action of Object.values( route ?? {} ).flatMap( ( { actions } ) => Object.values( actions ?? {} ) ) ) {
+		if ( action.kind !== 'play-media' ) continue;
+		const media = $( 'video,audio' ).filter( ( _, node ) => $( node ).attr( MEDIA_STAMP ) === action.key );
+		if ( media.length === 1 ) media.attr( MEDIA_KEY, action.key );
+	}
 	$( `[${ SCRIPTED_LINK_ATTRIBUTE }]` ).each( ( _index, node ) => {
 		const element = $( node );
 		const index = element.attr( SCRIPTED_LINK_ATTRIBUTE ) ?? '';
