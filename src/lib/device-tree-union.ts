@@ -11,7 +11,8 @@ import { EMBEDDED_DOCUMENT_ATTRIBUTE } from './embedded-document-path.js';
 
 const ONLY = `${ P }device-only`, HIDE = `${ P }device-hide`, INLINE = `${ P }device-inline`, CLASS = `${ P }device-class`;
 const GEOMETRY = `${ P }geometry-id`, SEGMENT = `${ P }fluid-segment`, BOX = `${ P }device-box-node`;
-const NODE_ID = 'data-blocks-engine-node-id';
+const NODE_ID = 'data-blocks-engine-node-id', STATE = `${ P }runtime-state-classes`;
+const LANDMARK = /^(?:section|main|nav|header|footer|article|aside|div)$/;
 const SINGLE_EVIDENCE = /^(?:glyph-color|text-lines|ported-embed|visual-iframe-.+|fallback-src)$/;
 
 interface Slot {
@@ -52,6 +53,12 @@ export function deviceTreeUnion( documents: Record<string, string>, baseKey: str
 			if ( alternate( name ) ) continue;
 			// The export copies a marked frame's document and drops its attested box.
 			if ( name.startsWith( `${ P }visual-iframe-` ) && a.attribs[ EMBEDDED_DOCUMENT_ATTRIBUTE ] !== undefined && b.attribs[ EMBEDDED_DOCUMENT_ATTRIBUTE ] !== undefined ) continue;
+			// Script-toggled classes are recorded only where the capture saw them, a
+			// percentage width is exported as authored, and a landmark's label given
+			// on one device names the same content on the others.
+			if ( name === STATE ) continue;
+			if ( name === `${ P }visual-iframe-width` && /^\d+(?:\.\d+)?%$/.test( a.attribs.width ?? '' ) && a.attribs.width === b.attribs.width ) continue;
+			if ( name === 'aria-label' && LANDMARK.test( a.tagName ) && ( a.attribs[ name ] === undefined || b.attribs[ name ] === undefined ) && complete && !named.has( name ) ) continue;
 			if ( complete && !named.has( name ) && ( /^(?:fetchpriority|loading|decoding)$/.test( name ) || name.startsWith( 'data-' ) && !name.startsWith( P ) ) ) continue;
 			reasons.add( name.startsWith( P ) && SINGLE_EVIDENCE.test( name.slice( P.length ) ) ? `Device-specific ${ name.slice( P.length ) } evidence cannot be stored on one element` : 'Device-specific element attributes' );
 			return false;
@@ -233,6 +240,10 @@ export function deviceTreeUnion( documents: Record<string, string>, baseKey: str
 								container.attribs[ marker ] = JSON.stringify( Object.fromEntries( branch.map( ( id, i ) => [ id, boxes[ i ]![ name ] ?? '' ] ) ) );
 							}
 						}
+						const states = [ ...new Set( attrs.flatMap( attr => attr[ STATE ]?.split( /\s+/ ).filter( Boolean ) ?? [] ) ) ];
+						if ( states.length ) copy.attribs[ STATE ] = states.join( ' ' );
+						const label = attrs.find( attr => attr[ 'aria-label' ] !== undefined )?.[ 'aria-label' ];
+						if ( label !== undefined ) copy.attribs[ 'aria-label' ] = label;
 						if ( slot.entrance !== undefined ) copy.attribs[ ENTRANCE ] = slot.entrance;
 						const geometry = [ ...new Set( attrs.flatMap( attr => attr[ GEOMETRY ]?.split( /\s+/ ) ?? [] ) ) ];
 						if ( geometry.length ) copy.attribs[ GEOMETRY ] = geometry.join( ' ' );

@@ -723,6 +723,18 @@ describe( 'ordered device reconciliation', () => {
 		expect( frames( '' ) ).toBe( 2 );
 	} );
 
+	it( 'shares a landmark one device labels, a component one device toggled, and a frame of percentage width', () => {
+		const page = ( label: string, state: string, width: number, height = 300 ) => `<main id="feature" ${ prefix }geometry-id="frame"><section${ label }><p>Text ${ width }</p><div${ state }><p>Player</p><iframe src="https://map.example/a" width="100%" ${ prefix }visual-iframe-width="${ width }" ${ prefix }visual-iframe-height="${ height }"></iframe></div></section></main>`;
+		const merge = ( tablet: string, css = '' ) => cheerio.load( reconcileDeviceDocuments( { desktop: `<style>${ css }</style>${ page( '', ` ${ prefix }runtime-state-classes="ready"`, 1280 ) }`, tablet: `<style>${ css }</style>${ tablet }` }, selection ).body );
+		const $ = merge( page( ' aria-label="Main content"', '', 820 ) );
+		expect( [ $( 'section' ).length, $( 'iframe' ).length ] ).toEqual( [ 1, 1 ] );
+		expect( $( 'section' ).attr( 'aria-label' ) ).toBe( 'Main content' );
+		expect( $( `[${ prefix }runtime-state-classes="ready"]` ) ).toHaveLength( 1 );
+		// A stylesheet that reads the label, and another frame height, keep copies apart.
+		expect( merge( page( ' aria-label="Main content"', '', 820 ), '[aria-label]{color:red}' )( 'section' ) ).toHaveLength( 2 );
+		expect( merge( page( '', '', 820, 240 ) )( 'iframe' ) ).toHaveLength( 2 );
+	} );
+
 	it( 'shares reordered components only when each has a grid cell of its own', () => {
 		const page = ( order: string[] ) => `<main id="feature" ${ prefix }geometry-id="frame">${ order.map( id => `<div id="${ id }"><p>Text ${ id }</p></div>` ).join( '' ) }</main>`;
 		const reconcile = ( css: string ) => cheerio.load( reconcileDeviceDocuments( { desktop: `<style>${ css }</style>${ page( [ 'a', 'b', 'c' ] ) }`, tablet: `<style>${ css }</style>${ page( [ 'c', 'b', 'a' ] ) }` }, selection ).body );
