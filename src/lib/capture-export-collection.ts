@@ -12,6 +12,7 @@ import { assembleDeviceDocuments, installDeviceSelection, type DocumentSelection
 import { withDeviceSelectChoices } from './device-select-choices.js';
 import { popupInteractionLosses } from './static-dialogs.js';
 import { reuseSharedDisclosures } from './shared-disclosures.js';
+import { reconciledDisclosureAddresses, type ReconciledDisclosureAddress } from './reconciled-disclosures.js';
 import type { AccessGateEvidence } from './access-gate.js';
 import { capturedStyleHoistContext, type StyleHoistContext } from './shared-stylesheets.js';
 import type { RouteDiagnostic } from './capture-export-routes.js';
@@ -112,6 +113,7 @@ export interface CaptureEntry {
 	/** Captured as a placeholder for a provider-gated route (see access-gate.ts). */
 	accessGate?: AccessGateEvidence;
 	identityHtmlPath?: string;
+	reconciledDisclosureAddresses?: ReconciledDisclosureAddress[];
 	sections?: string;
 	canonicalUrl?: string;
 	canonicalLinkUrl?: string;
@@ -692,6 +694,9 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 	if ( degraded.length ) result.diagnostics.push( { code: 'route_capture_degraded', url, reason: degraded.map( failure => failure.reason ).join( '; ' ), unit: 'route', severity: 'warning', metrics: { failedStages: degraded.length } } );
 	// Evidence blocks capture lost while it still saved the page.
 	for ( const loss of entry.blockLosses ?? [] ) if ( loss.profile !== defaultDocument || ! recoveredLosses.has( loss.reason ) ) result.diagnostics.push( { ...loss, url } );
+	const disclosureAddresses = deviceAssembly && interactions?.components?.length
+		? reconciledDisclosureAddresses( html, sourceDocuments, deviceAssembly.evidence, interactions.components )
+		: undefined;
 	const phoneMerged = ( deviceAssembly?.evidence?.devices.mobile ?? assembly.evidence )?.outcome === 'collapsed-identity-subset';
 	// Both are serialized documents, so an id is always written this way.
 	const hasId = ( document: string, id: string ) => document.includes( ` id="${ id }"` );
@@ -717,6 +722,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 		canonicalUrl: canonicalMetadataUrl( entry.metadata?.openGraph?.[ 'og:url' ] ?? openGraphUrl( html ), url, routeScope, sourceUrl, canonicalHost ),
 		sourceData: sanitized.sourceData,
 		interactions,
+		...( disclosureAddresses?.length ? { reconciledDisclosureAddresses: disclosureAddresses } : {} ),
 		scrollStates: routeScrollStates( entry, phoneMerged
 			? { mergedOwnId: id => hasId( html, id ) && ! hasId( desktopHtml, id ) }
 			: assembly.hasMobileDocument ? 'shipped' : 'none' ),

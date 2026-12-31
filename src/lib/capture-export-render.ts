@@ -16,6 +16,7 @@ import { projectResponsiveIdentityCss, projectResponsiveSvgCss, projectResponsiv
 import { selfContainWebsite } from './self-contain.js';
 import { wireCapturedDialogs, wireCapturedRouteNavigation } from './static-dialogs.js';
 import { routeComponents, componentReplayStates } from './screenshot/component-states.js';
+import { addressReconciledDisclosures } from './reconciled-disclosures.js';
 import { wireNativeViewTimelines } from './native-view-timelines.js';
 import { wireNativeControlState } from './native-control-state.js';
 import { indexRuntimeIdReferences } from './runtime-id-references.js';
@@ -791,15 +792,16 @@ export function renderRoutePages( { retainedEntries, capturedEntries, respell, w
 				queuedOutsizes
 			) )
 		) ) ), isLocalAsset ) );
+		const components = entry.interactions ? routeComponents( entry.interactions ) : [];
 		const normalizedHtml = routePhoneDocumentFragments(
 			rewriteCapturedRouteLinks(
 				wireCapturedRouteNavigation(
 					wireCapturedDialogs(
 						withoutCaptureBookkeeping( identityHtml ),
-						entry.interactions ? componentReplayStates( routeComponents( entry.interactions ) ) : [],
+						componentReplayStates( components ),
 						entry.interactions?.initialDialogs ?? [],
 						entry.interactions?.uploads,
-						entry.interactions ? routeComponents( entry.interactions ) : []
+						addressReconciledDisclosures( components, entry.reconciledDisclosureAddresses )
 					),
 					verifiedRouteObservations,
 					url
