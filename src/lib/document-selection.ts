@@ -5,7 +5,6 @@ import postcss, { type Container, type Rule } from 'postcss';
 import selectorParser from 'postcss-selector-parser';
 import { CssProjectionMemo, cssIdentifier, parseCss, parseSelectorList, projectStylesheet, scopeCss, type UnparseableStylesheetSink } from './css-scope.js';
 import { reconcileDeviceDocuments, deviceIslandCss, RESPONSIVE_FRAGMENT, type DeviceReconciliationEvidence, type LinkedStylesheetReader } from './device-reconciliation.js';
-import type { DeviceBoxes } from './device-moved-component.js';
 import { IntegrityError } from './failure-class.js';
 import { RESPONSIVE_FRAGMENT_RUNTIME } from './responsive-assembly.js';
 import { stylesheetCommutation } from './stylesheet-commutation.js';
@@ -121,11 +120,11 @@ function joinWidthRules( css: string ): string {
 }
 
 /** Preserve each document's cascade and body flags, sharing only proven identities. */
-export function assembleDeviceDocuments( documents: Record<string, string>, selection: DeviceDocumentSelection, onUnparseable?: UnparseableStylesheetSink, readLinkedStylesheet?: LinkedStylesheetReader, boxes?: DeviceBoxes ): DeviceAssembly {
+export function assembleDeviceDocuments( documents: Record<string, string>, selection: DeviceDocumentSelection, onUnparseable?: UnparseableStylesheetSink, readLinkedStylesheet?: LinkedStylesheetReader ): DeviceAssembly {
 	validateDeviceSelection( selection );
 	const base = documents[ selection.defaultDocument ];
 	if ( ! base ) throw new Error( 'Default device document was not captured' );
-	const reconciliation = reconcileDeviceDocuments( documents, selection, readLinkedStylesheet, boxes );
+	const reconciliation = reconcileDeviceDocuments( documents, selection, readLinkedStylesheet );
 	const wrapperKey = ( key: string ) => reconciliation.reconciled.has( key ) ? selection.defaultDocument : key;
 	const $ = ownDocument( base );
 	$( 'style,link[rel~="stylesheet"],meta[name="viewport"],script:not([type="application/ld+json"])' ).remove();
