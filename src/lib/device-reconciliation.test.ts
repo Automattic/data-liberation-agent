@@ -1,9 +1,10 @@
+import { createHash } from 'node:crypto';
 import * as cheerio from 'cheerio';
 import { devices } from 'playwright';
 import { describe, expect } from 'vitest';
 import { it } from '../../test/browser.js';
 import { reconcileDeviceDocuments } from './device-reconciliation.js';
-import type { DeviceDocumentSelection } from './document-selection.js';
+import { assembleDeviceDocuments, installDeviceSelection, type DeviceDocumentSelection } from './document-selection.js';
 import { RUNTIME_STATE_CLASSES } from './screenshot/initial-document.js';
 import { VIEWPORT_ENTRANCE_ATTRIBUTE as ENTRANCE, withViewportEntrances } from './viewport-entrances.js';
 
@@ -588,4 +589,206 @@ describe( 'device entrance reconciliation', () => {
 			}
 		}
 	}, 15_000 );
+} );
+
+const prefix = 'data-blocks-engine-capture-';
+
+function resolveBody( body: string, key?: string, ignored: string[] = [] ) {
+	const $ = cheerio.load( `<body>${ body }</body>` );
+	if ( key ) {
+		$( `[${ prefix }device-hide~="${ key }"],[${ prefix }device-only]:not([${ prefix }device-only="${ key }"])` ).remove();
+	}
+	$( 'body *' ).each( ( _, node ) => {
+		const attrs = node.attribs;
+		if ( key ) {
+			for ( const [ marker, name ] of [ [ 'class', 'class' ], [ 'inline', 'style' ] ] as const ) {
+				const values = JSON.parse( attrs[ `${ prefix }device-${ marker }` ] ?? '{}' );
+				if ( Object.hasOwn( values, key ) ) { expect( typeof values[ key ] ).toBe( 'string' ); attrs[ name ] = values[ key ]; }
+			}
+		}
+		for ( const name of Object.keys( attrs ) ) {
+			if ( name.startsWith( prefix ) || name === 'data-blocks-engine-node-id' || ignored.includes( name ) ) delete attrs[ name ];
+			else attrs[ name ] = attrs[ name ]!.replace( /--data-blocks-engine-capture-(?:mobile|tablet)(?:-\d+)?(?=\s|$)/g, '' );
+		}
+		node.attribs = Object.fromEntries( Object.entries( attrs ).sort( ( [ a ], [ b ] ) => a.localeCompare( b ) ) );
+	} );
+	return $( 'body' ).html();
+}
+
+function expectOrderedDeviceEquality( desktop: string, tablet: string, css = '' ) {
+	const withStyles = ( body: string ) => `<head><style>${ css }</style></head><body>${ body }</body>`;
+	const result = reconcileDeviceDocuments( { desktop: withStyles( desktop ), tablet: withStyles( tablet ) }, selection );
+	expect( [ ...result.reconciled ] ).toEqual( [ 'tablet' ] );
+	expect( resolveBody( result.body, 'desktop' ) ).toBe( resolveBody( desktop ) );
+	expect( resolveBody( result.body, 'tablet' ) ).toBe( resolveBody( tablet ) );
+	const $ = cheerio.load( `<body>${ result.body }</body>` );
+	const ids = $( '[id]' ).toArray().map( node => node.attribs.id );
+	expect( new Set( ids ).size ).toBe( ids.length );
+	return { $, evidence: result.evidence.devices.tablet };
+}
+
+describe( 'ordered device reconciliation', () => {
+	it( 'shares measured descendants and keeps image sources and unmatched content local', () => {
+		const page = ( phone: boolean ) => `<main id="feature" ${ prefix }geometry-id="${ phone ? 'g2' : 'g1' }"><div class="${ phone ? 'narrow' : 'wide' }" style="--gap:${ phone ? '0' : '2px' }">${ phone ? '<aside>Notice</aside>' : '' }<p data-hook="copy" ${ ENTRANCE }='${ JSON.stringify( state( phone ? 768 : 1440, 900 ) ) }' data-blocks-engine-node-id="${ phone ? 'n9' : 'n3' }">Text <b>in order</b></p><img id="photo" src="/${ phone ? 'b' : 'a' }.png" ${ prefix }fallback-src="/${ phone ? 'small' : 'large' }.png"><p>${ phone ? 'New' : 'Old' }</p></div></main>`;
+		const { $, evidence } = expectOrderedDeviceEquality( page( false ), page( true ), '.wide p,.narrow [data-hook=copy]{color:blue}' );
+		expect( $( '#feature' ).attr( `${ prefix }geometry-id` ) ).toBe( 'g1 g2' );
+		expect( $( '[data-hook=copy]' ) ).toHaveLength( 1 );
+		expect( JSON.parse( $( '[data-hook=copy]' ).attr( ENTRANCE )! ).startupContexts ).toHaveLength( 2 );
+		expect( JSON.parse( $( '[data-hook=copy]' ).attr( `${ prefix }device-box-node` )! ) ).toEqual( { tablet: 'n9' } );
+		expect( $( 'img' ) ).toHaveLength( 2 );
+		expect( evidence.mobileOnlyElements ).toBe( 3 );
+	} );
+
+	it.each( [ 'li:first-child', 'li:nth-child(2)', 'li:only-child', 'li:last-child', 'li + li', 'li ~ li' ] )( 'splits only the affected list for %s', selector => {
+		const page = ( phone: boolean ) => `<main id="feature" ${ prefix }geometry-id="frame"><ul class="affected">${ phone && !selector.includes( 'last-child' ) ? '<li>Extra</li>' : '' }<li data-hook="item">Item</li>${ phone && selector.includes( 'last-child' ) ? '<li>Extra</li>' : '' }</ul><ol><li>Stable</li></ol></main>`;
+		const { $, evidence } = expectOrderedDeviceEquality( page( false ), page( true ), `.affected > ${ selector }{color:red}` );
+		expect( $( '.affected' ) ).toHaveLength( 2 );
+		expect( $( 'ol' ) ).toHaveLength( 1 );
+		expect( evidence.reason ).toContain( 'Structural selectors' );
+	} );
+
+	it.each( [ 'glyph-color', 'text-lines', 'ported-embed', 'visual-iframe-width', 'fallback-src' ] )( 'preserves conflicting %s evidence on its own leaf', name => {
+		const attribute = `${ prefix }${ name }`;
+		const page = ( value: string ) => `<main id="feature" ${ prefix }geometry-id="frame"><div class="card"><p>Shared</p><img src="/icon.png" ${ attribute }="${ value }"></div></main>`;
+		const { $, evidence } = expectOrderedDeviceEquality( page( 'first' ), page( 'second' ) );
+		expect( $( 'p' ) ).toHaveLength( 1 );
+		expect( $( 'img' ).toArray().map( node => node.attribs[ attribute ] ) ).toEqual( [ 'first', 'second' ] );
+		expect( evidence.reason ).toContain( `${ name } evidence` );
+	} );
+
+	it( 'preserves :empty on a parent with a device-only child', () => {
+		const page = ( content: string ) => `<main id="feature" ${ prefix }geometry-id="frame"><div class="box">${ content }</div><p>Shared</p></main>`;
+		const { $, evidence } = expectOrderedDeviceEquality( page( '' ), page( '<span>New</span>' ), '.box:empty{min-height:1px}' );
+		expect( $( '.box' ) ).toHaveLength( 2 );
+		expect( $( 'main p' ) ).toHaveLength( 1 );
+		expect( evidence.reason ).toContain( 'Structural selectors' );
+	} );
+
+	it( 'replays ancestor classes and leaves inactive copies hidden in the browser', async ( { newContext } ) => {
+		const source = ( tablet: boolean ) => `<!doctype html><meta name="viewport" content="width=device-width"><style>.wide p{color:blue}.narrow p{color:green}</style><body><main id="feature" ${ prefix }geometry-id="frame"><div class="${ tablet ? 'narrow' : 'wide' }">${ tablet ? '<aside>Extra</aside>' : '' }<p style="--size:${ tablet ? '1' : '2' }">Shared</p></div></main></body>`;
+		const documents = { desktop: source( false ), tablet: source( true ) };
+		const assembly = assembleDeviceDocuments( documents, selection );
+		expect( cheerio.load( assembly.html )( 'main p' ) ).toHaveLength( 1 );
+		for ( const key of [ 'desktop', 'tablet' ] as const ) {
+			const context = await newContext( { userAgent: key === 'tablet' ? 'iPad' : 'Desktop' } );
+			try {
+				const page = await context.newPage();
+				const observe = () => page.locator( '#feature' ).evaluate( main => {
+					const paragraph = main.querySelector( 'p' )!;
+					return [ !!main.querySelector( 'aside' ) && getComputedStyle( main.querySelector( 'aside' )! ).display !== 'none', paragraph.parentElement!.className, getComputedStyle( paragraph ).color ];
+				} );
+				await page.setContent( documents[ key ] );
+				const expected = await observe();
+				await page.setContent( installDeviceSelection( assembly.html, assembly ) );
+				expect( await observe() ).toEqual( expected );
+				await expect( page.locator( 'main aside' ).count() ).resolves.toBe( 1 );
+			} finally { await context.close(); }
+		}
+	} );
+
+	it( 'retains a plain wrapper, but splits a wrapper that owns a layout box', () => {
+		const wrapped = `<main ${ prefix }geometry-id="frame"><div id="shell"><section id="sheet">Shared</section></div></main>`;
+		const bare = `<main ${ prefix }geometry-id="frame"><section id="sheet">Shared</section></main>`;
+		const variants = { ...selection, documents: [ 'desktop', 'tablet', 'mobile' ] };
+		const result = reconcileDeviceDocuments( { desktop: wrapped, tablet: wrapped, mobile: bare }, variants );
+		const $ = cheerio.load( result.body );
+		expect( $( '#sheet' ) ).toHaveLength( 1 );
+		expect( $( '#shell > #sheet' ) ).toHaveLength( 1 );
+		for ( const key of variants.documents ) expect( resolveBody( result.body, key ) ).toBe( resolveBody( wrapped ) );
+		const styled = ( body: string ) => `<style>#shell{display:grid}</style>${ body }`;
+		const boxed = reconcileDeviceDocuments( { desktop: styled( wrapped ), tablet: styled( wrapped ), mobile: styled( bare ) }, variants );
+		expect( cheerio.load( boxed.body )( 'section' ) ).toHaveLength( 2 );
+		for ( const key of variants.documents ) expect( resolveBody( boxed.body, key ) ).toBe( resolveBody( key === 'mobile' ? bare : wrapped ) );
+	} );
+
+	it( 'shares the content of a styled wrapper one device lacks, and gives that device no box for it', () => {
+		const page = ( wrapped: boolean ) => `<main ${ prefix }geometry-id="frame">${ wrapped ? '<div id="layer" class="layer">' : '' }<section id="sheet"><p>Shared</p></section>${ wrapped ? '</div>' : '' }</main>`;
+		const styled = ( body: string ) => `<style>.layer{display:grid;padding:9px}:root:active-view-transition main p{color:red}input:-webkit-autofill p{color:red}</style>${ body }`;
+		const result = reconcileDeviceDocuments( { desktop: styled( page( true ) ), tablet: styled( page( false ) ) }, selection );
+		const $ = cheerio.load( result.body );
+		expect( $( '#sheet' ) ).toHaveLength( 1 );
+		expect( JSON.parse( $( '#layer' ).attr( `${ prefix }device-class` )! ) ).toEqual( { desktop: 'layer', tablet: '' } );
+		expect( JSON.parse( $( '#layer' ).attr( `${ prefix }device-inline` )! ) ).toEqual( { desktop: '', tablet: 'display:contents' } );
+		expect( resolveBody( result.body, 'desktop' )!.replace( ' style=""', '' ) ).toBe( resolveBody( page( true ) ) );
+		// A child rule would reach the layer instead of the sheet on the tablet.
+		const child = ( body: string ) => `<style>.layer{display:grid}main>section{color:red}</style>${ body }`;
+		const split = reconcileDeviceDocuments( { desktop: child( page( true ) ), tablet: child( page( false ) ) }, selection );
+		expect( cheerio.load( split.body )( 'section' ) ).toHaveLength( 2 );
+	} );
+
+	it( 'shares reordered components only when each has a grid cell of its own', () => {
+		const page = ( order: string[] ) => `<main id="feature" ${ prefix }geometry-id="frame">${ order.map( id => `<div id="${ id }"><p>Text ${ id }</p></div>` ).join( '' ) }</main>`;
+		const reconcile = ( css: string ) => cheerio.load( reconcileDeviceDocuments( { desktop: `<style>${ css }</style>${ page( [ 'a', 'b', 'c' ] ) }`, tablet: `<style>${ css }</style>${ page( [ 'c', 'b', 'a' ] ) }` }, selection ).body );
+		const cells = reconcile( '#a,#b,#c{grid-area:1/1/2/2}' );
+		expect( cells( 'p' ) ).toHaveLength( 3 );
+		expect( cells( `[${ prefix }device-only]` ) ).toHaveLength( 0 );
+		expect( reconcile( '#a,#b{grid-area:1/1/2/2}' )( 'p' ).length ).toBeGreaterThan( 3 );
+	} );
+
+	it( 'restates a margin a shared element loses to a hidden sibling, when the lost rule certainly won', () => {
+		const page = ( extra: boolean ) => `<main id="feature" ${ prefix }geometry-id="frame"><div class="row"><div id="address"><p>Address</p></div>${ extra ? '<div id="form"><p>Form</p></div>' : '' }</div></main>`;
+		const reconcile = ( css: string ) => cheerio.load( reconcileDeviceDocuments( { desktop: `<style>${ css }</style>${ page( true ) }`, tablet: `<style>${ css }</style>${ page( false ) }` }, selection ).body );
+		const restated = reconcile( '.row>*{margin-bottom:8px}.row>:last-child{margin-bottom:0}' );
+		expect( restated( '#address' ) ).toHaveLength( 1 );
+		expect( JSON.parse( restated( '#address' ).attr( `${ prefix }device-inline` )! ) ).toEqual( { desktop: '', tablet: 'margin-bottom:0' } );
+		for ( const css of [
+			'.row>:last-child{margin-bottom:0}#address{margin-bottom:8px}',
+			'.row>*{margin-bottom:8px!important}.row>:last-child{margin-bottom:0}',
+			'.row>*{margin-bottom:8px}.row>:last-child{color:red}',
+			'.row>*{margin-bottom:8px}@media (min-width:1px){.row>:last-child{margin-bottom:0}}',
+		] ) expect( reconcile( css )( 'p:contains(Address)' ), css ).toHaveLength( 2 );
+	} );
+
+	it( 'proves three projections, including a tablet that shares the default branch', () => {
+		const keys = [ 'desktop', 'tablet', 'mobile' ] as const;
+		const fixture = ( index: number ) => {
+			const lead = '<li id="lead">Lead</li>', tail = '<li id="tail">Tail</li>';
+			const entrance = { ...state( 300 * ( index + 1 ), 900 ), threshold: [ index / 10 ] };
+			return `<main id="feature" class="device-${ index }" style="--size:${ index }" ${ prefix }geometry-id="g${ index }"><p data-passive="${ index }" ${ ENTRANCE }='${ JSON.stringify( entrance ) }'>Shared</p><img src="/${ index === 2 ? 'other' : 'default' }.png" loading="${ index ? 'lazy' : 'eager' }" decoding="${ index ? 'async' : 'sync' }" fetchpriority="${ index ? 'low' : 'high' }"><strong data-styled="${ index }">Selector owned</strong><ul>${ index === 2 ? tail + '<li>Extra</li>' + lead : lead + tail }</ul></main>`;
+		};
+		const css = '[data-styled="0"]{color:red}ul > li:first-child{vertical-align:top}';
+		const docs = Object.fromEntries( keys.map( ( key, index ) => [ key, `<style>${ css }</style><body>${ fixture( index ) }</body>` ] ) );
+		const result = reconcileDeviceDocuments( docs, { ...selection, documents: [ ...keys ] } );
+		expect( [ ...result.reconciled ] ).toEqual( [ 'tablet', 'mobile' ] );
+		keys.forEach( ( key, index ) => {
+			const ignored = [ 'data-passive', 'loading', 'decoding', 'fetchpriority' ];
+			expect( resolveBody( result.body, key, ignored ) ).toBe( resolveBody( fixture( index ), undefined, ignored ) );
+		} );
+		const $ = cheerio.load( result.body );
+		expect( $( 'p' ) ).toHaveLength( 1 );
+		expect( $( 'p' ).attr( 'data-passive' ) ).toBe( '0' );
+		expect( JSON.parse( $( 'p' ).attr( ENTRANCE )! ) ).toMatchObject( { threshold: [ 0 ], startupContexts: expect.any( Array ) } );
+		expect( JSON.parse( $( 'p' ).attr( ENTRANCE )! ).startupContexts ).toHaveLength( 3 );
+		expect( $( 'img' ) ).toHaveLength( 2 );
+		expect( $( 'strong' ) ).toHaveLength( 3 );
+		expect( $( 'ul' ) ).toHaveLength( 1 );
+		expect( $( 'li' ) ).toHaveLength( 4 );
+	} );
+
+	it( 'keeps the importer device scripts byte-for-byte stable while sharing three documents', () => {
+		const page = ( key: string ) => `<!doctype html><meta name="viewport" content="width=device-width"><main id="feature" ${ prefix }geometry-id="frame" class="${ key }">Shared</main>`;
+		const variants: DeviceDocumentSelection = { kind: 'device', id: 'runtime-fixture', defaultDocument: 'desktop', documents: [ 'desktop', 'tablet', 'mobile' ], rules: [ { userAgent: 'Tablet', document: 'tablet' }, { userAgent: 'Phone', document: 'mobile' } ], evidence: 'Fixture' };
+		const assembly = assembleDeviceDocuments( { desktop: page( 'desktop' ), tablet: page( 'tablet' ), mobile: page( 'mobile' ) }, variants );
+		const $ = cheerio.load( installDeviceSelection( assembly.html, assembly ) );
+		expect( $( 'main' ) ).toHaveLength( 1 );
+		const digest = ( marker: string ) => createHash( 'sha256' ).update( $( `script[${ prefix }device-${ marker }]` ).text() ).digest( 'hex' );
+		expect( digest( 'selection' ) ).toBe( 'e62eadd53316b3a6d8e566144e59500515bc0ba27b4e463240ede870d992b937' );
+		expect( digest( 'body' ) ).toBe( '7e26102cb99374ac224eccf0e42811b52ae5073d09c40fff482a5f7d9a0756f6' );
+	} );
+
+	it( 'retains a list when a changed structural declaration repeats the winning value', () => {
+		const frame = ( items: string ) => `<main ${ prefix }geometry-id="frame"><ul>${ items }</ul></main>`;
+		const pair = '<li id="first">First</li><li id="last">Last</li>';
+		const { $ } = expectOrderedDeviceEquality( frame( `<li>Extra</li>${ pair }` ), frame( pair ), 'li:nth-child(3){margin-bottom:0}#last{margin-bottom:0}' );
+		expect( $( 'ul' ) ).toHaveLength( 1 );
+		expect( $( 'ul > li' ) ).toHaveLength( 3 );
+	} );
+
+	it( 'inserts an island inside an available gap instead of displacing the leading edge', () => {
+		const frame = ( items: string ) => `<main ${ prefix }geometry-id="frame"><ul>${ items }</ul></main>`;
+		const lead = '<li id="lead">Default lead</li>', tail = '<li id="tail">Shared tail</li>';
+		const { $ } = expectOrderedDeviceEquality( frame( lead + tail ), frame( '<li id="extra">Tablet lead</li>' + tail ), '#lead:first-child{color:red}' );
+		expect( $( 'ul' ) ).toHaveLength( 1 );
+		expect( $( 'li' ).toArray().map( node => node.attribs.id ) ).toEqual( [ 'lead', 'extra', 'tail' ] );
+	} );
 } );

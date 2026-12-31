@@ -1,5 +1,6 @@
 import * as cheerio from 'cheerio';
 import { ownDocument, readDocument, releaseDocument } from './parsed-documents.js';
+import { deviceTreeUnion } from './device-tree-union.js';
 import { shareContactLinks } from './shared-contact-links.js';
 import type { Element } from 'domhandler';
 import { mergeViewportEntranceStates, VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
@@ -46,6 +47,20 @@ function anchorMarkers( $: cheerio.CheerioAPI ): Map<string, { node: Element; se
  * device's union. Absence in one pair must not erase another device's nodes.
  */
 export function reconcileDeviceDocuments( documents: Record<string, string>, selection: DeviceDocumentSelection, readLinkedStylesheet?: LinkedStylesheetReader ) {
+	const alternatives = selection.documents.filter( key => key !== selection.defaultDocument && documents[ key ] );
+	// The ordered union preserves authored differences rather than applying the
+	// older form/contact/media equivalences. Use it for measured captures;
+	// keep the established normalization for documents without that evidence.
+	if ( alternatives.length && Object.values( documents ).some( html => html.includes( 'data-blocks-engine-capture-geometry-id=' ) ) ) {
+		const participating = Object.fromEntries( [ selection.defaultDocument, ...alternatives ].map( key => [ key, documents[ key ]! ] ) );
+		const union = deviceTreeUnion( participating, selection.defaultDocument, readLinkedStylesheet );
+		if ( union ) {
+			const outcome = 'collapsed-identity-subset' as const;
+			const reason = 'Ordered device children reconciled';
+			const evidence: DeviceReconciliationEvidence = { outcome, reason, devices: Object.fromEntries( alternatives.map( key => [ key, { outcome, ...union.counts.get( key ), ...( union.reasons.length ? { reason: union.reasons.join( '; ' ) } : {} ) } ] ) ) };
+			return { body: union.body, reconciled: new Set( alternatives ), sharedSegments: union.segments, idAliases: union.aliases, evidence };
+		}
+	}
 	documents = shareContactLinks( documents );
 	const base = ownDocument( documents[ selection.defaultDocument ] );
 	base( 'body *' ).each( ( index, node ) => { base( node ).attr( NODE, String( index ) ); } );
@@ -194,7 +209,7 @@ export function reconcileDeviceDocuments( documents: Record<string, string>, sel
 		reason: reconciled.size ? 'Stable identities reconciled under source-owned device selection' : Object.values( devices )[ 0 ]?.reason ?? 'No non-default device document captured',
 		devices,
 	};
-	return { body: merged( 'body' ).html() ?? '', reconciled, sharedSegments, evidence };
+	return { body: merged( 'body' ).html() ?? '', reconciled, sharedSegments, idAliases: undefined, evidence };
 }
 
 /** Same selected-document predicate as wrapper visibility, including editor fallback. */

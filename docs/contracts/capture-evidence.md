@@ -45,6 +45,11 @@ Emitters spell the full names, because many of them sit inside runtime script an
 | Presentation, motion | `glyph-color` ([glyph-color.md](glyph-color.md)), `glyph-probe`, `glyph-probe-style`, `native-control-state`, `native-control-runtime`, `native-effects`, `native-node`, `native-profile`, `native-losses`, `native-runtime-loss`, `native-view-timeline-runtime`, `runtime-emoji` (the adapter's `runtimeEmoji.declaration` on `<html>` — `wordpress` from the default adapter's WordPress-origin hooks — when the page exposes that emoji runtime or its emoji images were restored to text; retained if any assembled device document carries it), `self-playing`, `viewport-entrance`, `viewport-entrances`, `viewport-entrance-loss`, `source-canvas`; classes `replica`, `content-desktop`, `content-mobile`, `content-mobile-inner`, `page-<slug>` |
 | Platform evidence | `author-profile`, `access-gate`, `member-login` (attribute; class `member-login-<provider>`), `comment-form`, `source-evidence`, `reclaimed-space`, `cleanup-hidden`, `constructed-stylesheet`, `ported-embed`, `unported-embed`, `google-map-marker`, `google-map-embed` (also class), `google-map-rules`, `runtime-owner`, `squarespace-header-style`, `squarespace-crop` (on a banner image: its original size and focal point; empty on its frame), `squarespace-text-size` (on the parent of an image block's script-sized text: the font as a percentage of its width), `check-route-tab`; class `google-map-embed`; id `squarespace-header-visible` |
 
+Device unions use `device-class` and `device-inline` for per-device class and style
+strings. The `device-only` and `device-hide` markers hide inactive islands without
+removing them from the DOM. `device-box-node` maps alternate profiles to captured
+node addresses without changing the representative node id.
+
 Some names never reach `website/`:
 - capture strips `geometry-id`, `glyph-probe`, `glyph-probe-style`, `visual-iframe-*` and `embedded-document` before export;
 - `probe-<uuid>` attributes are temporary evaluation-boundary node identities, removed before the probe callback runs (and again on failure); they are not portable evidence;

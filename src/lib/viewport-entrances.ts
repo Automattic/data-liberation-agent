@@ -955,7 +955,7 @@ function deviceIndependentLifecycle( { attributes, cssAnimations, ...state }: En
  * playing only on the devices that do, instead of conflicting, and one whose
  * devices differ only in what each canvas measured stays one entrance.
  */
-export function mergeViewportEntranceStates( left: string | undefined, right: string | undefined, scope?: EntranceDeviceScope ): string | undefined {
+export function mergeViewportEntranceStates( left: string | undefined, right: string | undefined, scope?: EntranceDeviceScope, options?: { preferDefaultObserver?: boolean } ): string | undefined {
 	const a = parseViewportEntranceState( left ), b = parseViewportEntranceState( right );
 	const scoped = ( state: EntranceState, devices: string[] ) => {
 		const { devices: _devices, ...rest } = state;
@@ -967,11 +967,12 @@ export function mergeViewportEntranceStates( left: string | undefined, right: st
 	const { startupContexts: aContexts, devices: aDevices, repeatSides: aSides, customProperties: aProperties, ...aLifecycle } = a;
 	const { startupContexts: bContexts, devices: bDevices, repeatSides: bSides, customProperties: bProperties, ...bLifecycle } = b;
 	let lifecycle = aLifecycle;
-	if ( ! isDeepStrictEqual( aLifecycle, bLifecycle ) ) {
+	const comparison = options?.preferDefaultObserver ? { ...bLifecycle, rootMargin: aLifecycle.rootMargin, threshold: aLifecycle.threshold } : bLifecycle;
+	if ( ! isDeepStrictEqual( aLifecycle, comparison ) ) {
 		if ( ! scope || ! aLifecycle.cssAnimations || ! bLifecycle.cssAnimations ) return undefined;
 		const measured = Boolean( aProperties?.length && bProperties?.length );
 		const shared = deviceIndependentLifecycle( aLifecycle, measured );
-		if ( ! isDeepStrictEqual( shared, deviceIndependentLifecycle( bLifecycle, measured ) ) ) return undefined;
+		if ( ! isDeepStrictEqual( shared, deviceIndependentLifecycle( comparison, measured ) ) ) return undefined;
 		lifecycle = { ...aLifecycle, attributes: shared.attributes };
 	}
 	if ( ! scope && ! isDeepStrictEqual( aDevices, bDevices ) ) return undefined;

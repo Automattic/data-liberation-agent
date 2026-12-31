@@ -155,8 +155,28 @@ capture's width; a phone-only item sits before the last desktop item, so the
 desktop list keeps its first and last item. A reparented sibling, or a one-sided item holding content the
 other capture placed elsewhere, does not qualify.
 
-Device documents (`kind: 'device'`) reconcile one component at a time, so a
-component one tree cannot serve ships once per device and the rest stays shared:
+For device documents with capture geometry evidence, assembly first tries
+an ordered union of all available profiles. It aligns each child list by
+identity, hook, and shape, then keeps the variants that cannot share markup in
+separate islands. The existing device scripts replay class and inline-style
+strings; visibility rules hide inactive islands without removing them. A plain
+one-sided wrapper can stay around shared content if it adds no authored layout
+and the stylesheet probes accept it. A layout-bearing wrapper stays separate.
+Unselected data attributes and image scheduling hints keep the representative
+value, and compatible entrances keep the default observer options.
+
+Geometry tokens are combined, entrance state is reconciled by device, and a
+shared box-tree node records its alternate capture address. Evidence that is
+consumed as a single value, such as fallback image sources and visual iframe
+measurements, stays with its own element. The device receipt reports split
+reasons and counts the elements in each side's islands. Stylesheet probes check
+whether hidden siblings would change structural selector matches. Inserting
+an island preserves shared list edges when allowed by source order. Changed
+rules require separate child lists unless their declarations are provably
+redundant. A linked selector that would need an id rewrite prevents the union.
+
+Other device documents use component reconciliation. A component one tree
+cannot serve ships once per device and the rest stays shared:
 
 - a sibling the device renders in another order, unless both stylesheets place it
   themselves (a grid area, an absolute box);

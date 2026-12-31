@@ -8,7 +8,7 @@ import { exportFixture } from '../../test/export-fixture.js';
 import { exportWebsiteCapture } from './capture-export.js';
 import type { BoxTree } from './screenshot/box-tree.js';
 import { scriptlessHash } from './screenshot/scriptless-hash.js';
-import { compactBoxTree, namespaceExportBoxTreeIds, projectExportBoxTree, writeExportBoxTrees, type CompactExportBoxTree, type ExportBoxTree } from './export-box-trees.js';
+import { compactBoxTree, graftDeviceObservations, namespaceExportBoxTreeIds, projectExportBoxTree, writeExportBoxTrees, type CompactExportBoxTree, type ExportBoxTree } from './export-box-trees.js';
 import type { CapturedDialogInteraction } from './screenshot/interaction-capture.js';
 import { wireCapturedDialogs } from './static-dialogs.js';
 import { WebsiteInventory } from './website-inventory.js';
@@ -60,6 +60,16 @@ const observation = (width: number) => ({ border_box: { x: 0, y: 0, width, heigh
 const captured = (sourcePath: string, viewport: string, size: { width: number; height: number }, children: Record<string, string[]>, width: number): BoxTree => ({
 	schema: BOX_TREE_SCHEMA, source_path: sourcePath, source_hash: 'raw', viewports: { [viewport]: size },
 	nodes: Object.fromEntries(Object.entries(children).map(([id, kids]) => [id, { children: kids, viewports: { [viewport]: observation(width) } }])),
+});
+
+it('uses the paired device node address for a shared element', () => {
+	const size = { width: 390, height: 844 };
+	const base = captured('html/page.html', 'mobile', size, { n1: [] }, 100);
+	const mobile = captured('html-mobile/page.html', 'mobile', size, { n1: [], n2: [] }, 60);
+	const body = `<p data-blocks-engine-node-id="n1" data-blocks-engine-capture-device-box-node='{"mobile":"n2"}'>Text</p>`;
+	const capturedBody = '<span data-blocks-engine-node-id="n1">Other</span><p data-blocks-engine-node-id="n2">Text</p>';
+	const tree = graftDeviceObservations(base, body, 'mobile', mobile, capturedBody);
+	expect(tree.nodes).toEqual({ n1: { children: [], viewports: { mobile: observation(60) } } });
 });
 
 it('merges phone observations into the one document served at every width and drops the rest', () => {

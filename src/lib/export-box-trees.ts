@@ -23,6 +23,7 @@ const DEVICE_SELECTED_DOCUMENT = '[data-blocks-engine-capture-device-document]';
 const MOBILE_ONLY_FRAGMENT = '.data-blocks-engine-capture-mobile-only';
 /** Names the device whose capture a reconciled island was copied from. */
 const DEVICE_ISLAND = 'data-blocks-engine-capture-device-only';
+const DEVICE_BOX_NODE = 'data-blocks-engine-capture-device-box-node';
 
 const mentionsAlternateDocument = (html: string): boolean =>
 	ALTERNATE_DEVICE_DOCUMENTS.some(({ className }) => html.includes(className));
@@ -388,7 +389,7 @@ export function mergeMobileBoxTree(desktop: BoxTree, desktopHtml: string, mobile
  */
 export function graftDeviceObservations(tree: BoxTree, html: string, device: string, captured: BoxTree, capturedHtml: string): BoxTree {
 	const prefix = `${device}:`;
-	if (!html.includes(`${NODE_ID_ATTRIBUTE}="${prefix}`)) return tree;
+	if (!html.includes(`${NODE_ID_ATTRIBUTE}="${prefix}`) && !html.includes(DEVICE_BOX_NODE)) return tree;
 	const declared = Object.keys(tree.viewports);
 	if (!declared.every(name => captured.viewports[name]?.width === tree.viewports[name].width && captured.viewports[name].height === tree.viewports[name].height)) return tree;
 	const $ = cheerio.load(html);
@@ -405,6 +406,17 @@ export function graftDeviceObservations(tree: BoxTree, html: string, device: str
 			|| !declared.every(viewport => Object.hasOwn(node.viewports, viewport))) return;
 		nodes[id] = { children: [], viewports: Object.fromEntries(declared.map(viewport => [viewport, node.viewports[viewport]])) };
 		grafted.push([capturedId, id]);
+	});
+	// A shared element keeps its default node id. Its device counterpart is
+	// direct evidence, not a new node and not a match by route-local number.
+	if (tree.viewports[device]) $(`[${DEVICE_BOX_NODE}][${NODE_ID_ATTRIBUTE}]`).each((_i, element) => {
+		const id = $(element).attr(NODE_ID_ATTRIBUTE)!;
+		let other: unknown;
+		try { other = JSON.parse($(element).attr(DEVICE_BOX_NODE)!)?.[device]; } catch { return; }
+		if (typeof other !== 'string') return;
+		const observation = other && Object.hasOwn(captured.nodes, other) ? captured.nodes[other].viewports[device] : undefined;
+		if (!observation || !Object.hasOwn(nodes, id) || tags.get(other) !== (element as Element).tagName) return;
+		nodes[id] = { ...nodes[id], viewports: { ...nodes[id].viewports, [device]: observation } };
 	});
 	const rule_matches = tree.rule_matches && captured.rule_matches ? graftRuleMatches(tree.rule_matches, captured.rule_matches, grafted, declared) : tree.rule_matches;
 	return { ...tree, nodes, ...(rule_matches ? { rule_matches } : {}) };
@@ -497,7 +509,7 @@ export function writeExportBoxTrees(captureRoot: string, websiteDir: string, pag
 		}
 		for (const { profile } of widthSelected ? [] : ALTERNATE_DEVICE_DOCUMENTS) {
 			const deviceSource = profile === 'mobile' ? mobileSource : sources.get(page.sourcePath.replace(/^html\//, `html-${profile}/`));
-			if (!deviceSource || !resolved.html.includes(`${NODE_ID_ATTRIBUTE}="${profile}:`)) continue;
+			if (!deviceSource || (!resolved.html.includes(`${NODE_ID_ATTRIBUTE}="${profile}:`) && !resolved.html.includes(DEVICE_BOX_NODE))) continue;
 			const device = profile === 'mobile' ? mobile! : JSON.parse(readFileSync(deviceSource, 'utf8')) as BoxTree;
 			captured = graftDeviceObservations(captured, projectedHtml, profile, device, capturedHtml(device));
 		}

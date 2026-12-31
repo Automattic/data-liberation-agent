@@ -211,8 +211,11 @@ export function assembleDeviceDocuments( documents: Record<string, string>, sele
 				// Divergent islands have unique ids; source selectors must address
 				// those ids too, in both the `#id` and exact `[id="…"]` forms,
 				// without changing source selector specificity.
-				const islandIds = ( id: string ): string[] => sheet.keys.filter( key => reconciliation.reconciled.has( key ) )
-					.map( key => `${ id }--data-blocks-engine-capture-${ key }` ).filter( alias => emittedIds.has( alias ) );
+				const islandIds = ( id: string ): string[] => [ ...new Set( sheet.keys.flatMap( key => {
+					const alias = reconciliation.idAliases ? reconciliation.idAliases.get( key )?.get( id ) :
+						reconciliation.reconciled.has( key ) ? `${ id }--data-blocks-engine-capture-${ key }` : undefined;
+					return alias && emittedIds.has( alias ) ? [ alias ] : [];
+				} ) ) ];
 				projected.walkRules( rule => {
 					if ( ! parseSelectorList( rule.selector ) ) { rule.remove(); return; }
 					rule.selector = selectorParser( selectors => {
