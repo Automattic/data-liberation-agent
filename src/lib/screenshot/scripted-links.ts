@@ -257,7 +257,9 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 	let otherRequests = 0;
 	const onRequest = ( request: Request ) => {
 		requests++;
-		if ( request.resourceType() === 'media' && /^(GET|HEAD)$/.test( request.method() ) ) return;
+		// Fetching something to show is not a second action. The cover put back after
+		// one press can load its poster again during the next one.
+		if ( /^(media|image|font|stylesheet)$/.test( request.resourceType() ) && /^(GET|HEAD)$/.test( request.method() ) ) return;
 		// An embedded player or widget keeps sending requests of its own whatever is
 		// pressed. Loading a frame can still be the button's doing.
 		if ( ! request.isNavigationRequest() && request.frame() !== page.mainFrame() ) return;

@@ -669,6 +669,36 @@ browserTest( 'records playback while an embedded frame sends its own requests', 
 	expect( evidence.reasons ).toEqual( { 'page-effect': 1 } );
 }, 20_000 );
 
+browserTest( 'records the next play button while the cover put back on the last one reloads its poster', async ( { newPage, serve } ) => {
+	const posters: string[] = [];
+	const { origin } = await serve( ( request, response ) => {
+		if ( request.url === '/clip.webm' ) { response.setHeader( 'Content-Type', 'video/webm' ); response.end( mediaFixture ); return; }
+		if ( request.url?.startsWith( '/poster' ) ) { posters.push( request.url ); response.statusCode = 404; response.end(); return; }
+		response.setHeader( 'Content-Type', 'text/html' );
+		response.end( `<!doctype html>${ playerStyles }<main>${ coveredPlayer( 'first' ) }${ coveredPlayer( 'second' ) }</main><script>
+			customElements.define('late-poster', class extends HTMLElement {
+				connectedCallback() {
+					if (window.pressed) for (let i = 0; i < 12; i++) setTimeout(() => { new Image().src = '/poster-' + i + '.jpg'; }, i * 40);
+				}
+			});
+			for (const root of document.querySelectorAll('.player')) {
+				if (root.id === 'first') root.querySelector('.cover').append(document.createElement('late-poster'));
+				root.querySelector('button').onclick = () => {
+					window.pressed = true;
+					root.querySelector('.cover').remove();
+					root.querySelector('video').play().catch(() => {});
+				};
+			}
+		</script>` );
+	} );
+	const page = await newPage();
+	await page.goto( origin );
+	const evidence = await probeScriptedLinks( page, await stampScriptedLinkCandidates( page ) );
+	expect( posters.length ).toBeGreaterThan( 0 );
+	expect( evidence.resolved ).toBe( 2 );
+	expect( evidence.reasons ).toBeUndefined();
+}, 20_000 );
+
 it( 'confirms a play press another request blurred only from the same button and media on another device', () => {
 	const clean = ( key: string, control: string ) => ( { candidates: 1, resolved: 1, unresolved: 0, links: {}, actions: { 4: { kind: 'play-media' as const, key, cover: '9', control } } } );
 	const blurred = () => ( { candidates: 2, resolved: 0, unresolved: 2, links: {}, reasons: { 'page-effect': 2 }, unconfirmedPlays: { 1: { key: 'media-a-1', cover: '3', control: 'play' } } } );
