@@ -11,11 +11,13 @@ import type { DroppableAsset } from './export-total-budget.js';
 import type { WebsiteInventory } from './website-inventory.js';
 import { DEFAULT_MAX_FILE_BYTES } from './export-file-limit.js';
 import { resolveExportTotalBudget } from './export-total-budget.js';
-import { safeFetch } from './media-fetch/safe-fetch.js';
+import { BodyTooLargeError, safeFetch } from './media-fetch/safe-fetch.js';
 import { pathWithin } from './portable-assets.js';
 import { srcsetReferences } from './srcset.js';
 
 const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024;
+// Inline viewer data can take longer than the header timeout to transfer.
+const DOCUMENT_BODY_WINDOW = { idleMs: 30_000, maxMs: 90_000 };
 export type EmbeddedDocumentLookup = ReadonlyMap<string, { path: string } | { reason: string }>;
 export interface EmbeddedDocumentAssets {
 	byUrl: EmbeddedDocumentLookup;
@@ -161,7 +163,12 @@ export async function acquireEmbeddedDocumentAssets( outputDir: string, recogniz
 			continue;
 		}
 		try {
-			const response = await safeFetch( source, { maxBytes, category: 'subresource', ...( deadline === undefined ? {} : { signal: AbortSignal.timeout( Math.max( 1, deadline - Date.now() ) ) } ) } );
+			const response = await safeFetch( source, {
+				maxBytes,
+				category: 'subresource',
+				body: DOCUMENT_BODY_WINDOW,
+				...( deadline === undefined ? {} : { signal: AbortSignal.timeout( Math.max( 1, deadline - Date.now() ) ) } ),
+			} );
 			const contentType = response.headers.get( 'content-type' ) ?? '';
 			if ( response.status !== 200 || ! /^text\/html(?:\s*;|\s*$)/i.test( contentType ) || ! response.body.length ) {
 				byUrl.set( source, { reason: `Source did not return an HTML document (HTTP ${ response.status })` } );
@@ -181,8 +188,11 @@ export async function acquireEmbeddedDocumentAssets( outputDir: string, recogniz
 				remaining -= response.body.length;
 			}
 			byUrl.set( source, { path } );
-		} catch {
-			byUrl.set( source, { reason: 'Could not fetch the embedded document within the capture limits' } );
+		} catch ( error ) {
+			const reason = error instanceof BodyTooLargeError ? 'Embedded document exceeds the download byte limit'
+				: error instanceof Error && error.name === 'TimeoutError' ? 'Embedded document download timed out'
+					: 'Could not fetch the embedded document within the capture limits';
+			byUrl.set( source, { reason } );
 		}
 	}
 	return { byUrl, bytesByPath };
