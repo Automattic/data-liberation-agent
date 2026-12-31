@@ -15,6 +15,13 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.67.36] - 2026-12-31
+
+### Fixed
+- style a popup on a device that never opened it
+- let the content of an inlined frame follow the page width
+- write learned sizes with the source's precision, so a line keeps its last word
+
 ## [0.67.35] - 2026-12-31
 
 ### Fixed
