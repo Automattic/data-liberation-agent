@@ -119,9 +119,8 @@ export function placeMovedComponent( base: cheerio.CheerioAPI, id: string, key: 
 	view( '[data-landing]' ).prepend( view( '[data-moved]' ) );
 	const copies = new Map( view( '[data-order]' ).toArray().map( node => [ node.attribs[ 'data-order' ], node ] ) );
 	const compared = all.map( ( node, index ) => ( { own: node, merged: copies.get( String( index ) )!, style: node.attribs.style ?? '' } ) );
-	const roots = region.map( node => copies.get( String( all.indexOf( node ) ) )! );
 	view( '*' ).removeAttr( 'data-moved' ).removeAttr( 'data-landing' ).removeAttr( 'data-order' );
-	const restored = restoredCascade( styles, $, region, view, roots, compared );
+	const restored = restoredCascade( styles, $, view, compared );
 	if ( typeof restored === 'string' ) return undefined;
 	for ( const [ index, style ] of restored ) {
 		const counter = all[ index ] === theirs ? own : counterpart( all[ index ]!, base, id );

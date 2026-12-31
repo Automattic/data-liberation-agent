@@ -167,7 +167,7 @@ export interface ComparedElement {
  * The inline styles that give every element its own cascade back, by position
  * in `elements`, or why some element cannot get it back.
  */
-export function restoredCascade( styles: DeviceStyles, own: cheerio.CheerioAPI, ownRoots: Element[], merged: cheerio.CheerioAPI, mergedRoots: Element[], elements: ComparedElement[] ): Map< number, string > | string {
+export function restoredCascade( styles: DeviceStyles, own: cheerio.CheerioAPI, merged: cheerio.CheerioAPI, elements: ComparedElement[] ): Map< number, string > | string {
 	const names = new Set< string >();
 	for ( const { own: a, merged: b } of elements ) for ( const node of [ a, b ] ) if ( node ) {
 		for ( const token of ( node.attribs.class ?? '' ).split( /\s+/ ) ) if ( token ) names.add( token );
@@ -176,8 +176,9 @@ export function restoredCascade( styles: DeviceStyles, own: cheerio.CheerioAPI, 
 	const lost = elements.map( (): StyleRule[] => [] ), gained = elements.map( (): StyleRule[] => [] ), kept = elements.map( (): StyleRule[] => [] );
 	const ownIndex = new Map( elements.flatMap( ( { own: node }, index ) => node ? [ [ node, index ] as const ] : [] ) );
 	const mergedIndex = new Map( elements.map( ( { merged: node }, index ) => [ node, index ] ) );
-	const matches = ( $: cheerio.CheerioAPI, roots: Element[], selector: string, index: Map< Element, number > ) => new Set(
-		[ ...$( roots ).filter( selector ).toArray(), ...$( roots ).find( selector ).toArray() ].flatMap( node => index.get( node as Element ) ?? [] ) );
+	// Selected in the whole document: a search below the component would miss
+	// every rule that names an ancestor outside it.
+	const matches = ( $: cheerio.CheerioAPI, selector: string, index: Map< Element, number > ) => new Set( $( selector ).toArray().flatMap( node => index.get( node as Element ) ?? [] ) );
 	for ( const rule of styles ) {
 		if ( ! rule.sensitive ) continue;
 		if ( rule.selector === undefined ) {
@@ -186,8 +187,8 @@ export function restoredCascade( styles: DeviceStyles, own: cheerio.CheerioAPI, 
 		}
 		let before, after;
 		try {
-			before = matches( own, ownRoots, rule.selector, ownIndex );
-			after = matches( merged, mergedRoots, rule.selector, mergedIndex );
+			before = matches( own, rule.selector, ownIndex );
+			after = matches( merged, rule.selector, mergedIndex );
 		} catch {
 			if ( ! rule.names.some( name => names.has( name ) ) ) continue;
 			return `cannot match ${ rule.text }`;

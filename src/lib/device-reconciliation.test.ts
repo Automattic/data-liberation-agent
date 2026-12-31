@@ -274,6 +274,13 @@ describe( 'device component reconciliation', () => {
 		if ( copies === 1 ) expect( $( `[class="wide"]${ desktop || tablet ? `[${ ( desktop || tablet ).trim() }]` : '' }` ) ).toHaveLength( 1 );
 	} );
 
+	it( 'keeps a card per device when a rule naming an ancestor of the list would reach only the shared one', () => {
+		// The phone's <article> becomes a <div>, which the second rule selects through <main>.
+		const card = ( tag: string, container: string ) => document( `<div id="list"><${ tag } class="card ${ container }"><p id="cake">Cake</p></${ tag }></div>` );
+		const { body } = reconcileDeviceDocuments( { desktop: card( 'div', 'wide' ), tablet: card( 'article', 'narrow' ) }, selection, () => '.narrow{margin:5px}main div.card{margin:0}' );
+		expect( cheerio.load( body )( 'p[id^="cake"]' ) ).toHaveLength( 2 );
+	} );
+
 	it.each( [
 		[ 'one image where the default file covers the phone', 'w_240,h_120', 'width:120px;height:60px', 1, undefined ],
 		[ 'one image with the phone\'s denser file', 'w_960,h_480', 'width:240px;height:120px', 1, 'https://cdn.test/a.png/v1/fill/w_480,h_240/a.png 1x, https://cdn.test/a.png/v1/fill/w_960,h_480/a.png 2x' ],
