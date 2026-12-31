@@ -126,7 +126,8 @@ export class ContentFrameWidths {
 		try {
 			const measure = async () => {
 				await frame.baseline.evaluate( state => state.reconcile() );
-				return ( await frame.baseline.evaluate( collectFluidMeasurementFacts, ID_ATTRIBUTE ) ).map( facts => fluidMeasurement( facts, LEARNABLE_PROPERTIES ) );
+				// An element that kept moving at one width is out; waiting for it at every other would cost the route its time.
+				return ( await frame.baseline.evaluate( collectFluidMeasurementFacts, ID_ATTRIBUTE ) ).filter( facts => ! frame.moving.has( facts.id ) ).map( facts => fluidMeasurement( facts, LEARNABLE_PROPERTIES ) );
 			};
 			const box = () => frame.element.evaluate( element => ( { width: element.clientWidth, height: element.clientHeight } ) );
 			const deadline = Date.now() + SETTLE_MS;
