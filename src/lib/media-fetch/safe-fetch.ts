@@ -178,7 +178,10 @@ export async function safeFetch(rawUrl: string, opts: SafeFetchOpts = {}): Promi
 
     // Unreachable: the loop returns or throws on every path.
     throw new Error(`too many redirects (> ${maxRedirects})`);
-  } finally { cancel?.(); }
+  } finally {
+    clearTimeout(waiting);
+    cancel?.();
+  }
 }
 
 /** What Node puts on `cause`; `host` and `cert` accompany a hostname mismatch only. */

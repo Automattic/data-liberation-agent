@@ -283,8 +283,11 @@ and `src="/embedded-documents/<sha256>.html"` references an opaque asset under
 `website/embedded-documents/`, named by the SHA-256 of its unchanged served
 bytes. It is not listed as a route. Its sandbox is exactly
 `allow-scripts allow-forms allow-popups allow-downloads` (never `allow-same-origin`).
-If capture cannot copy the document, including when it detects a dependency on a
-relative file, the iframe keeps its source URL and capture records a diagnostic.
+The download is limited to 10 MiB per document (or a lower capture limit).
+The response body may outlast the header timeout while bytes keep arriving,
+but remains subject to idle, total transfer, and capture deadlines. If capture
+cannot copy the document, including when it detects a dependency on a relative
+file, the iframe keeps its source URL and capture records a diagnostic.
 
 ## Migration
 
