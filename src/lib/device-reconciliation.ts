@@ -207,8 +207,8 @@ function reconcileDevices( documents: Record<string, string>, selection: DeviceD
 	const sources = deviceSources( documents, readLinkedStylesheet );
 	for ( const node of merged( `[${ HIDE }][id]` ).toArray() ) {
 		const component = merged( node ), id = node.attribs.id!;
-		// A header or footer has to take the same shape on every route.
-		if ( apart.has( id ) || component.closest( `[${ ONLY }],header,footer` ).length ) continue;
+		// A header or footer has to take the same shape on every route. An image does.
+		if ( apart.has( id ) || component.closest( node.tagName === 'img' ? `[${ ONLY }]` : `[${ ONLY }],header,footer` ).length ) continue;
 		const copies = new Map( [ ...reconciled ].flatMap( key => {
 			const copy = component.siblings( `[${ ONLY }="${ key }"]` ).filter( ( _i, other ) => other.attribs.id === copyId( id, key ) );
 			return copy.length === 1 ? [ [ key, copy ] as const ] : [];
