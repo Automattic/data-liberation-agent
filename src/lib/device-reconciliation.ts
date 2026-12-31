@@ -8,6 +8,7 @@ import { stylesheetsReferenceIds, type LinkedStylesheetReader } from './responsi
 import { standsInForSelect } from './device-select-choices.js';
 import type { DeviceDocumentSelection } from './document-selection.js';
 import { deviceSources, mergeDeviceCopies } from './device-copy-merge.js';
+import { sharesPlayCover } from './device-play-cover.js';
 import { placeMovedComponent, type DeviceBoxes } from './device-moved-component.js';
 import { parseSrcset } from './srcset.js';
 import { RESPONSIVE_DESKTOP_ONLY_CLASS, RESPONSIVE_MOBILE_ONLY_CLASS } from './viewport-correspondence.js';
@@ -205,10 +206,17 @@ function reconcileDevices( documents: Record<string, string>, selection: DeviceD
 		} );
 	}
 	const sources = deviceSources( documents, readLinkedStylesheet );
+	const sharedPlayCover = ( id: string ): boolean => {
+		const covers = [ selection.defaultDocument, ...reconciled ].flatMap( key => {
+			const source = sources( key ), found = source?.$( '[id]' ).toArray().filter( other => other.attribs.id === id );
+			return found?.length === 1 ? [ { cover: found[ 0 ]!, source: source! } ] : [];
+		} );
+		return covers.length === reconciled.size + 1 && sharesPlayCover( covers );
+	};
 	for ( const node of merged( `[${ HIDE }][id]` ).toArray() ) {
 		const component = merged( node ), id = node.attribs.id!;
 		// A header or footer has to take the same shape on every route.
-		if ( apart.has( id ) || component.closest( `[${ ONLY }],header,footer` ).length ) continue;
+		if ( component.closest( `[${ ONLY }],header,footer` ).length || ( apart.has( id ) && ! sharedPlayCover( id ) ) ) continue;
 		const copies = new Map( [ ...reconciled ].flatMap( key => {
 			const copy = component.siblings( `[${ ONLY }="${ key }"]` ).filter( ( _i, other ) => other.attribs.id === copyId( id, key ) );
 			return copy.length === 1 ? [ [ key, copy ] as const ] : [];

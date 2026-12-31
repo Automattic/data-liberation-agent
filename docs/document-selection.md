@@ -162,7 +162,9 @@ component one tree cannot serve ships once per device and the rest stays shared:
   themselves (a grid area, an absolute box);
 - a component whose viewport entrance differs in more than the pixel lengths each
   canvas measured. Invalid entrance evidence still keeps the documents separate;
-- a component whose per-device class sizes a button it directly holds.
+- a component whose per-device class sizes a button it directly holds, unless it
+  is the cover of a video whose recorded play button is a drawing in a layer over
+  the poster (`src/lib/device-play-cover.ts`).
 
 Such a component is stored once after all when every device can be shown to keep
 its look (`src/lib/device-copy-merge.ts`). Two cases need no layout of their own:

@@ -332,6 +332,32 @@ describe( 'device component reconciliation', () => {
 			.toEqual( [ [ 'bread', 'order:0' ], [ 'cake', 'order:2' ], [ 'tea', 'order:1' ], [ 'milk', 'order:3' ] ] );
 	} );
 
+	const layer = '.layer{position:absolute}', drawing = '<svg viewBox="0 0 9 9"><path d="M0 0l9 4-9 4z"></path></svg>', recorded = 'data-blocks-engine-capture-action="play-media" data-blocks-engine-capture-action-media="film-1"';
+	it.each( [
+		[ 'once when the phone\'s class sizes its drawn play button', layer, recorded, drawing, '260,204', 1, 1 ],
+		[ 'once around a poster per device when the phone crops it differently', layer, recorded, drawing, '280,158', 1, 2 ],
+		[ 'per device when the button holds words', layer, recorded, `${ drawing }Play`, '260,204', 2, 2 ],
+		[ 'per device when the phone recorded no press', layer, '', drawing, '260,204', 2, 2 ],
+		[ 'per device when the button is not in a layer over the poster', '', recorded, drawing, '260,204', 2, 2 ],
+	] )( 'stores the cover of a video %s', ( _case, css, phoneAction, label, phoneBox, buttons, posters ) => {
+		const cover = ( classes: string, box: string, action: string ) => {
+			const [ width, height ] = box.split( ',' );
+			return document( `<div id="player"><video src="/film.mp4" data-blocks-engine-capture-media-key="film-1"></video><div id="cover" class="${ classes }" data-blocks-engine-capture-media-cover="film-1"><div id="poster"><img alt="" src="https://cdn.test/still.jpg/v1/fill/w_${ width },h_${ height },al_c,q_80/still.jpg" style="object-fit:cover;width:${ width }px;height:${ height }px"></div><div class="layer"><button class="play" aria-label="Play video" ${ action }>${ label }</button></div></div></div>` ).replace( '</head>', `<style>.play{width:50px;height:50px}.small .play{width:30px;height:30px}${ css }</style></head>` );
+		};
+		const { body, reconciled } = reconcileDeviceDocuments( { desktop: cover( 'cover', '304,239', recorded ), tablet: cover( 'cover small', phoneBox, phoneAction ) }, selection, () => 'p{margin:0}' );
+		expect( [ ...reconciled ] ).toEqual( [ 'tablet' ] );
+		const $ = cheerio.load( body );
+		expect( [ $( 'button' ).length, $( 'img' ).length ] ).toEqual( [ buttons, posters ] );
+		for ( const [ device, classes, box, action ] of [ [ 'desktop', 'cover', 'width:304px', recorded ], [ 'tablet', 'cover small', `width:${ phoneBox.split( ',' )[ 0 ] }px`, phoneAction ] ] as const ) {
+			const shown = shownOn( body, device );
+			expect( [ shown( '#cover' ).attr( 'class' ), shown( 'img' ).length, shown( 'button' ).length ] ).toEqual( [ classes, 1, 1 ] );
+			expect( shown( 'img' ).attr( 'style' ) ).toContain( box );
+			// The press and the cover it removes still name the video.
+			const other = device === 'desktop' ? 'tablet' : 'desktop', own = $( 'button' ).filter( ( _i, node ) => ! $( node ).closest( `[data-blocks-engine-capture-device-only="${ other }"],[data-blocks-engine-capture-device-hide="${ device }"]` ).length );
+			expect( [ own.attr( 'data-blocks-engine-capture-action-media' ), own.closest( '[data-blocks-engine-capture-media-cover]' ).attr( 'data-blocks-engine-capture-media-cover' ) ] ).toEqual( [ action ? 'film-1' : undefined, 'film-1' ] );
+		}
+	} );
+
 	it( 'keeps the order of a flex container where another one would store more', () => {
 		// An empty slot moves with the first card on the phone, so ordering the cards by it parts texts that match in place.
 		const list = ( container: string, ...cards: string[] ) => document( `<div id="menu" class="${ container }"><div class="list">${ cards.map( card => `<div class="card">${ card }</div>` ).join( '' ) }</div></div>` );
