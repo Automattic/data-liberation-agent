@@ -30,8 +30,14 @@ const VISUAL_IFRAME_EVIDENCE_ATTRIBUTES = {
 };
 
 // The node id binds the frame's captured box, the evidence its geometry is rebuilt from.
+// The device attributes say which device shows the frame, and how: without them
+// every device's frame would show on all of them.
 const VISUAL_IFRAME_ATTRIBUTES = new Set( [
 	NODE_ID_ATTRIBUTE,
+	'data-blocks-engine-capture-device-class',
+	'data-blocks-engine-capture-device-hide',
+	'data-blocks-engine-capture-device-inline',
+	'data-blocks-engine-capture-device-only',
 	'allow',
 	'allowfullscreen',
 	'class',

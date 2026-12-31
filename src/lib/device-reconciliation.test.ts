@@ -2,6 +2,7 @@ import * as cheerio from 'cheerio';
 import { devices } from 'playwright';
 import { describe, expect } from 'vitest';
 import { it } from '../../test/browser.js';
+import { safeCapturedPageHtml } from './captured-page-html.js';
 import { reconcileDeviceDocuments } from './device-reconciliation.js';
 import type { DeviceDocumentSelection } from './document-selection.js';
 import { RUNTIME_STATE_CLASSES } from './screenshot/initial-document.js';
@@ -44,6 +45,18 @@ describe( 'device component reconciliation', () => {
 			expect( $( '[data-blocks-engine-capture-device-only],[data-blocks-engine-capture-device-hide]' ).length ).toBe( 0 );
 			expect( $( '#details p' ).toArray().map( node => $( node ).html() ) ).toEqual( [ 'Registration 123456789', 'Phone: 0123456789, weekdays', `Phone: ${ link }, weekdays` ] );
 		}
+	} );
+
+	it( 'shows a frame only on the device that has it', () => {
+		const frame = ( name: string, height: number ) => `<iframe title="${ name }" src="https://maps.example/${ name }" width="100%" height="${ height }" data-blocks-engine-capture-visual-iframe-src="https://maps.example/${ name }" data-blocks-engine-capture-visual-iframe-width="640" data-blocks-engine-capture-visual-iframe-height="${ height }"></iframe>`;
+		const { body } = reconcileDeviceDocuments( { desktop: document( `<div id="map">${ frame( 'wide', 450 ) }</div>` ), tablet: document( `<div id="map">${ frame( 'narrow', 240 ) }</div>` ) }, selection, () => '' );
+		const shown = ( device: string ) => {
+			const $ = cheerio.load( safeCapturedPageHtml( `<html><head></head><body>${ body }</body></html>` ).html );
+			$( `[data-blocks-engine-capture-device-hide~="${ device }"],[data-blocks-engine-capture-device-only]:not([data-blocks-engine-capture-device-only="${ device }"])` ).remove();
+			return $( 'iframe' ).toArray().map( node => node.attribs.title );
+		};
+		expect( shown( 'desktop' ) ).toEqual( [ 'wide' ] );
+		expect( shown( 'tablet' ) ).toEqual( [ 'narrow' ] );
 	} );
 
 	it( 'keeps the grid spacer each device\'s own rules hold open', () => {
