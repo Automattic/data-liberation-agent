@@ -135,9 +135,17 @@ export async function captureFullPageRaster( page: Page, excludedMotion: string[
 	// the page then has next to nothing to scroll, and Chromium moves it back to
 	// its start and leaves it there. At that size only, keep the content of every
 	// scrolled element larger than its offset; the layout that paints is untouched.
+	//
+	// Chromium does not render another site's frame while it lies outside the
+	// viewport, and at 1x1px nearly every frame does: the raster then shows the
+	// page's background where a visitor sees the frame, and a second raster can
+	// agree with it. At that size only, keep each shown frame at the viewport's
+	// origin, out of any ancestor that would move or clip it. A frame nested in
+	// one of these frames is not covered.
 	const held = await page.evaluateHandle( () => {
 		const sheet = new CSSStyleSheet();
 		const mark = 'data-lib-raster-scrolled';
+		const frameMark = 'data-lib-raster-frame', aroundFrame = 'data-lib-raster-around-frame';
 		const ended = { '': 'data-lib-raster-ended', '::before': 'data-lib-raster-ended-before', '::after': 'data-lib-raster-ended-after' };
 		sheet.replaceSync( `*,*::before,*::after,*::backdrop{transition:none!important}
 			${ Object.entries( ended ).map( ( [ pseudo, name ] ) => `[${ name }]${ pseudo }{animation-delay:-1e6s!important}` ).join( '' ) }
@@ -145,10 +153,13 @@ export async function captureFullPageRaster( page: Page, excludedMotion: string[
 			@media (max-width:1px){
 				[${ mark }] *{min-width:100000px!important;min-height:100000px!important}
 				[${ mark }][${ mark }]{min-width:0!important;min-height:0!important;max-width:1px!important;max-height:1px!important}
+				[${ frameMark }]{position:fixed!important;left:0!important;top:0!important;margin:0!important}
+				[${ frameMark }],[${ aroundFrame }]{transform:none!important;translate:none!important;rotate:none!important;scale:none!important;perspective:none!important;filter:none!important;backdrop-filter:none!important;contain:none!important;container-type:normal!important;content-visibility:visible!important;will-change:auto!important}
 			}` );
 		const roots: ( Document | ShadowRoot )[] = [ document ];
 		const scrolled: Element[] = [];
 		const finished: { element: Element; name: string }[] = [];
+		const framed: { element: Element; name: string }[] = [];
 		for ( const root of roots ) {
 			for ( const element of root.querySelectorAll( '*' ) ) {
 				if ( element.shadowRoot ) roots.push( element.shadowRoot );
@@ -161,12 +172,16 @@ export async function captureFullPageRaster( page: Page, excludedMotion: string[
 					if ( ! active ) finished.push( { element, name } );
 				}
 				if ( element !== document.scrollingElement && ( element.scrollLeft || element.scrollTop ) ) scrolled.push( element );
+				if ( element instanceof HTMLIFrameElement && element.checkVisibility() ) {
+					framed.push( { element, name: frameMark } );
+					for ( let node: Element | null = element; ( node = node.parentElement ?? ( node.getRootNode() as ShadowRoot ).host ?? null ); ) framed.push( { element: node, name: aroundFrame } );
+				}
 			}
 			root.adoptedStyleSheets = [ ...root.adoptedStyleSheets, sheet ];
 		}
 		for ( const element of scrolled ) element.setAttribute( mark, '' );
-		for ( const { element, name } of finished ) element.setAttribute( name, '' );
-		return { roots, sheet, scrolled, mark, finished };
+		for ( const { element, name } of [ ...finished, ...framed ] ) element.setAttribute( name, '' );
+		return { roots, sheet, scrolled, mark, named: [ ...finished, ...framed ] };
 	} );
 	const unrenderedNoscript = await page.evaluateHandle( () => [ ...document.querySelectorAll<HTMLElement>( 'noscript' ) ]
 		.filter( element => ! element.getClientRects().length )
@@ -273,9 +288,9 @@ export async function captureFullPageRaster( page: Page, excludedMotion: string[
 			for ( const { element, display, priority } of entries ) element.style.setProperty( 'display', display, priority );
 		} );
 		await unrenderedNoscript.dispose();
-		await held.evaluate( ( { roots, sheet, scrolled, mark, finished } ) => {
+		await held.evaluate( ( { roots, sheet, scrolled, mark, named } ) => {
 			for ( const element of scrolled ) element.removeAttribute( mark );
-			for ( const { element, name } of finished ) element.removeAttribute( name );
+			for ( const { element, name } of named ) element.removeAttribute( name );
 			for ( const root of roots ) root.adoptedStyleSheets = root.adoptedStyleSheets.filter( adopted => adopted !== sheet );
 		} );
 		await held.dispose();

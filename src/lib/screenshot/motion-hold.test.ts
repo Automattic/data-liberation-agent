@@ -6,7 +6,7 @@ import { describe, expect, it as unit } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { exportWebsiteCapture } from '../capture-export.js';
 import { createReferenceCollector, type FidelityReference } from '../fidelity/reference.js';
-import { alignSourceMotion, capturedSwaps, holdSourceMotion, MOTION_HOLD_KEY, motionDisagreement, PaintRotation, observeMotionHold, readPaintedTokens, readPaintState, recordedSourceMotion, releaseSourceMotion, RouteMotionEvidence, type SourceMotion, swapCandidates } from './motion-hold.js';
+import { alignSourceMotion, capturedSwaps, holdSourceMotion, MOTION_HOLD_KEY, motionDisagreement, PaintRotation, observeMotionHold, readPaintedTokens, readPaintState, readScriptedMotion, recordedSourceMotion, releaseSourceMotion, RouteMotionEvidence, type SourceMotion, swapCandidates } from './motion-hold.js';
 import { NODE_ID_ATTRIBUTE } from './box-tree.js';
 import { captureScreenshots } from './screenshotter.js';
 
@@ -483,6 +483,15 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 	}, 20_000 );
 
 	// Sub-second: painted tokens exclude hidden and clipped slides.
+	it( 'tells a layout the page corrects once from motion', async ( { newPage } ) => {
+		const page = await newPage();
+		await page.setContent( `<div id="layer" style="transform:translate(67px)">Layer</div><div id="swing" style="transform:rotate(0deg)">Swing</div>
+			<script>(function step() { document.querySelector( '#swing' ).style.transform = 'rotate(' + performance.now() + 'deg)'; requestAnimationFrame( step ); })();</script>` );
+		// The correction falls between the first two readings.
+		await page.evaluate( () => { setTimeout( () => { document.querySelector<HTMLElement>( '#layer' )!.style.transform = 'translate(30px)'; }, 60 ); } );
+		expect( await readScriptedMotion( page ) ).toEqual( [ expect.stringContaining( 'div:nth-child(2)' ) ] );
+		expect( await page.evaluate( () => document.querySelector<HTMLElement>( '#layer' )!.style.transform ) ).toBe( 'translate(30px)' );
+	}, 20_000 );
 	it( 'reads painted text, excluding hidden, transparent and clipped content', async ( { newPage } ) => {
 		const page = await newPage();
 		await page.setContent( `<style>.track{width:200px;overflow:hidden;white-space:nowrap}.track span{display:inline-block;width:200px}</style>

@@ -17,8 +17,8 @@ export function useShippedSettleWindows(): void {
 }
 
 /** Call first in a test whose images or embeds never finish, so it does not sit through the shipped deadlines. */
-export function useShortSourceDeadlines(): void {
+export function useShortSourceDeadlines( overrides: Partial<typeof SOURCE_DEADLINES> = {} ): void {
 	const deadlines = { ...SOURCE_DEADLINES };
-	Object.assign( SOURCE_DEADLINES, { swappedMs: 800, readyMs: 4_000, streamMs: 12_000, embedMs: 3_000 } );
+	Object.assign( SOURCE_DEADLINES, { swappedMs: 800, readyMs: 4_000, streamMs: 12_000, embedMs: 3_000, lateLoadMs: 3_000, frameFontMs: 3_000, ...overrides } );
 	onTestFinished( () => { Object.assign( SOURCE_DEADLINES, deadlines ); } );
 }
