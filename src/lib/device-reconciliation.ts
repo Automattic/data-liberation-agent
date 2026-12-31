@@ -1,6 +1,7 @@
 import * as cheerio from 'cheerio';
 import { ownDocument, readDocument, releaseDocument } from './parsed-documents.js';
 import { shareContactLinks } from './shared-contact-links.js';
+import { scopeDeviceImageRenditions } from './device-image-renditions.js';
 import type { Element } from 'domhandler';
 import { mergeViewportEntranceStates, VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
 import { identitySubsetMerge, RECONCILE_NODE_ATTRIBUTE as NODE, RECONCILE_SEGMENT_ATTRIBUTE as DEVICE_SEGMENT } from './responsive-assembly.js';
@@ -194,6 +195,7 @@ export function reconcileDeviceDocuments( documents: Record<string, string>, sel
 		reason: reconciled.size ? 'Stable identities reconciled under source-owned device selection' : Object.values( devices )[ 0 ]?.reason ?? 'No non-default device document captured',
 		devices,
 	};
+	scopeDeviceImageRenditions( merged, documents, selection.defaultDocument, reconciled );
 	return { body: merged( 'body' ).html() ?? '', reconciled, sharedSegments, evidence };
 }
 
