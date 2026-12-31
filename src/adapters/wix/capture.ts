@@ -26,6 +26,7 @@ import { staticWixRepeaters } from './repeater-grid.js';
 import { annotateWixInteractionEvidence } from './interaction-evidence.js';
 import { waitForWixHydration } from './hydration.js';
 import { revealWixGalleryProducts } from './product-gallery.js';
+import { mountWixVideoPlayers } from './video-mount.js';
 import { WIX_LIKE_CONTROLS, withoutWixLikeControls } from './like-controls.js';
 import { annotateWixAuthorProfiles, wixMemberProfileCandidate, wixMemberProfileOmission } from './member-profiles.js';
 
@@ -1046,7 +1047,12 @@ export const capture: LiberationHooks = {
 			process.stderr.write( `[wix] ${ ctx.url } (${ ctx.viewport }): store gallery not shown within the wait\n` );
 			ctx.unfinished?.( 'Wix Stores gallery' );
 		}
-		if ( images || comments !== 'none' || products !== 'none' ) await restoreScroll();
+		const players = await mountWixVideoPlayers( page );
+		if ( players === 'pending' ) {
+			process.stderr.write( `[wix] ${ ctx.url } (${ ctx.viewport }): video player not built within the wait\n` );
+			ctx.unfinished?.( 'Wix video player' );
+		}
+		if ( images || comments !== 'none' || products !== 'none' || players !== 'none' ) await restoreScroll();
 		for ( const [ index, fragment ] of fragments.entries() ) {
 			// Opening a runtime menu may have replaced every previously marked link.
 			await page.evaluate( collectWixAnchorFragments, WIX_CAPTURE_CHROME_SELECTOR );
