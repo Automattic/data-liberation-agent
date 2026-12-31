@@ -382,6 +382,9 @@ async function pointAtGoogleMap( handle: ElementHandle< Element >, embed: string
 			frame.setAttribute( 'src', args.embed );
 			frame.setAttribute( args.attribute, 'wix-google-map' );
 			frame.removeAttribute( 'data-src' );
+			// Wix sizes the frame to its box, which differs by device. The export
+			// writes one device's pixels over this attribute, so say it in CSS too.
+			if ( frame.getAttribute( 'height' ) === '100%' ) ( frame as HTMLElement ).style.height = '100%';
 		},
 		{ embed, attribute: WIX_PORTED_MAP_ATTRIBUTE }
 	);

@@ -361,6 +361,11 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix runtime embed
 		await portWixRuntimeEmbeds( page );
 		expect( await mapIn( page ).getAttribute( 'src' ) ).toBe( MODEL_EMBED );
 		expect( await page.evaluate( () => scrollY ) ).toBe( 0 );
+		// The export states one device's pixel height; the frame still fills the box each device gives it.
+		expect( await mapIn( page ).evaluate( ( frame ) => {
+			frame.setAttribute( 'height', '450' );
+			return frame.getBoundingClientRect().height;
+		} ) ).toBe( 240 );
 	}, 30_000 );
 
 	it( 'reads a map\'s location from the page model when its wrapper never draws it', async ({ newPage }) => {
