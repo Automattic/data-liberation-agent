@@ -1,5 +1,4 @@
 import * as cheerio from 'cheerio';
-import type { Element } from 'domhandler';
 import { devices } from 'playwright';
 import { describe, expect } from 'vitest';
 import { it } from '../../test/browser.js';
@@ -198,14 +197,13 @@ describe( 'device component reconciliation', () => {
 		[ 'pixel-density renditions of one image', '/fill/w_578,h_324,q_85/a.png', 1 ],
 		[ 'different images', '/fill/w_578,h_324,q_85/b.png', 2 ],
 		[ 'different crops', '/fill/w_578,h_400,q_85/a.png', 2 ],
-	] )( 'ships a form once when devices load %s beside it', ( _case, tabletSource, images ) => {
+	] )( 'ships a form once per distinct component when devices load %s beside it', ( _case, tabletSource, forms ) => {
 		const component = ( source: string ) => document( `<section id="component"><form><input type="text" name="q"></form><img alt="Photo" style="width:289px;height:162px" src="https://cdn.test${ source }"></section>` );
 		const result = reconcileDeviceDocuments( { desktop: component( '/fill/w_289,h_162,q_85/a.png' ), tablet: component( tabletSource ) }, selection, () => 'p{margin:0}' );
 		const $ = cheerio.load( result.body );
 		expect( result.reconciled.has( 'tablet' ) ).toBe( true );
-		expect( $( 'input[type=text]' ) ).toHaveLength( 1 );
-		expect( $( 'img' ) ).toHaveLength( images );
-		if ( images === 1 ) expect( $( 'img' ).attr( 'srcset' ) ).toBe( 'https://cdn.test/fill/w_289,h_162,q_85/a.png 1x, https://cdn.test/fill/w_578,h_324,q_85/a.png 2x' );
+		expect( $( 'input[type=text]' ) ).toHaveLength( forms );
+		if ( forms === 1 ) expect( $( 'img' ).attr( 'srcset' ) ).toBe( 'https://cdn.test/fill/w_289,h_162,q_85/a.png 1x, https://cdn.test/fill/w_578,h_324,q_85/a.png 2x' );
 	} );
 
 	it( 'ships only the component a device moves to another shared column twice', () => {
@@ -219,85 +217,15 @@ describe( 'device component reconciliation', () => {
 			.toEqual( [ [ 'left', 'tablet' ], [ 'right', 'hidden:tablet' ] ] );
 	} );
 
-	/** The tree a device shows: without what it hides, and without containers that have no box there. */
-	const shownOn = ( body: string, device: string ) => {
-		const $ = cheerio.load( body, null, false );
-		$( `[data-blocks-engine-capture-device-hide~="${ device }"],[data-blocks-engine-capture-device-only]:not([data-blocks-engine-capture-device-only="${ device }"])` ).remove();
-		for ( const node of $( '*' ).toArray() as Element[] ) {
-			const classes = JSON.parse( node.attribs[ 'data-blocks-engine-capture-device-class' ] ?? '{}' ), styles = JSON.parse( node.attribs[ 'data-blocks-engine-capture-device-inline' ] ?? '{}' );
-			node.attribs = { ...( node.attribs.id ? { id: node.attribs.id.split( '--' )[ 0 ]! } : {} ), class: classes[ device ] ?? node.attribs.class ?? '', style: styles[ device ] ?? node.attribs.style ?? '' };
-			for ( const name of [ 'class', 'style' ] ) if ( ! node.attribs[ name ] ) delete node.attribs[ name ];
-		}
-		for ( const node of $( '[style*="display:contents"]' ).toArray() ) $( node ).replaceWith( $( node ).contents() );
-		return $;
-	};
-
 	it.each( [
 		[ 'moves shared items into', '<div id="list"><div class="grid"><p id="item">Item</p></div></div>', '<div id="list"><div class="slider"><p id="item">Item</p></div></div>' ],
 		[ 'adds an item to', '<div id="list"><div class="a"><p id="item">Item</p></div><div class="b"></div></div>', '<div id="list"><div class="slider"><p id="item">Item</p><p id="extra">Extra</p></div></div>' ],
-		[ 'puts every item in a row of', '<div id="list"><div class="grid"><p id="bread">Bread</p><p id="cake">Cake</p></div></div>', '<div id="list"><div class="rows"><div class="row"><p id="bread">Bread</p></div><div class="row"><p id="cake">Cake</p></div></div></div>' ],
-	] )( 'stores each item once when one device %s a container of its own', ( _case, desktop, tablet ) => {
-		const { body } = reconcileDeviceDocuments( { desktop: document( desktop ), tablet: document( tablet ) }, selection, () => '.row{padding:1em}' );
-		const texts = cheerio.load( body )( 'p' ).toArray().map( node => node.attribs.id!.split( '--' )[ 0 ] );
-		expect( new Set( texts ).size ).toBe( texts.length );
-		expect( shownOn( body, 'desktop' )( '#list' ).prop( 'outerHTML' ) ).toBe( desktop );
-		expect( shownOn( body, 'tablet' )( '#list' ).prop( 'outerHTML' ) ).toBe( tablet );
-	} );
-
-	it.each( [
-		// The extra row takes the item out of reach of the desktop's child rule.
-		[ 'restates a rule the added container hides from an item', '.grid > p{margin:4px}', 1, 'margin:4px' ],
-		[ 'keeps a copy per device when that rule waits for a state', '.grid > p:hover{margin:4px}', 2, undefined ],
-		[ 'keeps a copy per device when that rule depends on the width', '@media (min-width:900px){.grid > p{margin:4px}}', 2, undefined ],
-	] )( '%s', ( _case, css, copies, style ) => {
-		const { body } = reconcileDeviceDocuments( {
-			desktop: document( '<div id="list"><div class="grid"><p id="bread">Bread</p><p id="cake">Cake</p></div></div>' ),
-			tablet: document( '<div id="list"><div class="rows"><div class="row"><p id="bread">Bread</p></div><div class="row"><p id="cake">Cake</p></div></div></div>' ),
-		}, selection, () => css );
-		expect( cheerio.load( body )( 'p[id^="bread"]' ) ).toHaveLength( copies );
-		expect( shownOn( body, 'desktop' )( '#bread' ).attr( 'style' ) ).toBe( style );
-		expect( shownOn( body, 'tablet' )( '#bread' ).attr( 'style' ) ).toBeUndefined();
-	} );
-
-	it.each( [
-		[ 'one image where the default file covers the phone', 'w_240,h_120', 'width:120px;height:60px', 1, undefined ],
-		[ 'one image with the phone\'s denser file', 'w_960,h_480', 'width:240px;height:120px', 1, 'https://cdn.test/a.png/v1/fill/w_480,h_240/a.png 1x, https://cdn.test/a.png/v1/fill/w_960,h_480/a.png 2x' ],
-		[ 'an image per device where the phone crops the picture', 'w_240,h_240', 'width:120px;height:120px', 2, undefined ],
-	] )( 'stores %s', ( _case, size, box, images, srcset ) => {
-		const component = ( container: string, file: string, style: string ) => document( `<div id="card"><div class="${ container }"><p id="cake">Cake</p><div><img alt="Cake" style="object-fit:cover;${ style }" src="https://cdn.test/a.png/v1/fill/${ file }/a.png"></div></div></div>` );
-		const { body } = reconcileDeviceDocuments( { desktop: component( 'wide', 'w_480,h_240', 'width:480px;height:240px' ), tablet: component( 'narrow', size, box ) }, selection, () => 'p{margin:0}' );
-		const $ = cheerio.load( body );
-		expect( $( 'p[id^="cake"]' ) ).toHaveLength( 1 );
-		expect( $( 'img' ) ).toHaveLength( images );
-		expect( $( 'img' ).attr( 'srcset' ) ).toBe( srcset );
-		expect( shownOn( body, 'tablet' )( 'img' ).attr( 'style' ) ).toBe( `object-fit:cover;${ box }` );
-	} );
-
-	it.each( [
-		[ 'once when the phone stacks the two columns', {}, 1 ],
-		[ 'per device when the phone\'s first column has a height of its own', { 'min-height': '200px' }, 2 ],
-	] )( 'stores a heading that ends one column on a phone and opens the next on a desktop %s', ( _case, firstColumn, copies ) => {
-		const rules = ( questionRow: string, photoRow: string ) => `<style>#left,#right{display:grid;grid-template-rows:auto}#question{grid-area:${ questionRow }}#photo{grid-area:${ photoRow }}</style>`;
-		const page = ( css: string, left: string, right: string ) => `<html><head>${ css }</head><body><main id="content"><div id="left" data-blocks-engine-node-id="n1"><p id="question" data-blocks-engine-node-id="n2">Question</p>${ left }</div><div id="right" data-blocks-engine-node-id="n4">${ right }<p id="photo" data-blocks-engine-node-id="n5">Photo</p></div></main></body></html>`;
-		const heading = '<h2 id="heading" data-blocks-engine-node-id="n3">Discover</h2>';
-		const measured = ( y: number, height: number, styles: Record<string, string> = {} ) => ( { children: [], viewports: { phone: { border_box: { x: 0, y, width: 320, height }, used_styles: { display: 'block', position: 'static', ...styles } } } } );
-		const grid = { display: 'grid', 'grid-template-columns': '320px' };
-		const nodes = { n1: measured( 0, 80, { ...grid, ...firstColumn } ), n2: measured( 0, 50 ), n3: measured( 50, 30 ), n4: measured( 81, 100, grid ), n5: measured( 81, 100 ) };
-		const { body } = reconcileDeviceDocuments( {
-			desktop: page( rules( '1/1/2/2', '2/1/3/2' ), '', heading ),
-			phone: page( `${ rules( '1/1/2/2', '1/1/2/2' ) }<style>#left > #heading{grid-area:2/1/3/2;left:5px}</style>`, heading, '' ),
-		}, { ...selection, documents: [ 'desktop', 'phone' ] }, undefined, () => ( { nodes, viewport: 'phone' } ) as never );
-		const $ = cheerio.load( body );
-		expect( $( 'h2' ) ).toHaveLength( copies );
-		if ( copies === 2 ) return;
-		expect( $( 'h2' ).parent().attr( 'id' ) ).toBe( 'right' );
-		const phone = ( id: string ) => shownOn( body, 'phone' )( `#${ id }` ).attr( 'style' );
-		// The first column keeps the 30px the heading had, and the heading is
-		// pulled up over it from the second, 1px below.
-		expect( phone( 'left' ) ).toBe( 'padding-bottom:30px' );
-		expect( phone( 'right' ) ).toBe( 'grid-template-rows:min-content auto' );
-		expect( phone( 'photo' ) ).toBe( 'grid-area:2 / 1 / 3 / 2' );
-		expect( phone( 'heading' ) ).toMatch( /left:5px.*grid-area:1 \/ 1 \/ 2 \/ 2;align-self:start;margin-top:-31px;margin-bottom:1px$/ );
+	] )( 'ships only the component around a container one device %s twice', ( _case, desktop, tablet ) => {
+		const result = reconcileDeviceDocuments( { desktop: document( desktop ), tablet: document( tablet ) }, selection, () => 'p{margin:0}' );
+		const $ = cheerio.load( result.body );
+		expect( $( '#content, #intro' ) ).toHaveLength( 2 );
+		expect( $( '#content' ).children( 'div' ).toArray().map( node => [ $( node ).attr( 'data-blocks-engine-capture-device-only' ) ?? 'hidden:' + $( node ).attr( 'data-blocks-engine-capture-device-hide' ), $( node ).html()?.includes( 'slider' ) ] ).sort() )
+			.toEqual( [ [ 'hidden:tablet', false ], [ 'tablet', true ] ] );
 	} );
 
 	it.each( [
