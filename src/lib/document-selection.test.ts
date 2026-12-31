@@ -313,6 +313,26 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'portable source-o
 		}
 	} );
 
+	it( 'styles a popup on a device it was never opened on as the document that device shows', async ( { newPage } ) => {
+		const source = ( width: number ) => `<!doctype html><html><head><meta name="viewport" content="width=${ width }"></head><body><main id="page"><button id="join">Join</button></main></body></html>`;
+		const popup = ( device: string, css: string ) => ( {
+			status: 'captured' as const, trigger: { id: 'join', selector: '#join', tag: 'button', label: 'Join', ariaHaspopup: 'dialog', dataBindings: {} },
+			dialog: { selector: '#signup', tag: 'div', ariaModal: true, html: '<div id="signup">Form</div>', htmlBytes: 27, htmlTruncated: false, css, device },
+		} );
+		// The tablet document is the desktop one, or one of its own.
+		for ( const tablet of [ source( 980 ), source( 980 ).replace( '</main>', '</main><aside><p>Tablet only</p></aside>' ) ] ) {
+			const assembly = assembleDeviceDocuments( { desktop: source( 980 ), mobile: source( 320 ), tablet }, selection );
+			const wired = wireCapturedDialogs( installDeviceSelection( assembly.html, assembly ), [ popup( 'desktop', '#signup{width:700px}' ), popup( 'mobile', '#signup{width:280px}' ) ] );
+			for ( const [ userAgent, width ] of [ [ 'NeutralDesktop', 700 ], [ 'Neutral iPhone', 280 ], [ 'Neutral iPad', 700 ] ] as const ) {
+				const page = await newPage( { userAgent, viewport: { width: 1024, height: 900 } } );
+				await page.setContent( wired );
+				await page.locator( '#join:visible' ).click();
+				expect( ( await page.locator( '#signup:visible' ).boundingBox() )?.width, userAgent ).toBe( width );
+				await page.close();
+			}
+		}
+	} );
+
 	it( 'activates shared and device-only styles once for each selected identity', async ({ newPage }) => {
 		const assembly = assembleDeviceDocuments( {
 			desktop: sharedDocument( '.card{border-top:1px solid blue}' ), mobile: sharedDocument( '.card{border-top:2px solid blue}' ), tablet: sharedDocument( '.card{border-top:3px solid blue}' ),

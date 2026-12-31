@@ -209,6 +209,12 @@ export function assembledDeviceGate( $: cheerio.CheerioAPI, key: string ): strin
 	return deviceGate( key, /html:not\([^)]*\) \[data-blocks-engine-capture-device-document="([^"]+)"\]/.exec( css )?.[ 1 ] ?? '' );
 }
 
+/** Every device an assembled page selects, by the document that page shows it. */
+export function assembledDeviceDocuments( $: cheerio.CheerioAPI ): Map< string, string > {
+	const css = $( 'style[data-blocks-engine-capture-device-visibility]' ).text();
+	return new Map( [ ...css.matchAll( /html\[data-blocks-engine-capture-selected-document="([^"]+)"\] \[data-blocks-engine-capture-device-document="([^"]+)"\]\{display:contents/g ) ].map( ( [ , device, document ] ) => [ device, document ] ) );
+}
+
 export function deviceIslandCss( keys: string[], defaultDocument: string ): string {
 	return keys.map( key => deviceGate( key, defaultDocument ).split( ',' ).map( gate =>
 		`${ gate } [${ ONLY }]:not([${ ONLY }="${ key }"]),${ gate } [${ HIDE }~="${ key }"]{display:none!important}`
