@@ -9,7 +9,8 @@
  * kind. HTTP fallback skips aliases of already held pages. Remaining aliases
  * are resolved against successful acquisitions before export.
  * Any failure degrades to the pre-derivation state: the member keeps
- * its budget or template-sampling omission diagnostic.
+ * its budget or template-sampling omission diagnostic. Confirmed platform
+ * omissions are excluded when derivation rescans captured links.
  *
  * Escalated members and browser-budget omissions go through the governed HTTP
  * fallback (`template-grouping/fallback.ts`); without template grouping there
@@ -18,12 +19,14 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RouteDiagnostic } from '../capture-export-routes.js';
+import { platformOmittedRoutes } from '../capture-usability.js';
 import { dedupeRouteInventory, ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING } from '../route-budget.js';
 import type { SourceRequestGovernors } from '../source-request-governor.js';
 import { decide, heldCaptureRoutes, runtimeRenderBudgetMs, TEMPLATE_DECISION_TABLE } from '../template-grouping/decisions.js';
 import { deriveTemplateClusterMembers, recordTemplateSelection, ROUTE_TEMPLATE_ESCALATED } from '../template-grouping/derivation.js';
 import type { EscalatedMember } from '../template-grouping/fallback.js';
 import { normalizedUrl } from '../url/route-key.js';
+import { scopedRouteKey } from '../url/route-scope.js';
 import type { BrowserPass } from './browser-pass.js';
 import type { DerivationConfig } from './config.js';
 import type { EntrySource } from './entry-source.js';
@@ -156,6 +159,7 @@ export async function deriveTemplateRoutes( config: DerivationConfig, source: En
 				frontierUrls: screenshotResult.linkedPageCoverage?.requiredUrls ?? [],
 				...( browserSample ? { browserSample } : {} ),
 				aliasUrls: new Set( plan.aliases.map( alias => normalizedUrl( alias.url ) ) ),
+				platformOmissions: new Set( platformOmittedRoutes( plan.discoveryDiagnostics ).map( url => scopedRouteKey( url, source.routeScope ) ) ),
 				entryIsDocument: entryIsDocument( source ),
 				imageViews: plan.imageViews,
 				governors,
