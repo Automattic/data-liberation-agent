@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { chromium } from 'playwright';
 import { afterAll, beforeAll, describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
+import { capturePageHtml } from '../../lib/screenshot/page-serialization.js';
 import { capture } from './capture.js';
 import { selectWixVideoRendition, wixVideoRecord } from './video.js';
 
@@ -104,6 +105,13 @@ describe( 'selectWixVideoRendition', () => {
 	it( 'keeps a rendition whose size is unknown eligible', () => {
 		expect( selectWixVideoRendition( renditions, 1448, new Map() )?.width ).toBe( 1920 );
 	} );
+
+	it( 'does not take an unread rendition above one that is already too large', () => {
+		const [ small, medium, ...larger ] = renditions;
+		const read = new Map( [ [ small!.url, 4 * MB ], [ medium!.url, 6 * MB ] ] );
+		expect( larger.length ).toBeGreaterThan( 0 );
+		expect( selectWixVideoRendition( renditions, medium!.width, read ) ).toBe( small );
+	} );
 } );
 
 describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix video player at serialization', () => {
@@ -131,7 +139,8 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix video player 
 				.wrapper,.container,.box{position:relative;width:100%;height:100%}
 				.wow{display:block;position:relative;width:100%;height:100%}
 				.runtime-video{position:absolute;inset:0;width:100%;height:100%;opacity:0}
-				.play{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}
+				.play,.controls{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}
+				.controls{opacity:0}
 			</style>
 			<main>
 				<div id="player" class="root wixui-video-upload"><div class="wrapper"><div class="container" style="--aspect-ratio:1.78" tabindex="0">
@@ -139,7 +148,8 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix video player 
 						<video class="runtime-video" muted autoplay preload="none" src="${ origin }/video/clip/1080p/mp4/file.mp4"></video>
 						<wow-image id="videoPoster_player"><img alt="clip.mp4" style="object-fit:cover;width:100%;height:100%" src="${ origin }/media/clip-poster.jpg/v1/fill/w_1440,h_810/clip.jpg"></wow-image>
 					</wow-video></div>
-					<div class="play"><button type="button" aria-label="Play video">▶</button></div>
+					<div class="play"><button type="button" class="play-button" aria-label="Play video"><svg width="36" height="36" viewBox="0 0 36 36"><rect width="36" height="36" rx="18" fill="#000624"/></svg></button></div>
+					<div class="controls"><button type="button" aria-label="Mute">🔊</button></div>
 				</div></div></div>
 				<div id="background"><wow-video class="wow" data-video-info="${ info }"><video src="${ origin }/video/clip/360p/mp4/file.mp4"></video></wow-video></div>
 			</main>` );
@@ -152,7 +162,7 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix video player 
 		await new Promise( ( resolve ) => server.close( resolve ) );
 	} );
 
-	it( 'leaves a standard video with a portable rendition, poster, controls and the source size', async ({ newPage }) => {
+	it( 'leaves a standard video with a portable rendition, poster, controls, the source size and its resting play button', async ({ newPage }) => {
 
 		{
 			const page = await newPage( { viewport: { width: 1440, height: 900 } } );
@@ -161,8 +171,31 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix video player 
 
 			const player = page.locator( '#player' );
 			expect( await player.locator( 'wow-video' ).count() ).toBe( 0 );
-			// The runtime's play button answers to nothing in a copy.
+			// The runtime's buttons answer to nothing in a copy.
 			expect( await player.locator( 'button' ).count() ).toBe( 0 );
+			// Its hidden control bar goes; the play button it painted at rest
+			// stays as a picture over the poster that lets clicks through.
+			expect( await player.locator( '.controls' ).count() ).toBe( 0 );
+			const overlay = player.locator( '.play' );
+			expect( await overlay.count() ).toBe( 1 );
+			expect( await overlay.evaluate( ( element ) => ( {
+				hidden: element.getAttribute( 'aria-hidden' ),
+				pointerEvents: getComputedStyle( element ).pointerEvents,
+				visibility: getComputedStyle( element ).visibility,
+				picture: element.querySelector( 'span.play-button > svg' )?.getBoundingClientRect().width,
+			} ) ) ).toEqual( { hidden: 'true', pointerEvents: 'none', visibility: 'visible', picture: 36 } );
+			// A click on the play button reaches the video, whose native
+			// controls play it.
+			expect( await page.evaluate( () => document.elementFromPoint( 720, 405 )?.tagName ) ).toBe( 'VIDEO' );
+			// No native control bar at rest, where the source shows none: the
+			// panel is hidden until the player is hovered or focused, and then
+			// the native controls replace the play button.
+			const rules = await page.evaluate( () => [ ...document.styleSheets ].flatMap( ( sheet ) => [ ...sheet.cssRules ].map( ( rule ) => rule.cssText ) ) );
+			expect( rules.some( ( rule ) => /:not\(:hover\):not\(:focus-within\) video::-webkit-media-controls-panel\s*\{\s*display: none;/.test( rule ) ) ).toBe( true );
+			expect( await player.evaluate( ( element ) => element.matches( '[class*="wix-video-player"]' ) ) ).toBe( true );
+			await page.mouse.move( 720, 405 );
+			expect( await overlay.evaluate( ( element ) => getComputedStyle( element ).visibility ) ).toBe( 'hidden' );
+			await page.mouse.move( 0, 899 );
 			const video = player.locator( 'video' );
 			expect( await video.count() ).toBe( 1 );
 			const attributes = await video.evaluate( ( element ) => Object.fromEntries(
@@ -186,7 +219,13 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix video player 
 
 			// A video outside the player component is not this contract.
 			expect( await page.locator( '#background wow-video' ).count() ).toBe( 1 );
-			expect( await page.content() ).not.toContain( 'data-blocks-engine-capture-wix-video' );
+			expect( await page.content() ).not.toMatch( /data-blocks-engine-capture-wix-video="/ );
+
+			// The stylesheet survives into the captured document, where a
+			// page-added sheet is kept only when it styles something at rest.
+			const serverHtml = await ( await page.request.get( `${ origin }/` ) ).text();
+			const html = await capturePageHtml( page, [], serverHtml );
+			expect( html ).toMatch( /<style id="data-blocks-engine-capture-wix-video-css">[^<]*video::-webkit-media-controls-panel/ );
 		}
 	}, 30_000 );
 } );
@@ -194,10 +233,13 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix video player 
 describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix background video at serialization', () => {
 	let server: Server;
 	let origin: string;
+	let dropped = 0;
 
 	beforeAll( async () => {
 		server = createServer( ( request, response ) => {
 			const path = new URL( request.url ?? '/', 'http://localhost' ).pathname;
+			// The first size request for the largest file gets no answer.
+			if ( path === '/video/clip/1080p/mp4/file.mp4' && request.method === 'HEAD' && dropped++ === 0 ) { request.socket.destroy(); return; }
 			if ( path in BYTES ) {
 				response.writeHead( 200, { 'content-type': 'video/mp4', 'content-length': String( BYTES[ path ] ) } );
 				response.end();
@@ -253,9 +295,63 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix background vi
 			) );
 			// 1440px wants 1080p, which a portable website cannot carry.
 			expect( attributes.src ).toBe( `${ origin }/video/clip/720p/mp4/file.mp4` );
+			expect( dropped ).toBe( 2 );
 			// Background semantics are untouched: no controls appear.
 			expect( attributes ).toMatchObject( { muted: '', loop: '', autoplay: '', playsinline: '' } );
 			expect( attributes ).not.toHaveProperty( 'controls' );
 		}
+	}, 30_000 );
+} );
+
+describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix Playable video player at serialization', () => {
+	let server: Server;
+	let origin: string;
+	/** Sizes the host declares; a quality missing here was never published. */
+	const sizes: Record< string, number > = {
+		'/video/long/1080p/mp4/file.mp4': 180 * MB,
+		'/video/long/720p/mp4/file.mp4': 80 * MB,
+		'/video/long/480p/mp4/file.mp4': 40 * MB,
+		'/video/long/360p/mp4/file.mp4': 20 * MB,
+		'/video/short/720p/mp4/file.mp4': 30 * MB,
+		'/video/short/480p/mp4/file.mp4': 15 * MB,
+		'/video/huge/1080p/mp4/file.mp4': 400 * MB,
+		'/video/huge/480p/mp4/file.mp4': 90 * MB,
+	};
+
+	beforeAll( async () => {
+		server = createServer( ( request, response ) => {
+			const size = sizes[ new URL( request.url ?? '/', 'http://localhost' ).pathname ];
+			response.writeHead( size ? 200 : 403, size ? { 'content-type': 'video/mp4', 'content-length': String( size ) } : {} );
+			response.end();
+		} );
+		await new Promise< void >( ( resolve ) => server.listen( 0, '127.0.0.1', resolve ) );
+		origin = `http://127.0.0.1:${ ( server.address() as AddressInfo ).port }`;
+	} );
+
+	afterAll( async () => {
+		await new Promise( ( resolve ) => server.close( resolve ) );
+	} );
+
+	it( 'steps a file over the export limit down to the largest published quality within it', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 1440, height: 900 } } );
+		const player = ( id: string, src: string ) => `<div id="${ id }" class="VideoPlayer1__root wixui-video-player">
+			<div data-player-name="Playable"><div data-playable-hook="player-container">
+				<video preload="none" playsinline src="${ origin }${ src }"></video>
+			</div></div></div>`;
+		await page.setContent( `<!doctype html><body>
+			${ player( 'long', '/video/long/1080p/mp4/file.mp4' ) }
+			${ player( 'short', '/video/short/720p/mp4/file.mp4' ) }
+			${ player( 'huge', '/video/huge/1080p/mp4/file.mp4' ) }
+			<video id="outside" preload="none" src="${ origin }/video/long/1080p/mp4/file.mp4"></video>
+		</body>` );
+		await capture.beforeSerialize!( page, { url: page.url(), viewport: 'desktop' } );
+
+		const src = ( selector: string ) => page.locator( selector ).getAttribute( 'src' );
+		expect( await src( '#long video' ) ).toBe( `${ origin }/video/long/480p/mp4/file.mp4` );
+		// A file the export can carry stays the one the source plays.
+		expect( await src( '#short video' ) ).toBe( `${ origin }/video/short/720p/mp4/file.mp4` );
+		// No published quality fits, so the limit still applies.
+		expect( await src( '#huge video' ) ).toBe( `${ origin }/video/huge/1080p/mp4/file.mp4` );
+		expect( await src( '#outside' ) ).toBe( `${ origin }/video/long/1080p/mp4/file.mp4` );
 	}, 30_000 );
 } );

@@ -11,17 +11,20 @@
  *   element) and at most three prices, and that shows a commerce signal: an
  *   add-to-cart control, a product-path link, or `product` in its class,
  *   `data-testid` or `itemtype`.
+ * - In a title-classed wrapper that opens with the product's link and holds
+ *   separate text after it (a SKU line), the link's text is the title.
  * - Two prices: a struck-through (`s`, `del`) or compare/was/regular-classed one
  *   is the list price; otherwise the higher is the list price and the lower the
  *   sale price.
  * - The card's first same-origin, non-cart link is its URL and names its slug;
- *   an unlinked card keeps the listing URL and slugifies its title.
+ *   an unlinked card keeps the listing URL and slugifies its title. A slash in
+ *   the title that splits the URL stays part of the slug (see `productSlug`).
  * - `$` alone names no currency; symbols with one ISO code (€, £, R$, …) do.
  */
 import * as cheerio from 'cheerio';
 import type { AnyNode, Element } from 'domhandler';
 import type { CommerceProduct } from './types.js';
-import { absoluteUrl, decimalPrice, pricePair, productUrl, slugFromUrl, slugify, unique } from './normalize.js';
+import { absoluteUrl, decimalPrice, pricePair, productSlug, productUrl, slugify, unique } from './normalize.js';
 
 const MAX_HTML_BYTES = 8 * 1024 * 1024;
 const MAX_CARDS = 500;
@@ -81,7 +84,7 @@ export function productsFromCards( html: string, pageUrl: string ): CommerceProd
 		for ( let level = 0; node && node.type === 'tag' && node.name !== 'body' && level < MAX_LEVELS; level++, node = node.parent as Element | null ) {
 			const $node = $( node );
 			if ( ! $node.find( 'img' ).length ) continue;
-			if ( ! title( $, node ) ) continue;
+			if ( ! title( $, node, pageUrl ) ) continue;
 			const prices = $node.find( '*' ).toArray().filter( element => priceSet.has( element ) ) as Element[];
 			if ( prices.length > 3 ) break;
 			if ( normal( $node.text() ).length > 600 ) break;
@@ -95,7 +98,7 @@ export function productsFromCards( html: string, pageUrl: string ): CommerceProd
 	const kept = [ ...cards.keys() ].filter( card => ! [ ...cards.keys() ].some( other => other !== card && $( card ).find( other ).length > 0 ) );
 	const products: CommerceProduct[] = [];
 	for ( const card of kept ) {
-		const name = title( $, card )!;
+		const name = title( $, card, pageUrl )!;
 		const prices = cards.get( card )!;
 		let current: string | null = null;
 		let listed: string | null = null;
@@ -112,14 +115,14 @@ export function productsFromCards( html: string, pageUrl: string ): CommerceProd
 				listed = amounts[ amounts.length - 1 ] ?? null;
 			}
 		}
-		const link = productLink( $, card, origin, pageUrl );
+		const link = productLink( $, card, pageUrl );
 		const image = $( card ).find( 'img' ).toArray().map( img => absoluteUrl( $( img ).attr( 'src' ) ?? $( img ).attr( 'data-src' ) ?? $( img ).attr( 'srcset' )?.split( /\s+/ )[ 0 ], pageUrl ) ).find( Boolean );
 		const cardText = normal( $( card ).text() );
 		const hasCart = $( card ).find( 'button, a, form, input[type=submit]' ).toArray().some( control => CART.test( `${ normal( $( control ).text() ) } ${ $( control ).attr( 'class' ) ?? '' } ${ $( control ).attr( 'data-testid' ) ?? '' } ${ $( control ).attr( 'action' ) ?? '' } ${ $( control ).attr( 'aria-label' ) ?? '' }` ) );
 		products.push( {
 			source_url: link ?? productUrl( pageUrl ),
 			name,
-			slug: ( link && slugFromUrl( link ) ) || slugify( name ),
+			slug: ( link && productSlug( link, name ) ) || slugify( name ),
 			...pricePair( current, listed ),
 			currency: texts.map( currencyOf ).find( Boolean ) ?? null,
 			sku: null,
@@ -134,11 +137,48 @@ export function productsFromCards( html: string, pageUrl: string ): CommerceProd
 	return products;
 }
 
-function title( $: cheerio.CheerioAPI, card: Element ): string | null {
+function title( $: cheerio.CheerioAPI, card: Element, pageUrl: string ): string | null {
 	const candidates = $( card ).find( 'h2, h3, h4, h5, h6, [itemprop="name"], [class*="title" i], [class*="name" i]' ).toArray()
-		.map( element => normal( $( element ).text() ) )
+		.map( element => leadingProductLinkText( $, element, card, pageUrl ) ?? normal( $( element ).text() ) )
 		.filter( text => text.length >= 2 && text.length <= 200 && ! PRICE.test( text ) );
 	return candidates[ 0 ] ?? null;
+}
+
+/**
+ * The name a title wrapper's product link states, when the wrapper also holds
+ * separate text such as a SKU line; otherwise null and the wrapper's text
+ * stands. The link must open the wrapper and be the card's product link: the
+ * image links to the same URL, or the card links nowhere else. Loose text
+ * beside the link, or a second link to the product, may continue the title.
+ */
+function leadingProductLinkText( $: cheerio.CheerioAPI, wrapper: Element, card: Element, pageUrl: string ): string | null {
+	if ( /^h[1-6]$/.test( wrapper.name ) || $( wrapper ).is( '[itemprop="name"]' ) ) return null;
+	const links = $( wrapper ).find( 'a[href]' ).toArray().filter( link => normal( $( link ).text() ) !== '' );
+	const link = links[ 0 ];
+	const url = link && detailUrl( $, link, pageUrl );
+	if ( ! url || links.slice( 1 ).some( other => detailUrl( $, other, pageUrl ) === url ) ) return null;
+	const cardLinks = $( card ).find( 'a[href]' ).toArray();
+	const imageLinksToProduct = cardLinks.some( other => $( other ).find( 'img' ).length > 0 && detailUrl( $, other, pageUrl ) === url );
+	if ( ! imageLinksToProduct && cardLinks.some( other => ! [ null, url ].includes( detailUrl( $, other, pageUrl ) ) ) ) return null;
+	const inside = new Set< AnyNode >( [ link, ...$( link ).find( '*' ).toArray() ] );
+	let opened = false;
+	let separate = false;
+	for ( const element of [ wrapper, ...$( wrapper ).find( '*' ).toArray() ] ) {
+		if ( inside.has( element ) ) { opened = true; continue; }
+		if ( ! element.children.some( child => child.type === 'text' && normal( child.data ) !== '' ) ) continue;
+		if ( ! opened || $( element ).find( link ).length ) return null;
+		separate = true;
+	}
+	return separate ? normal( $( link ).text() ) : null;
+}
+
+/** The page a card link opens; null for cart controls, fragments of the listing and other origins. */
+function detailUrl( $: cheerio.CheerioAPI, link: Element, pageUrl: string ): string | null {
+	const url = absoluteUrl( $( link ).attr( 'href' ), pageUrl );
+	if ( ! url ) return null;
+	const { origin, pathname } = new URL( url );
+	const page = new URL( pageUrl );
+	return origin !== page.origin || pathname === page.pathname || CART.test( pathname ) ? null : productUrl( url );
 }
 
 function commerceSignal( $: cheerio.CheerioAPI, card: Element, origin: string ): boolean {
@@ -156,14 +196,11 @@ function commerceSignal( $: cheerio.CheerioAPI, card: Element, origin: string ):
 	} );
 }
 
-function productLink( $: cheerio.CheerioAPI, card: Element, origin: string, pageUrl: string ): string | null {
-	const anchors = [ ...$( card ).closest( 'a[href]' ).toArray(), ...$( card ).find( 'a[href]' ).toArray() ];
+function productLink( $: cheerio.CheerioAPI, card: Element, pageUrl: string ): string | null {
+	const anchors = [ ...$( card ).closest( 'a[href]' ).toArray(), ...$( card ).find( 'a[href]' ).toArray() ] as Element[];
 	for ( const anchor of anchors ) {
-		const url = absoluteUrl( $( anchor ).attr( 'href' ), pageUrl );
-		if ( ! url ) continue;
-		const parsed = new URL( url );
-		if ( parsed.origin !== origin || CART.test( parsed.pathname ) || parsed.pathname === new URL( pageUrl ).pathname ) continue;
-		return productUrl( url );
+		const url = detailUrl( $, anchor, pageUrl );
+		if ( url ) return url;
 	}
 	return null;
 }

@@ -7,6 +7,7 @@
  */
 import type { BrowserContext } from 'playwright';
 import { createSourceContext, sourceContextOptions } from '../browser-kit/index.js';
+import { attributeSourceDocuments } from '../browser-kit/source-traffic.js';
 import { isIntegrityError, orElse } from '../failure-class.js';
 import { navigateSourceDocument, SOURCE_NAVIGATION_LIMITS } from '../source-navigation.js';
 import { documentRequestUrl } from '../url/route-key.js';
@@ -52,6 +53,7 @@ async function proveIdenticalBodies( run: OpenCaptureRun, target: string, index:
 	let context: BrowserContext | undefined;
 	try {
 		context = await desktopSourceContext( run );
+		attributeSourceDocuments( context, 'alias-probe' );
 		const bodies: Buffer[] = [];
 		for ( const candidate of [ target, index ] ) {
 			const page = await context.newPage();
@@ -83,6 +85,7 @@ async function proveIdenticalBodies( run: OpenCaptureRun, target: string, index:
 export async function proveRenderedQueryAlias( run: OpenCaptureRun, url: string ): Promise< string | undefined > {
 	const { source, page: pageConfig } = run.config;
 	const context = await desktopSourceContext( run );
+	attributeSourceDocuments( context, 'alias-probe', url );
 	run.lifecycle.track( url, context );
 	let target: string | undefined;
 	try {

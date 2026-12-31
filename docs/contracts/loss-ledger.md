@@ -88,7 +88,7 @@ These are the codes the degrade work added or relies on. Pre-existing codes are 
 | `route_path_collision` | route | error | Website path already claimed by another route; the route is dropped. The entrypoint keeps its path. | yes | #773 |
 | `route_capture_skipped_budget` | route | error | The capture time budget left the route uncaptured: not started before admission closed, or abandoned in flight at the deadline. `metrics.timeBudgetMs`. Never the entrypoint. | yes | #785 |
 | `asset_exceeds_file_limit` | asset | warning | Captured asset over the export `maxFileBytes` (default 50 MiB, SSI's per-file intake limit); not written, references left unresolved. `metrics.bytes`, `metrics.limit`. A page document over the limit is `route_export_failed` instead. | no | #785 |
-| `asset_exceeds_total_budget` | asset | warning | Captured asset the entrypoint does not need, dropped to keep `website/` within `maxTotalBytes` / `maxFiles` (defaults 250 MiB / 5000, SSI's staged-archive `max_total_uncompressed_bytes` / `max_entries`). Largest first, fonts last. Not written, references left unresolved. `metrics.bytes`, `metrics.limit`, `metrics.fileLimit`. | no | #761 |
+| `asset_exceeds_total_budget` | asset | warning | Captured asset the entrypoint does not need, dropped to keep `website/` within `maxTotalBytes` / `maxFiles` (defaults 250 MiB / 5000, SSI's staged-archive `max_total_uncompressed_bytes` / `max_entries`). Largest first, fonts last. Not written, references left unresolved. Also a stored queued-media file (`deferred-media/`) left out of `website/` because it did not fit; its references resolve to the source URL at import. `metrics.bytes`, `metrics.limit`, `metrics.fileLimit`. | no | #761 |
 | `route_exceeds_total_budget` | route | error | Non-entry route dropped, last in route order first, once dropping assets could not bring `website/` within the total budget. Never the entrypoint. `metrics.bytes` (page plus files only it referenced), `metrics.limit`, `metrics.fileLimit`. | yes | #761 |
 | `route_capture_degraded` | route | warning | HTML saved, but some stages failed. `metrics.failedStages`. | no | #764 |
 | `route_profile_uncaptured` | profile | error | A declared capture profile produced no document. Makes `complete: false`. | no | #764 |
@@ -100,11 +100,14 @@ These are the codes the degrade work added or relies on. Pre-existing codes are 
 | `phone_redirect_desktop_only` | profile | warning | The phone identity was sent to another same-site route (a separate mobile site) while desktop rendered the route; the route ships its desktop document alone, reflowed at phone widths. `profile: mobile`; loss class `degraded_unit` (the default for codes outside `SOURCE_FINDING_LOSS_CLASSES`). | no | #1338 |
 | `native_timeline_unproven` | block | warning | Native view-timeline evidence was lost on a saved page. | no | #773 |
 | `disclosure_unrestored` | block | error | Disclosure probe could not restore its baseline; hydrated panels were not kept. | no | #773 |
-| `interaction_unreplayable` | block | warning | A probed choice group cannot be replayed offline (`replay: unsupported`, unverified restoration, partial coverage or a truncated transition); its static markup ships without the interaction. | no | #901 |
+| `interaction_unreplayable` | block | warning | A probed choice group cannot be replayed offline (`replay: unsupported`, unverified restoration, partial coverage or a truncated transition); its static markup ships without the interaction. Also a popup trigger with no recorded popup (it declares `aria-haspopup="dialog"`, or names a popup another trigger opened), and a popup recorded before its content had finished loading; the message names the trigger. Also a stepped flow (quiz, wizard, multi-step form), which ships as its first step; the message names its region, steps and coverage. Also a popup of a template page that nothing proves on a page derived from it; the message names its button. | no | #901, #474, #3313 |
+| `embedded_document_unavailable` | asset | warning | The declared embedded document could not be copied unchanged; its source address stays in the frame. | no | #3166 |
+| `source_hosted_content_frame` | page | warning | The saved document's main visible content is still an iframe served by the source: it covers at least 75% of the initial viewport, its loaded document or authored `src` has the page's origin or registrable domain, and the frame survives in the saved HTML. One row per saved profile; the message names the frame host and the share of the viewport it covers. Third-party embeds never qualify. `metrics.viewportShare`. See `src/lib/screenshot/content-frame-decisions.ts`. | no | #2414 |
 | `route_off_origin` | route | warning | Discovered URL outside the entry origin; dropped before it takes budget. | no | #773 |
 | `route_omitted_by_budget` | route (implicit) | — | Outside the caller's route budget. Not attempted; not a loss. | no | #767 |
+| `route_image_view` | route (implicit) | — | The route only shows one image of the page that links to it. Not captured; its links open that image. Not a loss. | no | — |
 | `route_omitted_by_template_sampling` | route (implicit) | — | Deliberately left out of the browser template sample and not shipped by derivation or HTTP fallback. | no | #2419 |
-| `route_not_found` | route (implicit) | — | Source answered with an absent status. Nothing to copy. | no | — |
+| `route_not_found` | route (implicit) | — | Source answered with an absent status, or refused only this non-entry route with 401/403 while it served the entry and another route to the same client, without throttling it. `reason` carries the status. Nothing to copy. | no | — |
 | `route_external_redirect` | route (implicit) | — | Source redirects outside the site scope. | no | — |
 
 Emit sites are in `src/lib/capture-export.ts`: `:1229-1258`, `:1333`, `:1371`, `:1374`, `:1376`, `:1415`, `:1745`, `:1766`. Others are `src/lib/capture-export-routes.ts:269`, `:313`, `src/lib/screenshot/screenshotter.ts:1025`, `:1079`, `:1643`, and `src/lib/route-budget.ts:24`.
@@ -236,6 +239,8 @@ The capture receipt and `diagnostics.json` sit next to `website/`, outside the a
 | `route_capture_failed`, `route_export_failed`, `route_path_collision`, `route_off_origin`, `route_capture_skipped_budget`, `route_capture_timeout`, `route_exceeds_total_budget` | `omitted_unit` | route |
 | `route_profile_uncaptured`, `route_profile_capture_timeout` | `omitted_unit` | profile |
 | `asset_exceeds_file_limit`, `asset_exceeds_total_budget` | `omitted_unit` | asset |
+| `embedded_document_unavailable` | `omitted_unit` | asset |
+| `source_hosted_content_frame` | `omitted_unit` | page |
 | `route_capture_degraded` | `degraded_unit` | route |
 | `stylesheet_unparseable` | `degraded_unit` | stylesheet |
 | `native_timeline_unproven`, `disclosure_unrestored`, `interaction_unreplayable` | `degraded_unit` | block |

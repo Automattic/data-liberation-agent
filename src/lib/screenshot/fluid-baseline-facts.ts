@@ -15,6 +15,14 @@
 // callbacks, before the source's next paint.
 //
 
+/** An inline translation, and the constant rotation applied after it, if any. */
+export interface FluidTranslation {
+	x: number;
+	y: number;
+	/** The rotation as a translation-free `matrix()`; absent when there is none. */
+	rotation?: string;
+}
+
 /** One element's inline geometry, as both the literal attribute and CSSOM. */
 export interface FluidBaselineGeometry {
 	literal: string;
@@ -22,7 +30,7 @@ export interface FluidBaselineGeometry {
 	position: string;
 	parent: HTMLElement | null;
 	inset: { top: number; left: number } | null;
-	translation: { x: number; y: number } | null;
+	translation: FluidTranslation | null;
 }
 
 /** One learned declaration an activated role enforces. */
@@ -67,7 +75,7 @@ export interface FluidBaselineState {
 	elements(): HTMLElement[];
 	element( id: string ): HTMLElement | null;
 	readGeometry( node: HTMLElement ): FluidBaselineGeometry;
-	translation( id: string ): { x: number; y: number } | null;
+	translation( id: string ): FluidTranslation | null;
 	uniformScale( node: HTMLElement ): number | null;
 	roles: FluidBaselineRoles;
 	bind(): void;
@@ -91,15 +99,22 @@ export function createFluidBaselineProbe( { attribute }: { attribute: string } )
 	const pixel = ( value: string ) => /^-?\d+(?:\.\d+)?px$/.test( value.trim() ) ? Number.parseFloat( value ) : null;
 	const elements = () => [ ...document.querySelectorAll< HTMLElement >( `[${ attribute }]` ) ];
 	const element = ( id: string ) => document.querySelector< HTMLElement >( `[${ attribute }="${ id }"]` );
-	const pureTranslation = ( transform: string ) => {
+	const rigidTranslation = ( transform: string ) => {
 		// DOMMatrix handles translate/translate3d and matrix serialization alike.
 		try {
 			const matrix = new DOMMatrix( transform );
 			if ( matrix.m13 === 0 && matrix.m14 === 0 && matrix.m23 === 0 && matrix.m24 === 0 &&
 				matrix.m31 === 0 && matrix.m32 === 0 && matrix.m33 === 1 && matrix.m34 === 0 && matrix.m43 === 0 && matrix.m44 === 1 &&
-				[ matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f ].every( Number.isFinite ) &&
-				Math.abs( matrix.a - 1 ) <= 0.01 && Math.abs( matrix.b ) <= 0.01 &&
-				Math.abs( matrix.c ) <= 0.01 && Math.abs( matrix.d - 1 ) <= 0.01 ) return { x: matrix.e, y: matrix.f };
+				[ matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f ].every( Number.isFinite ) ) {
+				if ( Math.abs( matrix.a - 1 ) <= 0.01 && Math.abs( matrix.b ) <= 0.01 &&
+					Math.abs( matrix.c ) <= 0.01 && Math.abs( matrix.d - 1 ) <= 0.01 ) return { x: matrix.e, y: matrix.f };
+				// A rigid 2D matrix is this translation followed by a rotation.
+				if ( Math.abs( matrix.a - matrix.d ) <= 0.0001 && Math.abs( matrix.b + matrix.c ) <= 0.0001 &&
+					Math.abs( Math.hypot( matrix.a, matrix.b ) - 1 ) <= 0.0001 ) {
+					const linear = [ matrix.a, matrix.b, matrix.c, matrix.d ].map( value => value.toFixed( 6 ) ).join( ', ' );
+					return { x: matrix.e, y: matrix.f, rotation: `matrix(${ linear }, 0, 0)` };
+				}
+			}
 		} catch { /* Unsupported transforms stay authored. */ }
 		return null;
 	};
@@ -121,9 +136,14 @@ export function createFluidBaselineProbe( { attribute }: { attribute: string } )
 		const transform = /(?:^|;)\s*transform\s*:\s*([^;]+)/i.exec( literal )?.[ 1 ]?.trim();
 		const position = getComputedStyle( node ).position;
 		const inset = position === 'absolute' ? /(?:^|;)\s*inset\s*:\s*(-?\d+(?:\.\d+)?)px\s+auto\s+auto\s+(-?\d+(?:\.\d+)?)px\s*(?:;|$)/.exec( literal ) : null;
+		// A cover-image script sizes an image past its box and shifts it to keep
+		// the crop centred. The shift follows the width exactly as the size does.
+		const crop = node.tagName === 'IMG' && position === 'relative' && pixel( node.style.width ) !== null && pixel( node.style.height ) !== null
+			? { top: pixel( node.style.top ), left: pixel( node.style.left ) } : null;
 		return { literal, style: node.style, position, parent: node.parentElement,
-			inset: inset ? { top: Number( inset[ 1 ] ), left: Number( inset[ 2 ] ) } : null,
-			translation: transform ? pureTranslation( transform ) : null };
+			inset: inset ? { top: Number( inset[ 1 ] ), left: Number( inset[ 2 ] ) }
+				: crop && crop.top !== null && crop.left !== null ? { top: crop.top, left: crop.left } : null,
+			translation: transform ? rigidTranslation( transform ) : null };
 	};
 	const translation = ( id: string ) => {
 		const node = element( id );
@@ -171,11 +191,17 @@ export function installFluidBaselineProjection( state: FluidBaselineState, { att
 				role.children.length === 0 && element.textContent !== role.text ) ) ) return;
 		// Export projects learned geometry back onto the initial tree. A
 		// proven replacement must retain that correspondence as well.
-		if ( role.initialIdentity !== null ) element.setAttribute( 'data-blocks-engine-capture-initial-node', role.initialIdentity );
+		// Write a mark only when it differs. The authority projects after every
+		// observed style write, and a source that re-renders on any attribute
+		// mutation (Squarespace text shapes) answers a rewritten mark with new style
+		// writes: the two then drive each other every frame, on every element, and
+		// no wait for a quiet document ever ends.
+		const mark = ( name: string, value: string ) => { if ( element.getAttribute( name ) !== value ) element.setAttribute( name, value ); };
+		if ( role.initialIdentity !== null ) mark( 'data-blocks-engine-capture-initial-node', role.initialIdentity );
 		matched.add( element );
 		role.current = element;
 		if ( ! roles.marking || role.identity === null ) element.removeAttribute( attribute );
-		else element.setAttribute( attribute, role.identity );
+		else mark( attribute, role.identity );
 		const style = ( element as HTMLElement ).style;
 		if ( restore && style && ( ! unlearnedOnly || role.identity === null ) ) {
 			// Keep the final transform matrix for the learner's translation checks.
@@ -238,7 +264,7 @@ export function installFluidBaselineProjection( state: FluidBaselineState, { att
  * each role while it is in its returned state, and `retain` holds lifted
  * viewport-height lengths. Both enforce from MutationObserver callbacks.
  */
-export function installFluidBaselineAuthority( state: FluidBaselineState, { release, cloneProperties, stateAttributes }: { release: string; cloneProperties: string[]; stateAttributes: string[] } ): void {
+export function installFluidBaselineAuthority( state: FluidBaselineState, { release, evidence, cloneProperties, stateAttributes }: { release: string; evidence: string; cloneProperties: string[]; stateAttributes: string[] } ): void {
 	const roles = state.roles;
 	state.activate = ( entries, segmentAttribute, captureWidth ) => {
 		roles.project!( false );
@@ -297,6 +323,8 @@ export function installFluidBaselineAuthority( state: FluidBaselineState, { rele
 					// do not revoke a fitted leaf's typography. Its own state still
 					// gates authority; layout geometry retains ancestor gating.
 					if ( ! role.stateMatches && ( entry.property !== 'font-size' || entry.segmented ) ) continue;
+					const marked = ( element.getAttribute( evidence ) ?? '' ).split( ' ' ).filter( Boolean );
+					if ( !marked.includes( entry.property ) ) element.setAttribute( evidence, [ ...marked, entry.property ].join( ' ' ) );
 					const value = element.style.getPropertyValue( entry.property );
 					if ( entry.segmented ) {
 						if ( role.identity && element.getAttribute( segmentAttribute ) !== role.identity ) element.setAttribute( segmentAttribute, role.identity );

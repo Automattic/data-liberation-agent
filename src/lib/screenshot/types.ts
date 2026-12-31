@@ -31,6 +31,8 @@ export interface SourceAccessConfig {
 	/** Reject non-public requests and redirect targets during browser capture. */
 	publicUrlsOnly?: boolean;
 	routeScope?: import('../../platform/types.js').SiteRouteScope;
+	/** The capture's published route addresses; a capture given none starts its own from `urls`. */
+	routeSpellings?: import('../url/route-scope.js').RouteSpellings;
 }
 
 /** Inventory phase: which routes the capture starts with and how the linked frontier admits more. */
@@ -48,6 +50,8 @@ export interface RouteInventoryConfig {
 	 * undefined to capture it. Refusals record `route_omitted_by_template_sampling`.
 	 */
 	templateSample?: ( url: string ) => string | undefined;
+	/** A route whose server response already proved it no page: a file, refused as `non_document_url` like a link with a file extension, or an image view (`route_image_view`). */
+	nonPage?: ( url: string ) => import('./linked-frontier.js').NonPage | undefined;
 	/** Expand rendered same-origin links through the normal capture queue. */
 	linkedPages?: import('./linked-frontier.js').LinkedPageLimits;
 	/** Routes whose rel=canonical is another inventory route; links to them count as links to that route. */
@@ -109,7 +113,7 @@ export interface SiteProbeConfig {
 	 */
 	sharedChrome?: boolean;
 	additionalProfiles?: import('../../adapters/page-actions.js').LiberationHooks['additionalProfiles'];
-	referenceWidths?: number[];
+	referenceWidths?: import('./capture-profiles.js').ReferenceWidths;
 }
 
 /** Source-page hooks: adapter behaviour run on every source page the capture opens. */
@@ -126,7 +130,7 @@ export interface SourcePageConfig {
 		page: import('playwright').Page,
 		ctx: import('../../adapters/page-actions.js').LiberationContext
 	) => Promise< void >;
-	resolveClientRedirect?: ( page: import('playwright').Page, url: string ) => Promise< string | undefined >;
+	resolveClientRedirect?: ( page: import('playwright').Page, url: string, destination?: string ) => Promise< string | undefined >;
 	/** Adapter-declared telemetry: pending requests it recognizes never hold a readiness wait. */
 	telemetryRequest?: import('./page-helpers.js').TelemetryRequest;
 	/** Adapter rewrite applied to every serialized HTML artifact before it is stored. */
@@ -146,7 +150,11 @@ export interface SourcePageConfig {
 		page: import('playwright').Page,
 		ctx: import('../../adapters/page-actions.js').LiberationContext
 	) => Promise< void >;
-	/** Adapter hook run after fluid learning, immediately before serialize. Best-effort. */
+	/** Adapter-declared iframes containing authored page content. */
+	contentFrameSelectors?: readonly string[];
+	/** Preserve adapter-declared frame surfaces when freezing mobile HTML. */
+	isEmbeddedDocument?: import('../../adapters/page-actions.js').LiberationHooks['isEmbeddedDocument'];
+	/** Adapter hook run before the baseline snapshot, without resizing. Best-effort. */
 	beforeSerialize?: (
 		page: import('playwright').Page,
 		ctx: import('../../adapters/page-actions.js').LiberationContext
@@ -156,7 +164,7 @@ export interface SourcePageConfig {
 	/** Product-owned evidence observer, after source cleanup and before geometry rewriting. */
 	/** The source callback only checkpoints alignment evidence; it opens no reference pages. */
 	deferSourceObservation?: boolean;
-	observeSource?: ( page: import('playwright').Page, url: string, device: string, errors: readonly string[], browserProfile?: Readonly<{ isMobile: boolean; hasTouch: boolean }>, profile?: import('./capture-profiles.js').CaptureProfile, boundary?: import('../source-navigation.js').ExternalBoundary, budgetMs?: number ) => Promise<void>;
+	observeSource?: ( page: import('playwright').Page, url: string, device: string, errors: readonly string[], browserProfile?: Readonly<{ isMobile: boolean; hasTouch: boolean }>, profile?: import('./capture-profiles.js').CaptureProfile, boundary?: import('../source-navigation.js').ExternalBoundary, budgetMs?: number, accessGate?: import('../access-gate.js').AccessGateEvidence ) => Promise<void>;
 }
 
 /** Profile phase: how one profile pass renders, learns and saves its document. */
@@ -227,6 +235,8 @@ export interface RoutePoolConfig {
 	waitForPendingRoute?: () => Promise< void > | undefined;
 	/** Group newly discovered links before frontier admission, then rank pending work. */
 	groupLinkedRoutes?: ( urls: string[] ) => Promise< readonly import('../route-aliases.js').CanonicalRouteAlias[] | void >;
+	/** Filter proven platform-generated pages before linked-route admission. */
+	filterLinkedRouteOmissions?: ( urls: string[] ) => Promise< string[] >;
 	/** Prove frontier aliases before budget admission, independently of grouping. */
 	probeLinkedRouteAliases?: ( urls: string[] ) => Promise< readonly import('../route-aliases.js').CanonicalRouteAlias[] >;
 }

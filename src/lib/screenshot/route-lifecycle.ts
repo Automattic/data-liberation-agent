@@ -3,6 +3,7 @@
  * route holds open, and the partial commits that keep completed profiles when
  * a deadline abandons a later one.
  */
+import type { SourceRequestGovernors } from '../source-request-governor.js';
 import type { BrowserContext } from 'playwright';
 import { orElse } from '../failure-class.js';
 import type { RouteDiagnostic } from '../capture-export-routes.js';
@@ -29,7 +30,7 @@ export class RouteLifecycle {
 	// waits fail instead of running on unwitnessed.
 	private readonly contexts = new Map< string, Set< BrowserContext > >();
 
-	constructor( readonly deadlineMs: number, private readonly routeBudget: RouteTimeBudget | undefined, server: CaptureLogSink | undefined, entrypoint: string | undefined ) {
+	constructor( readonly deadlineMs: number, private readonly routeBudget: RouteTimeBudget | undefined, server: CaptureLogSink | undefined, entrypoint: string | undefined, governors?: SourceRequestGovernors ) {
 		this.deadlines = new RouteDeadlines( deadlineMs, ( url, abandonment ) => {
 			const lostProfiles = this.partialCommits.get( url )?.( abandonment );
 			this.partialCommits.delete( url );
@@ -40,7 +41,7 @@ export class RouteLifecycle {
 			announce( server, `[deadline] ${ url } abandoned at the ${ deadlineMs }ms route deadline during the "${ abandonment.phase }" phase${ profile }${ kept }` );
 			for ( const context of this.contexts.get( url ) ?? [] ) void context.close().catch( orElse( undefined ) );
 			this.contexts.delete( url );
-		}, entrypoint );
+		}, entrypoint, governors && (( url, callback, ms ) => governors.forOrigin( url ).scheduleTimeout( callback, ms )) );
 	}
 
 	/** The capture or its time budget is stopping: nothing may relaunch the browser. */

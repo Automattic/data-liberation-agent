@@ -27,6 +27,9 @@ export const PLATFORM_DEFAULT_ICONS: readonly PlatformDefaultIcon[] = [
 	// Squarespace sites without a custom favicon. Owner uploads are served from
 	// images.squarespace-cdn.com/content/v1/<site>/... instead.
 	{ platform: 'squarespace', hosts: [ 'assets.squarespace.com' ], path: '/universal/default-favicon.ico' },
+	// Tilda projects without a custom favicon (both CDN hosts serve the same
+	// Tilda logo). Owner uploads are served from static.tildacdn.*/tild<id>/... instead.
+	{ platform: 'tilda', hosts: [ 'static.tildacdn.pub', 'static.tildacdn.com' ], path: '/img/tildafavicon.ico' },
 ];
 
 /** The builder whose default icon `href` names, resolved against `base`; undefined for any other icon. */

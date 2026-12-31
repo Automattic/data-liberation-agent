@@ -212,7 +212,7 @@ describe( 'buildTemplateGroups', () => {
 		const report = await buildTemplateGroups( { sourceUrl: urls[ 0 ]!, urls }, { fetch: fetch as never } );
 		expect( report.unfingerprinted ).toEqual( [
 			{ url: `${ ORIGIN }/missing/`, reason: 'http_status', httpStatus: 404 },
-			{ url: `${ ORIGIN }/feed/`, reason: 'not_html' },
+			{ url: `${ ORIGIN }/feed/`, reason: 'not_document' },
 			{ url: `${ ORIGIN }/moved/`, reason: 'redirected' },
 			{ url: `${ ORIGIN }/broken/`, reason: 'fetch_failed' },
 		] );
@@ -246,9 +246,15 @@ describe( 'buildTemplateGroups', () => {
 		expect( slow.requested.slice( 0, 2 ) ).toEqual( [ INVENTORY[ 0 ], INVENTORY[ middle ] ] );
 
 		const bytes = fixtureFetch();
-		const byBytes = await buildTemplateGroups( { sourceUrl: INVENTORY[ 0 ]!, urls: INVENTORY, limits: { maxTotalBytes: 1, concurrency: 1 } }, bytes );
+		const byteUsage = { spent: 0 };
+		const byteLimits = { maxTotalBytes: 1, concurrency: 1 };
+		const byBytes = await buildTemplateGroups( { sourceUrl: INVENTORY[ 0 ]!, urls: INVENTORY, limits: byteLimits, byteUsage }, bytes );
 		expect( bytes.requested ).toHaveLength( 1 );
 		expect( byBytes.unfingerprinted.every( row => row.reason === 'byte_budget' ) ).toBe( true );
+		const [ later ] = INVENTORY.slice( 1 );
+		const nextBatch = await buildTemplateGroups( { sourceUrl: INVENTORY[ 0 ]!, urls: [ later! ], limits: byteLimits, byteUsage }, bytes );
+		expect( bytes.requested ).toHaveLength( 1 );
+		expect( nextBatch.unfingerprinted ).toEqual( [ { url: later, reason: 'byte_budget' } ] );
 	} );
 } );
 

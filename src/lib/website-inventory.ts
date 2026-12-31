@@ -1,3 +1,4 @@
+import { isEmbeddedDocumentPath } from './embedded-document-path.js';
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -64,7 +65,7 @@ export class WebsiteInventory {
 				for ( const path of this.directories.get( pending.pop()! ) ?? [] ) {
 					if ( this.directories.has( path ) ) { pending.push( path ); continue; }
 					const file = this.entries.get( path );
-					if ( ! file ) continue;
+					if ( ! file || isEmbeddedDocumentPath( path ) ) continue;
 					if ( file.isSymlink ) return null;
 					if ( ! /\.(?:css|js|mjs|json|svg|xml|txt|html)$/i.test( path ) ) continue;
 					totalBytes += file.bytes;

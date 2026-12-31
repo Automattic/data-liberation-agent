@@ -21,6 +21,11 @@ vi.mock( './chrome-reuse.js', async original => ( {
 	reuseSharedChrome: vi.fn( async () => ( { decision: { chromeReused: true, reason: 'matched' }, states: [ menu ], skip: '[data-reused]' } ) ),
 } ) );
 
+vi.mock( './component-states.js', async original => ( {
+	...await original<typeof import( './component-states.js' )>(),
+	exploreComponents: vi.fn(),
+} ) );
+
 const { runSteps } = await import( './capture-steps.js' );
 const { createPhaseBudget } = await import( './phase-budget.js' );
 const { createPostBaselineState, postBaselineSteps, retainPartialPostBaseline } = await import( './post-baseline-steps.js' );
@@ -47,5 +52,40 @@ describe( 'post-baseline steps', () => {
 		expect( promoted ).toHaveLength( 1 );
 		expect( promoted[ 0 ]!.coverage ).toBe( 'partial' );
 		expect( promoted[ 0 ]!.states ).toContainEqual( menu );
+	} );
+
+	it( 'keep the components finished before the budget expired', async () => {
+		const { exploreComponents } = await import( './component-states.js' );
+		const outcome = ( selector: string, status: 'captured' | 'partial' ) => ( { selector, kind: 'disclosure', initial: 'closed', states: [], transitions: [], status } as const );
+		vi.mocked( exploreComponents ).mockImplementationOnce( async ( _page, _baseline, _skip, _viewports, options ) => {
+			options!.components!.push( outcome( '#first', 'captured' ) as never, outcome( '#second', 'partial' ) as never );
+			return new Promise( () => {} );
+		} );
+		const page = { close: async () => {} } as unknown as Page;
+		const context = {
+			page, url: 'https://example.test/', viewport: { id: 'mobile', width: 402, height: 681 }, entry: {}, componentBaseline: {},
+			state: createPostBaselineState(), promote: vi.fn(),
+		} as unknown as Parameters< typeof retainPartialPostBaseline >[ 0 ];
+		const budget = createPhaseBudget( page, 500, () => {} );
+		await runSteps( postBaselineSteps.filter( step => step.id === 'components' ), context, { budget, rendererCrashed: () => false } );
+		expect( budget.expired() ).toBe( true );
+		retainPartialPostBaseline( context );
+		expect( context.promote ).toHaveBeenCalledWith( expect.objectContaining( { coverage: 'partial', components: [
+			expect.objectContaining( { selector: '#first', status: 'captured' } ), expect.objectContaining( { selector: '#second', status: 'partial' } ),
+		] } ) );
+	} );
+
+	it.each( [
+		[ 'a scroll reset the driver stopped waiting for', 'evaluate timeout after 5000ms', [ menu ] ],
+		[ 'not after a scroll reset that failed', 'Execution context was destroyed', [] ],
+	] )( 'match shared chrome: %s', async ( _name, message, states ) => {
+		const { restoreTopScrollState } = await import( './page-helpers.js' );
+		vi.mocked( restoreTopScrollState ).mockRejectedValueOnce( new Error( message ) );
+		const context = {
+			page: {}, url: 'https://example.test/about', viewport: { id: 'mobile', width: 402, height: 681 }, entry: {},
+			sharedChrome: { status: 'captured', durationMs: 0 }, state: createPostBaselineState(),
+		} as unknown as Parameters< typeof retainPartialPostBaseline >[ 0 ];
+		await runSteps( postBaselineSteps.slice( 0, 1 ), context, { rendererCrashed: () => false } );
+		expect( context.state.chrome?.states ).toEqual( states );
 	} );
 } );

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { cssUrlTokens } from './css-url-escapes.js';
 import { IntegrityError } from './failure-class.js';
 import { sameMediaAspectRatio } from './media-aspect-ratio.js';
 import { MAX_PORTABLE_MEDIA_BYTES, MAX_PORTABLE_MEDIA_DIMENSION } from './portable-media-limits.js';
@@ -7,7 +8,9 @@ import { MAX_PORTABLE_MEDIA_BYTES, MAX_PORTABLE_MEDIA_DIMENSION } from './portab
 /**
  * Portable media selection plan. One pass records which known reference strings
  * occur in retained pages, then each family resolves eligibility, homepage
- * priority, byte budget, and content-hash dedupe once. The media stage localizes
+ * priority, byte budget, and content-hash dedupe once. When the budget cannot
+ * hold every selection, each crop that pages reference reserves one rendition
+ * before any upgrade spends bytes. The media stage localizes
  * those decisions in original family order and does not reread staged HTML.
  *
  * The plan releases each page after its one reference pass, and owns the
@@ -89,7 +92,8 @@ export function containsMediaReference( content: string, reference: string ): bo
 /**
  * Read each page, record which known references it contains, then drop the page.
  * Match results use `containsMediaReference`, including entity spelling and the
- * query / `&amp;` boundary check.
+ * query / `&amp;` boundary check. CSS may escape a URL, so decoded `url()`
+ * values match too.
  */
 export function indexPortableMediaReferences(
 	htmlPaths: readonly string[],
@@ -108,8 +112,9 @@ export function indexPortableMediaReferences(
 	for ( const htmlPath of htmlPaths ) {
 		if ( pending.size === 0 ) break;
 		const html = readFileSync( htmlPath, 'utf8' );
+		const cssUrls = new Set( [ ...cssUrlTokens( html ) ].map( token => token.url ) );
 		for ( const reference of pending ) {
-			if ( containsMediaReference( html, reference ) ) {
+			if ( cssUrls.has( reference ) || containsMediaReference( html, reference ) ) {
 				matched.add( reference );
 				pending.delete( reference );
 			}
@@ -142,13 +147,25 @@ function withinDimensionLimit( candidate: PortableMediaCandidate ): boolean {
 	return candidate.dimension <= MAX_PORTABLE_MEDIA_DIMENSION || isVectorMediaCandidate( candidate );
 }
 
+/**
+ * Verified non-image resources (video, fonts, documents) have no raster decode
+ * cost, so the per-file raster byte ceilings do not apply to them. They stay
+ * bounded by the per-file export limit (`maxFileBytes`, applied when candidates
+ * are collected) and by the aggregate portable media budget. Excluding one here
+ * would leave its reference pointing at the source host.
+ */
+function isVerifiedNonImageCandidate( candidate: PortableMediaCandidate ): boolean {
+	const kind = candidate.imageAsset?.kind;
+	return !! kind && kind !== 'image' && !! candidate.imageAsset?.original;
+}
+
 function selectMediaCandidate(
 	candidates: PortableMediaCandidate[],
 	maxBytes: number,
 ): PortableMediaCandidate | undefined {
 	const bounded = candidates.filter(
 		( candidate ) =>
-			candidate.bytes <= maxBytes &&
+			( candidate.bytes <= maxBytes || isVerifiedNonImageCandidate( candidate ) ) &&
 			withinDimensionLimit( candidate )
 	);
 	return [ ...bounded ].sort(
@@ -162,7 +179,9 @@ function selectMediaCandidates( candidates: PortableMediaCandidate[], allEligibl
 	const responsiveFamily =
 		dimensionBounded.filter( ( candidate ) => candidate.exactReferences.length > 0 ).length > 1;
 	const familyByteCap = ( candidate: PortableMediaCandidate ): number =>
-		candidate.galleryFrame || responsiveFamily ? MAX_PORTABLE_RESPONSIVE_MEDIA_BYTES : MAX_PORTABLE_MEDIA_BYTES;
+		isVerifiedNonImageCandidate( candidate )
+			? Number.POSITIVE_INFINITY
+			: candidate.galleryFrame || responsiveFamily ? MAX_PORTABLE_RESPONSIVE_MEDIA_BYTES : MAX_PORTABLE_MEDIA_BYTES;
 	const bounded = dimensionBounded.filter(
 		( candidate ) => candidate.bytes <= familyByteCap( candidate )
 	);
@@ -215,6 +234,37 @@ function selectMediaCandidates( candidates: PortableMediaCandidate[], allEligibl
 		( a, b ) =>
 			b.dimension - a.dimension || a.bytes - b.bytes || a.sourceUrl.localeCompare( b.sourceUrl )
 	);
+}
+
+/** Whether a candidate's file can serve a reference that names the owner's file: only another size of the same crop can. */
+export function canStandInFor( candidate: PortableMediaCandidate, owner: PortableMediaCandidate ): boolean {
+	return owner === candidate ||
+		( !! candidate.budgetFallback && owner.references === candidate.references ) ||
+		( !! owner.imageAsset?.original && !! candidate.imageAsset?.original &&
+			sameMediaAspectRatio( owner.imageAsset.original, candidate.imageAsset.original ) );
+}
+
+/** Whether measured dimensions tell which crop the file shows. */
+export const hasMeasuredCrop = ( { imageAsset }: PortableMediaCandidate ): boolean =>
+	!! imageAsset?.original?.width && !! imageAsset.original.height;
+
+const smallestFirst = ( candidates: readonly PortableMediaCandidate[] ): PortableMediaCandidate[] =>
+	[ ...candidates ].sort( ( a, b ) =>
+		a.dimension - b.dimension || a.bytes - b.bytes || a.sourceUrl.localeCompare( b.sourceUrl )
+	);
+
+/** The smallest rendition that covers the rendered size, otherwise the largest. */
+function baselineRendition( candidates: readonly PortableMediaCandidate[] ): PortableMediaCandidate | undefined {
+	const smallest = smallestFirst( candidates );
+	const rendered = Math.max( 0, ...smallest.map( candidate => candidate.renderedDimension ?? 0 ) );
+	return smallest.find( candidate => candidate.dimension >= rendered ) ?? smallest[ smallest.length - 1 ];
+}
+
+/** One reserved rendition and the referenced candidates it stands in for. */
+interface CropReservation {
+	baseline: PortableMediaCandidate;
+	owners: PortableMediaCandidate[];
+	upgraded?: boolean;
 }
 
 function fileHash( path: string ): string {
@@ -279,14 +329,14 @@ export function planPortableMediaFamilies(
 		}
 		return hash;
 	};
-	const admit = ( candidate: PortableMediaCandidate, replace?: PortableMediaCandidate ): boolean => {
+	const admit = ( candidate: PortableMediaCandidate, replace?: PortableMediaCandidate, heldBytes = 0 ): boolean => {
 		if ( admitted.has( candidate ) ) return true;
 		const contentHash = hashOf( candidate );
 		const previous = replace && admitted.get( replace );
 		const previousFile = previous && hashes.get( previous.contentHash );
 		const releasedBytes = previousFile?.count === 1 ? previousFile.bytes : 0;
 		const extraBytes = hashes.has( contentHash ) && ! ( previous?.contentHash === contentHash && previousFile?.count === 1 ) ? 0 : candidate.bytes;
-		if ( selectedBytes - releasedBytes + extraBytes > budget ) return false;
+		if ( selectedBytes - releasedBytes + extraBytes + heldBytes > budget ) return false;
 		if ( previous && replace ) {
 			admitted.delete( replace );
 			if ( --previousFile!.count === 0 ) {
@@ -303,28 +353,65 @@ export function planPortableMediaFamilies(
 		admitted.set( candidate, { candidate, contentHash } );
 		return true;
 	};
-	const baselines = new Map< number, PortableMediaCandidate >();
-	// Reserve one rendition per family before spending anything on resolution.
-	for ( const family of admissionOrder ) {
-		const smallest = [ ...family.eligible ].sort( ( a, b ) =>
-			a.dimension - b.dimension || a.bytes - b.bytes || a.sourceUrl.localeCompare( b.sourceUrl )
-		);
-		const rendered = Math.max( 0, ...family.eligible.map( candidate => candidate.renderedDimension ?? 0 ) );
-		const baseline = smallest.find( candidate => candidate.dimension >= rendered ) ?? smallest[ smallest.length - 1 ];
-		if ( baseline ) {
-			const admittedBaseline = admit( baseline ) ? baseline : smallest.find( candidate => admit( candidate ) );
-			if ( admittedBaseline ) baselines.set( family.index, admittedBaseline );
+	// Admit everything the families select when it fits: reservations only
+	// decide what an insufficient budget drops.
+	const selections = admissionOrder.flatMap( ( { eligible, preferred } ) => {
+		const baseline = baselineRendition( eligible );
+		return baseline && ! preferred.some( candidate => candidate.dimension >= baseline.dimension )
+			? [ ...preferred, baseline ]
+			: preferred;
+	} );
+	const selectionBytes = new Map( selections.map( candidate => [ hashOf( candidate ), candidate.bytes ] ) );
+	const everythingFits = [ ...selectionBytes.values() ].reduce( ( total, bytes ) => total + bytes, 0 ) <= budget;
+	if ( everythingFits ) for ( const candidate of selections ) admit( candidate );
+
+	// Bytes the families still to be reserved need for their smallest file. A
+	// family takes its rendered size only from what is left: a gallery's large
+	// photos would otherwise spend the budget its last thumbnails need.
+	const smallestBytes = ( { eligible }: ( typeof ranked )[ number ] ): number => eligible.length ? Math.min( ...eligible.map( candidate => candidate.bytes ) ) : 0;
+	let heldBytes = admissionOrder.reduce( ( total, family ) => total + smallestBytes( family ), 0 );
+	const reserve = ( candidates: readonly PortableMediaCandidate[] ): PortableMediaCandidate | undefined => {
+		const baseline = baselineRendition( candidates );
+		return baseline && admit( baseline, undefined, heldBytes ) ? baseline : smallestFirst( candidates ).find( candidate => admit( candidate ) );
+	};
+	const reserveCrops = ( family: ( typeof ranked )[ number ] ): CropReservation[] => {
+		const crops: CropReservation[] = [];
+		const referenced = smallestFirst( families[ family.index ].candidates.filter( candidate => candidate.exactReferences.length > 0 ) );
+		let hasCrop = false;
+		for ( const owner of referenced.filter( hasMeasuredCrop ) ) {
+			const covering = crops.find( crop => canStandInFor( crop.baseline, owner ) );
+			if ( covering ) {
+				covering.owners.push( owner );
+				continue;
+			}
+			const renditions = family.eligible.filter( candidate => canStandInFor( candidate, owner ) );
+			hasCrop ||= renditions.length > 0;
+			const baseline = reserve( renditions );
+			if ( baseline ) crops.push( { baseline, owners: [ owner ] } );
 		}
-	}
-	// Upgrades replace the reservation and pay only the incremental,
-	// hash-deduplicated cost. Additional responsive renditions use spare bytes.
-	for ( const family of admissionOrder ) {
-		const baseline = baselines.get( family.index );
-		if ( ! baseline ) continue;
-		let upgraded = false;
+		// Files without measured dimensions cannot be split into crops, so they
+		// share one reservation. A family with no usable crop reserves one file.
+		const baseline = reserve( hasCrop
+			? family.eligible.filter( candidate => referenced.includes( candidate ) && ! hasMeasuredCrop( candidate ) )
+			: family.eligible );
+		if ( baseline ) crops.push( { baseline, owners: hasCrop ? [ baseline ] : [] } );
+		return crops;
+	};
+	// Reserve every referenced crop before spending anything on resolution.
+	const reservations = everythingFits ? [] : admissionOrder.map( family => {
+		heldBytes -= smallestBytes( family );
+		return { family, crops: reserveCrops( family ) };
+	} );
+	// Upgrades replace the reservation of their own crop and pay only the
+	// incremental, hash-deduplicated cost. Additional responsive renditions use
+	// spare bytes.
+	for ( const { family, crops } of reservations ) {
+		if ( crops.length === 0 ) continue;
 		for ( const candidate of family.preferred ) {
-			const replace = ! upgraded && candidate.dimension >= baseline.dimension ? baseline : undefined;
-			if ( admit( candidate, replace ) && replace ) upgraded = true;
+			const crop = crops.find( ( { baseline, owners, upgraded } ) =>
+				! upgraded && candidate.dimension >= baseline.dimension && owners.every( owner => canStandInFor( candidate, owner ) )
+			);
+			if ( admit( candidate, crop?.baseline ) && crop ) crop.upgraded = true;
 		}
 	}
 	return {

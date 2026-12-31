@@ -99,7 +99,7 @@ describe('orchestrated HTTP review capture', () => {
 			expect(receipt.templateClustersDecision).toEqual({ enabled: false, source: templateClusters === false ? 'explicit' : 'default' });
 			expect(receipt.templateClusters).toBeUndefined();
 		}
-		expect(enumerate).not.toHaveBeenCalled();
+		expect(enumerate).toHaveBeenCalledTimes(templateClusters === true ? 0 : 1);
 		expect(browserCapture).not.toHaveBeenCalled();
 	});
 	it.each([

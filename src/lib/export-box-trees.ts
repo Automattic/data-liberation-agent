@@ -6,10 +6,11 @@ import type { Element } from 'domhandler';
 import { NODE_ID_ATTRIBUTE, type BoxTree } from './screenshot/box-tree.js';
 import { scriptlessHash } from './screenshot/scriptless-hash.js';
 import { resolvePage } from './site-includes.js';
-import { rewriteCssUrlReferences } from './srcset.js';
+import { rewriteCssUrlReferences } from './css-url-escapes.js';
+import { RESPONSIVE_PROJECTION_CLASS_PREFIX } from './viewport-correspondence.js';
 import type { WebsiteInventory } from './website-inventory.js';
 import { BOX_TREE_SCHEMA, EXPORT_BOX_TREE_SCHEMA } from './diagnostics/schemas.js';
-import { addRuleMatchViewport, graftRuleMatches, projectRuleMatches, ruleMatchViewport } from './screenshot/rule-matches.js';
+import { addRuleMatchViewport, graftRuleMatches, projectRuleMatches, ruleMatchViewport, type RuleMatchTable } from './screenshot/rule-matches.js';
 
 const ALTERNATE_DEVICE_DOCUMENTS = ['mobile', 'middle', 'tablet'].map(profile => ({
 	profile,
@@ -17,7 +18,11 @@ const ALTERNATE_DEVICE_DOCUMENTS = ['mobile', 'middle', 'tablet'].map(profile =>
 }));
 const DEVICE_DOCUMENT_WRAPPERS = ALTERNATE_DEVICE_DOCUMENTS.map(({ className }) => '.' + className).join(', ');
 const DESKTOP_DOCUMENT_WRAPPER = '.data-blocks-engine-capture-desktop-document';
+/** A document the visitor's identity selects, served whole at every width. */
+const DEVICE_SELECTED_DOCUMENT = '[data-blocks-engine-capture-device-document]';
 const MOBILE_ONLY_FRAGMENT = '.data-blocks-engine-capture-mobile-only';
+/** Names the device whose capture a reconciled island was copied from. */
+const DEVICE_ISLAND = 'data-blocks-engine-capture-device-only';
 
 const mentionsAlternateDocument = (html: string): boolean =>
 	ALTERNATE_DEVICE_DOCUMENTS.some(({ className }) => html.includes(className));
@@ -25,11 +30,69 @@ const mentionsAlternateDocument = (html: string): boolean =>
 /**
  * Alternate device captures stamp route-local IDs independently, so namespace
  * their whole subtrees. Phone-only fragments grafted into the desktop document
- * carry phone IDs as well (#1994).
+ * carry phone IDs as well (#1994), and so does every device-only island
+ * reconciliation copies into the default document: an island's IDs are those of
+ * the device it names, and left bare they repeat unrelated default-document IDs,
+ * which costs both elements their evidence.
  */
 export function namespaceExportBoxTreeIds(html: string): string {
+	return numberDialogCopies(namespaceDeviceIds(html));
+}
+
+const DIALOG_PANEL = 'data-blocks-engine-capture-dialog-panel';
+const DIALOG_TRIGGER = 'data-blocks-engine-capture-dialog-trigger';
+/** Dialog markup saved for replay: the opened state on a trigger, the resting one on its panel. */
+const PANEL_STATE = 'data-blocks-engine-capture-dialog-panel-state';
+const EXISTING_PANEL = 'data-blocks-engine-capture-existing-panel';
+/** `n5.copy2` is the second copy of captured node `n5`. */
+const DIALOG_COPY = /^(.+)\.copy(\d+)$/;
+
+/**
+ * Every button of a modal gets its own panel holding a copy of the same captured
+ * dialog, so the copies repeat its IDs. The first keeps them; number the others,
+ * in the panel and in the replay markup saved for it, which consumers build the
+ * dialog from.
+ */
+function numberDialogCopies(html: string): string {
+	if (!html.includes(DIALOG_PANEL + '=')) return html;
+	const $ = cheerio.load(html);
+	const owned = new Map<Element | undefined, Element[]>();
+	for (const element of $(`[${NODE_ID_ATTRIBUTE}]`).toArray() as Element[]) {
+		const panel = $(element).closest(`[${DIALOG_PANEL}]`).get(0) as Element | undefined;
+		const elements = owned.get(panel);
+		if (elements) elements.push(element);
+		else owned.set(panel, [element]);
+	}
+	const idOf = (element: Element): string => element.attribs[NODE_ID_ATTRIBUTE];
+	const taken = new Set((owned.get(undefined) ?? []).map(idOf));
+	let changed = false;
+	for (const panel of $(`[${DIALOG_PANEL}]`).toArray() as Element[]) {
+		const elements = owned.get(panel) ?? [];
+		if (elements.some(element => taken.has(idOf(element)))) {
+			let copy = 2;
+			while (elements.some(element => taken.has(`${idOf(element)}.copy${copy}`))) copy++;
+			const numbered = new Map(elements.map(element => [idOf(element), `${idOf(element)}.copy${copy}`]));
+			for (const element of elements) element.attribs[NODE_ID_ATTRIBUTE] = numbered.get(idOf(element))!;
+			const renumber = (element: Element, attribute: string): void => {
+				const state = element.attribs[attribute];
+				if (state) element.attribs[attribute] = state.replace(SAVED_NODE_ID, (match, before: string, id: string) => numbered.has(id) ? before + numbered.get(id) : match);
+			};
+			renumber(panel, EXISTING_PANEL);
+			$(`[${DIALOG_TRIGGER}]`).filter((_i, trigger) => $(trigger).attr(DIALOG_TRIGGER) === panel.attribs[DIALOG_PANEL])
+				.each((_i, trigger) => renumber(trigger as Element, PANEL_STATE));
+			changed = true;
+		}
+		for (const element of elements) taken.add(idOf(element));
+	}
+	return changed ? $.html() : html;
+}
+
+/** A node ID inside markup that is itself a JSON string. */
+const SAVED_NODE_ID = new RegExp(`(${NODE_ID_ATTRIBUTE}=\\\\?["'])([^"'\\\\]+)`, 'g');
+
+function namespaceDeviceIds(html: string): string {
 	if (!html.includes(NODE_ID_ATTRIBUTE)) return html;
-	if (!mentionsAlternateDocument(html) && !html.includes('data-blocks-engine-capture-mobile-only')) return html;
+	if (!mentionsAlternateDocument(html) && !html.includes('data-blocks-engine-capture-mobile-only') && !html.includes(DEVICE_ISLAND)) return html;
 	const $ = cheerio.load(html);
 	const stamped = '[' + NODE_ID_ATTRIBUTE + ']';
 	for (const { profile, className } of ALTERNATE_DEVICE_DOCUMENTS) {
@@ -44,6 +107,14 @@ export function namespaceExportBoxTreeIds(html: string): string {
 			const id = $(element).attr(NODE_ID_ATTRIBUTE)!;
 			// Nested fragments are visited once per enclosing fragment.
 			if (!id.startsWith('mobile:')) $(element).attr(NODE_ID_ATTRIBUTE, 'mobile:' + id);
+		});
+	});
+	$(`[${DEVICE_ISLAND}]`).filter((_index, island) => $(island).closest(DEVICE_DOCUMENT_WRAPPERS).length === 0
+		&& $(island).parents(`[${DEVICE_ISLAND}]`).length === 0).each((_index, island) => {
+		const prefix = $(island).attr(DEVICE_ISLAND)! + ':';
+		$(island).find(stamped).addBack(stamped).each((_i, element) => {
+			const id = $(element).attr(NODE_ID_ATTRIBUTE)!;
+			if (!id.startsWith(prefix)) $(element).attr(NODE_ID_ATTRIBUTE, prefix + id);
 		});
 	});
 	return $.html();
@@ -153,6 +224,45 @@ export function localizeBoxTreeUrls<T extends BoxTree>(tree: T, documentUrl: str
 const sha256 = (bytes: Buffer | string): string => createHash('sha256').update(bytes).digest('hex');
 
 /**
+ * Collapsing width layouts into one document renames a class that means a
+ * different rule at each width (`.c12` becomes `…-class-<hash>`), and the
+ * capture's matches predate the rename. Drop a match the published element no
+ * longer makes because it, or an ancestor the selector may name, had a class of
+ * the selector renamed. Every other match stands: the capture browser saw it.
+ */
+function withoutRenamedMatches(table: RuleMatchTable, $: cheerio.CheerioAPI): RuleMatchTable {
+	const alias = new RegExp(`^${RESPONSIVE_PROJECTION_CLASS_PREFIX}(?:desktop-)?class-([0-9a-f]{12})(?:-\\d+)?$`);
+	const elements = new Map($(`[${NODE_ID_ATTRIBUTE}]`).toArray().map(element => [$(element).attr(NODE_ID_ATTRIBUTE)!, element]));
+	const renamedOf = new Map<unknown, Set<string>>();
+	const renamed = (element: Element): Set<string> => {
+		let found = renamedOf.get(element);
+		if (!found) {
+			const own = ($(element).attr('class') ?? '').split(/\s+/).flatMap(token => alias.exec(token)?.[1] ?? []);
+			const inherited = element.parent && element.parent.type !== 'root' ? renamed(element.parent as Element) : new Set<string>();
+			renamedOf.set(element, found = own.length ? new Set([...inherited, ...own]) : inherited);
+		}
+		return found;
+	};
+	if (![...elements.values()].some(element => renamed(element).size)) return table;
+	const hashes = new Map<string, string[]>();
+	const classHashes = (selector: string): string[] => {
+		let found = hashes.get(selector);
+		if (!found) hashes.set(selector, found = [...selector.matchAll(/\.((?:\\.|[\w-]|[^\x00-\x7f])+)/g)].map(match => sha256(match[1].replace(/\\(.)/g, '$1')).slice(0, 12)));
+		return found;
+	};
+	const stands = (id: string, selector: string): boolean => {
+		const element = elements.get(id);
+		if (!element || !classHashes(selector).some(hash => renamed(element).has(hash))) return true;
+		try { return $(element).is(selector); } catch { return false; }
+	};
+	return { ...table, viewports: Object.fromEntries(Object.entries(table.viewports).map(([name, rules]) => [name,
+		rules.map((matches, rule) => matches && matches.map((ids, position) => {
+			const { text, matched_as } = table.rules[rule].selectors[position];
+			return ids.filter(id => stands(id, matched_as ?? text));
+		}))])) };
+}
+
+/**
  * Project captured observations onto the include-resolved document. An element is
  * observed only when its node ID occurs exactly once there, was captured for this
  * route and carries an observation for every declared viewport; duplicated, foreign,
@@ -187,7 +297,7 @@ export function projectExportBoxTree(html: string, source: BoxTree, sourcePath: 
 			parent = parent.parent;
 		}
 	}
-	const rule_matches = source.rule_matches && projectRuleMatches(source.rule_matches, new Set(Object.keys(nodes)), declared);
+	const rule_matches = source.rule_matches && withoutRenamedMatches(projectRuleMatches(source.rule_matches, new Set(Object.keys(nodes)), declared), $);
 	return { schema: source.schema, viewports: source.viewports, source_path: sourcePath,
 		source_hash: sha256(bytes), scriptless_source_hash: scriptlessHash(bytes), ...(Object.keys(includes).length ? { includes } : {}), nodes,
 		...(rule_matches && declared.every(viewport => Object.hasOwn(rule_matches.viewports, viewport)) ? { rule_matches } : {}) };
@@ -263,36 +373,63 @@ export function mergeMobileBoxTree(desktop: BoxTree, desktopHtml: string, mobile
 }
 
 /**
- * A phone-only fragment grafted into the desktop document (#1994) is the phone
- * capture's own element, renamed `mobile:<id>`; no desktop node corresponds to it,
- * so `mergeMobileBoxTree` cannot reach it. Its evidence is the phone capture's
- * observation of that element, at every viewport the sidecar declares: the phone
- * width is where it renders, and at wider widths the capture's device-island gate,
+ * An element another device's capture contributed to the page, a phone-only
+ * fragment (#1994), a reconciled device-only island or part of that device's own
+ * identity-selected document, is that
+ * capture's own element, renamed `<device>:<id>`; no desktop node corresponds to
+ * it, so `mergeMobileBoxTree` cannot reach it. Its evidence is that capture's
+ * observation of the element, at every viewport the sidecar declares: the device's
+ * width is where it renders, and at other widths the capture's device-island gate,
  * not its box, decides that it stays hidden. A phone rendering the assembly
  * adopted in place of a desktop placeholder link renders at every width, and the
  * phone capture's observation at each declared viewport is of that rendering. An
- * element whose phone node has another tag, or lacks a declared viewport, stays
- * unobserved.
+ * element whose captured node has another tag, or was not observed at a declared
+ * viewport's exact size, stays unobserved.
  */
-export function graftPhoneFragmentObservations(tree: BoxTree, html: string, mobile: BoxTree, mobileHtml: string): BoxTree {
-	if (!html.includes(`${NODE_ID_ATTRIBUTE}="mobile:`)) return tree;
-	const $ = cheerio.load(html);
-	const tags = new Map([...signaturesOf(mobileHtml)].map(([id, signature]) => [id, signature.slice(0, signature.indexOf('#'))]));
+export function graftDeviceObservations(tree: BoxTree, html: string, device: string, captured: BoxTree, capturedHtml: string): BoxTree {
+	const prefix = `${device}:`;
+	if (!html.includes(`${NODE_ID_ATTRIBUTE}="${prefix}`)) return tree;
 	const declared = Object.keys(tree.viewports);
+	if (!declared.every(name => captured.viewports[name]?.width === tree.viewports[name].width && captured.viewports[name].height === tree.viewports[name].height)) return tree;
+	const $ = cheerio.load(html);
+	const tags = new Map([...signaturesOf(capturedHtml)].map(([id, signature]) => [id, signature.slice(0, signature.indexOf('#'))]));
 	const nodes: BoxTree['nodes'] = { ...tree.nodes };
 	const grafted: Array<[string, string]> = [];
-	// Every phone-namespaced element of the shared document: grafted fragments,
-	// and phone renderings the assembly adopted in place of a desktop placeholder.
-	$(`[${NODE_ID_ATTRIBUTE}^="mobile:"]`).filter((_index, element) => $(element).closest(DEVICE_DOCUMENT_WRAPPERS).length === 0).each((_i, element) => {
+	// Every element in the device's namespace: its own document, grafted fragments,
+	// islands, and phone renderings the assembly adopted in place of a desktop placeholder.
+	$(`[${NODE_ID_ATTRIBUTE}^="${prefix}"]`).each((_i, element) => {
 		const id = $(element).attr(NODE_ID_ATTRIBUTE)!;
-		const phoneId = id.slice('mobile:'.length);
-		const node = Object.hasOwn(mobile.nodes, phoneId) ? mobile.nodes[phoneId] : undefined;
-		if (!node || Object.hasOwn(nodes, id) || tags.get(phoneId) !== (element as Element).tagName
+		const capturedId = id.slice(prefix.length);
+		const node = Object.hasOwn(captured.nodes, capturedId) ? captured.nodes[capturedId] : undefined;
+		if (!node || Object.hasOwn(nodes, id) || tags.get(capturedId) !== (element as Element).tagName
 			|| !declared.every(viewport => Object.hasOwn(node.viewports, viewport))) return;
 		nodes[id] = { children: [], viewports: Object.fromEntries(declared.map(viewport => [viewport, node.viewports[viewport]])) };
-		grafted.push([phoneId, id]);
+		grafted.push([capturedId, id]);
 	});
-	const rule_matches = tree.rule_matches && mobile.rule_matches ? graftRuleMatches(tree.rule_matches, mobile.rule_matches, grafted, declared) : tree.rule_matches;
+	const rule_matches = tree.rule_matches && captured.rule_matches ? graftRuleMatches(tree.rule_matches, captured.rule_matches, grafted, declared) : tree.rule_matches;
+	return { ...tree, nodes, ...(rule_matches ? { rule_matches } : {}) };
+}
+
+/** A numbered dialog copy is the captured dialog again, so it carries the original's evidence. */
+export function graftDialogCopies(tree: BoxTree, html: string): BoxTree {
+	if (!html.includes(DIALOG_PANEL + '=')) return tree;
+	const $ = cheerio.load(html);
+	const declared = Object.keys(tree.viewports);
+	const nodes: BoxTree['nodes'] = { ...tree.nodes };
+	const copies = new Map<string, Array<[string, string]>>();
+	$(`[${DIALOG_PANEL}] [${NODE_ID_ATTRIBUTE}], [${DIALOG_PANEL}][${NODE_ID_ATTRIBUTE}]`).each((_i, element) => {
+		const id = $(element).attr(NODE_ID_ATTRIBUTE)!;
+		const [, original, copy] = DIALOG_COPY.exec(id) ?? [];
+		if (!original || !Object.hasOwn(tree.nodes, original) || Object.hasOwn(nodes, id)) return;
+		nodes[id] = { children: [], viewports: tree.nodes[original].viewports };
+		const pairs = copies.get(copy);
+		if (pairs) pairs.push([original, id]);
+		else copies.set(copy, [[original, id]]);
+	});
+	if (!copies.size) return tree;
+	let { rule_matches } = tree;
+	// One element maps to one new ID per call, so graft each copy on its own.
+	if (rule_matches) for (const pairs of copies.values()) rule_matches = graftRuleMatches(rule_matches, tree.rule_matches!, pairs, declared);
 	return { ...tree, nodes, ...(rule_matches ? { rule_matches } : {}) };
 }
 
@@ -331,28 +468,40 @@ export function writeExportBoxTrees(captureRoot: string, websiteDir: string, pag
 		}
 		const mobileSource = sources.get(page.mobileSourcePath ?? page.sourcePath.replace(/^html\//, 'html-mobile/'));
 		const mobile = mobileSource ? JSON.parse(readFileSync(mobileSource, 'utf8')) as BoxTree : undefined;
+		const capturedHtml = (tree: BoxTree): string => {
+			const path = join(captureRoot, tree.source_path);
+			return existsSync(path) ? readFileSync(path, 'utf8') : '';
+		};
 		let projectedHtml = resolved.html;
+		let widthSelected = false;
 		if (hasDeviceDocuments(resolved.html)) {
-			const desktopViewport = captured.viewports.desktop;
-			if (!desktopViewport) continue;
-			// An assembled page serves its desktop document only at desktop widths, and the
-			// desktop capture observed exactly that document there, so the sidecar declares
-			// the desktop capture's viewports and its desktop nodes keep their evidence. The
-			// phone and middle documents carry namespaced identities this capture never
-			// observed, and the width-selected wrappers are not the captured body, so they
-			// stay unobserved rather than projecting one width's geometry onto another.
-			captured = { ...captured, viewports: { desktop: desktopViewport },
-				nodes: Object.fromEntries(Object.entries(captured.nodes).map(([id, node]) => [id, { ...node, viewports: Object.fromEntries(Object.entries(node.viewports).filter(([name]) => name === 'desktop')) }])) };
 			const $ = cheerio.load(resolved.html);
+			// A device-selected document is shown at every width, as its own capture observed
+			// it, so all of them keep their evidence. A width-selected one is not.
+			widthSelected = $(DEVICE_SELECTED_DOCUMENT).length === 0;
+			if (widthSelected) {
+				const desktopViewport = captured.viewports.desktop;
+				if (!desktopViewport) continue;
+				// This page serves its desktop document only at desktop widths, and the desktop
+				// capture observed exactly that document there, so the sidecar declares the
+				// desktop viewport and its desktop nodes keep their evidence. The phone and middle
+				// documents stay unobserved rather than projecting one width's geometry onto another.
+				captured = { ...captured, viewports: { desktop: desktopViewport },
+					nodes: Object.fromEntries(Object.entries(captured.nodes).map(([id, node]) => [id, { ...node, viewports: Object.fromEntries(Object.entries(node.viewports).filter(([name]) => name === 'desktop')) }])) };
+			}
+			// The wrappers are not the captured body.
 			$(`${DESKTOP_DOCUMENT_WRAPPER}, ${DEVICE_DOCUMENT_WRAPPERS}`).removeAttr(NODE_ID_ATTRIBUTE);
 			projectedHtml = $.html();
 		} else if (mobile) {
-			const desktopHtml = join(captureRoot, captured.source_path);
-			const mobileHtml = join(captureRoot, mobile.source_path);
-			const phoneHtml = existsSync(mobileHtml) ? readFileSync(mobileHtml, 'utf8') : '';
-			captured = mergeMobileBoxTree(captured, existsSync(desktopHtml) ? readFileSync(desktopHtml, 'utf8') : '', mobile, phoneHtml);
-			captured = graftPhoneFragmentObservations(captured, resolved.html, mobile, phoneHtml);
+			captured = mergeMobileBoxTree(captured, capturedHtml(captured), mobile, capturedHtml(mobile));
 		}
+		for (const { profile } of widthSelected ? [] : ALTERNATE_DEVICE_DOCUMENTS) {
+			const deviceSource = profile === 'mobile' ? mobileSource : sources.get(page.sourcePath.replace(/^html\//, `html-${profile}/`));
+			if (!deviceSource || !resolved.html.includes(`${NODE_ID_ATTRIBUTE}="${profile}:`)) continue;
+			const device = profile === 'mobile' ? mobile! : JSON.parse(readFileSync(deviceSource, 'utf8')) as BoxTree;
+			captured = graftDeviceObservations(captured, projectedHtml, profile, device, capturedHtml(device));
+		}
+		captured = graftDialogCopies(captured, projectedHtml);
 		const includes: Record<string, string> = {};
 		for (const part of resolved.files.filter(path => path !== resolve(file)).map(path => relative(resolve(websiteDir), path).split('\\').join('/')).sort())
 			includes[`website/${part}`] = sha256(readFileSync(join(websiteDir, part)));

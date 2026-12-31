@@ -1,7 +1,7 @@
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
-import type { ScriptMotion } from '../viewport-entrances.js';
-import { settleDocument } from './page-helpers.js';
+import { CSS_ENTRANCE_VISIT_TIMEOUT_MS, visitPendingCssEntrances, type ScriptMotion } from '../viewport-entrances.js';
+import { restoreTopScrollState, settleDocument } from './page-helpers.js';
 
 /** Read document-clock animations at a fixed point, not at whatever progress
  * the wall clock reached: finite motion at its end, perpetual motion at time
@@ -11,14 +11,21 @@ import { settleDocument } from './page-helpers.js';
  * never runs that script: a finished one that holds its end pose by fill has
  * that pose committed to inline style, the only place serialization reads it
  * (#1466). Native scroll and view timelines are not clocks and belong to the
- * native-timeline capture. Runs in the page.
+ * native-timeline capture. With `holdPerpetual` false, perpetual motion keeps
+ * running so reference admission can detect and exclude it. Runs in the page.
  */
-export function finishDocumentAnimations(): void {
+export function finishDocumentAnimations(holdPerpetual: boolean | void = true): void {
+	const observer = (window as typeof window & { __dlaEntrances?: { awaitsCssEntry(element: Element): boolean } }).__dlaEntrances;
 	for (const animation of document.getAnimations()) {
 		const effect = animation.effect;
 		if (animation.timeline !== document.timeline || !effect) continue;
+		// Advancing a pending entrance here destroys its paused-at-zero start
+		// pose before the source's viewport observer can play it.
+		if (animation instanceof CSSAnimation && effect instanceof KeyframeEffect && effect.target &&
+			animation.playState === 'paused' && animation.currentTime === 0 && observer?.awaitsCssEntry(effect.target)) continue;
 		try {
 			if (Number.isFinite(Number(effect.getComputedTiming().endTime))) animation.finish();
+			else if (!holdPerpetual) continue;
 			else { animation.pause(); animation.currentTime = 0; }
 		} catch { /* an effect without a resolvable timing has no clock to set */ }
 		if (animation instanceof CSSAnimation || animation instanceof CSSTransition || !(effect instanceof KeyframeEffect)) continue;
@@ -29,8 +36,12 @@ export function finishDocumentAnimations(): void {
 	}
 }
 
+/** Reserve time for the targeted visit and its scroll, animation and font restore. */
+export const CSS_ENTRANCE_SETTLE_TIMEOUT_MS = CSS_ENTRANCE_VISIT_TIMEOUT_MS + 11_000;
+
 /** Restore the baseline before reading initial components, geometry or chrome. */
 export async function normalizeCaptureState(page: Page): Promise<void> {
+	if ( await visitPendingCssEntrances( page ) ) await restoreTopScrollState( page );
 	await page.evaluate(async () => {
 		window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
 		await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -41,6 +52,8 @@ export async function normalizeCaptureState(page: Page): Promise<void> {
 
 /** Longest a settle may wait, sweep included. */
 export const SCRIPT_MOTION_BUDGET_MS = 4_000;
+/** One more wait, only for elements still fading in when the budget ends. */
+export const SCRIPT_FADE_EXTENSION_MS = 4_000;
 /** Inline motion silence that counts as rest: several frames at any refresh rate. */
 const SCRIPT_MOTION_QUIET_MS = 150;
 
@@ -54,10 +67,19 @@ const SCRIPT_MOTION_QUIET_MS = 150;
  * settle, scroll the document once so its own observers fire again, return to
  * the top, and wait — bounded — until inline motion writes stop and finite
  * script animations end. Finished script animations are then committed like
- * the baseline's. A page with no script motion pays only one evaluate.
+ * the baseline's. Before the script-motion wait, visit pending CSS entrances
+ * that were missed by the sweep or mounted again after a resize.
+ *
+ * Endless motion (a marquee, a carousel) never goes quiet and simply spends the
+ * budget. An element whose inline opacity has only risen during the wait and is
+ * still rising is different: it is an unfinished entrance, and serializing it
+ * would keep content near-invisible. Only those elements get one bounded
+ * extension; any still unfinished after it are returned as `fading`.
  */
-export async function settleScriptMotion(page: Page, budgetMs = SCRIPT_MOTION_BUDGET_MS): Promise<{ swept: boolean; quiet: boolean }> {
-	const outcome = await page.evaluate(async ({ budgetMs, quietMs }) => {
+export async function settleScriptMotion(page: Page, budgetMs = SCRIPT_MOTION_BUDGET_MS, extensionMs = SCRIPT_FADE_EXTENSION_MS): Promise<{ swept: boolean; quiet: boolean; fading?: string[] }> {
+	await ensurePageHelpers(page);
+	if ( await visitPendingCssEntrances( page ) ) await restoreTopScrollState( page );
+	const outcome = await page.evaluate(async ({ budgetMs, extensionMs, quietMs }) => {
 		const scope = window as typeof window & { __dlaEntrances?: { motion?: ScriptMotion }; __dlaScriptMotionSettledResizes?: number };
 		const motion = () => scope.__dlaEntrances?.motion;
 		const initial = motion();
@@ -98,16 +120,47 @@ export async function settleScriptMotion(page: Page, budgetMs = SCRIPT_MOTION_BU
 		// Rest is both wall-clock silence and silent frames: a renderer busy
 		// decoding can space a spring's frames further apart than the silence.
 		let quiet = false, silentFrames = 0, lastMotion = NaN;
+		// Inline opacities, read only once the wait is long enough to matter.
+		const fades = new Map<HTMLElement, { opacity: number; changedAt: number; rose: boolean; fell: boolean }>();
+		const readFades = () => {
+			const now = performance.now();
+			for (const element of document.querySelectorAll<HTMLElement>('[style*="opacity"]')) {
+				const opacity = Number.parseFloat(element.style?.opacity ?? '');
+				if (Number.isNaN(opacity)) continue;
+				const fade = fades.get(element);
+				if (!fade) { fades.set(element, { opacity, changedAt: -Infinity, rose: false, fell: false }); continue; }
+				if (opacity === fade.opacity) continue;
+				if (opacity > fade.opacity) fade.rose = true; else fade.fell = true;
+				fade.opacity = opacity;
+				fade.changedAt = now;
+			}
+		};
+		// A pose that rests below full opacity stops changing; a loop also falls.
+		const fadingIn = () => [...fades].filter(([element, fade]) => element.isConnected && fade.rose && !fade.fell &&
+			fade.opacity > 0 && fade.opacity < 1 && performance.now() - fade.changedAt < 1_000).map(([element]) => element);
+		const fadesFrom = performance.now() + Math.min(1_000, budgetMs / 4);
 		while (!quiet && performance.now() < deadline) {
 			const state = motion();
 			silentFrames = state?.at === lastMotion ? silentFrames + 1 : 0;
 			lastMotion = state?.at ?? NaN;
 			quiet = (state?.quietMs ?? Infinity) >= quietMs && silentFrames >= 3 && !running();
+			if (!quiet && performance.now() >= fadesFrom) readFades();
 			if (!quiet) await Promise.race([frame(), wait(Math.max(0, deadline - performance.now()))]);
 		}
+		let fading = quiet ? [] : fadingIn();
+		const extended = performance.now() + extensionMs;
+		while (fading.length && performance.now() < extended) {
+			await Promise.race([frame(), wait(Math.max(0, extended - performance.now()))]);
+			readFades();
+			// Only the entrances that were unfinished at the deadline: slides that
+			// start fading in now belong to endless motion.
+			const current = new Set(fadingIn());
+			fading = fading.filter(element => current.has(element));
+		}
 		scope.__dlaScriptMotionSettledResizes = motion()?.resizes ?? initial.resizes;
-		return { swept, quiet };
-	}, { budgetMs, quietMs: SCRIPT_MOTION_QUIET_MS });
+		return { swept, quiet, ...(fading.length ? { fading: fading.map(element =>
+			window.__dlaPage.selectorPath(element, { id: 'target', tag: 'localName', index: 'child', detachedIndex: 1 })) } : {}) };
+	}, { budgetMs, extensionMs, quietMs: SCRIPT_MOTION_QUIET_MS });
 	await page.evaluate(finishDocumentAnimations);
 	return outcome;
 }

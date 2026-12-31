@@ -22,6 +22,9 @@ export const squarespaceAdapter: PlatformAdapter = {
 		origin: new URL( sourceUrl ).origin,
 		pathPrefixes: [ '/' ],
 		excludedPathPrefixes: [ '/cart', '/checkout', '/commerce', '/account', '/config', '/api' ],
+		// Tag and category archives answer at both `/tag/a+b` and `/tag/a%20b`;
+		// listings and tag clouds link the `+` form, posts the `%20` form (#1540).
+		plusIsSpaceInPath: true,
 	} ),
 	// Component asset versions can differ between otherwise identical canonical aliases.
 	nonContentAttributes: [ 'data-block-css', 'data-block-scripts' ],

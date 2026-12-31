@@ -310,7 +310,7 @@ describe( 'learnAndApplyFluidGeometry', () => {
 			// later round bisects the intervals some series leaves unexplained:
 			// the tablet-band switches and the font-size clamp past 1440. Only
 			// 1280 sits inside straight runs of every series and is skipped.
-			const LADDER_ORDER = [ 390, 768, 1920, 600, 1024, 1440, 320, 360, 414, 767, 900, 1536, 801, 1200, 1840, 783, 775, 791, 769, 799, 800 ];
+			const LADDER_ORDER = [ 390, 768, 1920, 600, 1024, 1440, 320, 360, 414, 500, 900, 1536, 801, 1200, 1840, 783, 775, 791, 769, 799, 800 ];
 			expect( widths ).toEqual( LADDER_ORDER );
 			expect( result.sampledWidths ).toEqual( [ ...LADDER_ORDER ].sort( ( a, b ) => a - b ) );
 			expect( measurements ).toHaveLength( LADDER_ORDER.length );
@@ -1046,9 +1046,9 @@ describe( 'learnAndApplyFluidGeometry', () => {
 		// runtime's inline pixels must not outrank them.
 		const style = await page.locator( 'style[data-blocks-engine-capture-fluid-rules]' ).textContent();
 		expect( style ).toContain( '@media (max-width:767px)' );
-		expect( style ).toContain( '21.42vw' );
+		expect( style ).toContain( '21.4192vw' );
 		expect( style ).toContain( '@media (min-width:768px)' );
-		expect( style ).toContain( '23.36vw' );
+		expect( style ).toContain( '23.3639vw' );
 		expect( await page.locator( '#portfolio' ).getAttribute( 'data-blocks-engine-capture-fluid-segment' ) ).toBeTruthy();
 		expect( await page.locator( '#portfolio' ).getAttribute( 'style' ) ).not.toContain( 'font-size' );
 
@@ -1142,7 +1142,7 @@ describe( 'learnAndApplyFluidGeometry', () => {
 			settleMs: 50,
 		} );
 
-		expect( await page.locator( 'style[data-blocks-engine-capture-fluid-rules]' ).textContent() ).toContain( '21.42vw' );
+		expect( await page.locator( 'style[data-blocks-engine-capture-fluid-rules]' ).textContent() ).toContain( '21.4192vw' );
 		// A late runtime write (viewport resize, re-layout) would put back
 		// inline pixels, which outrank the stylesheet at every width. The
 		// capture must strip them until serialization.
@@ -1258,6 +1258,37 @@ describe( 'learnAndApplyFluidGeometry', () => {
 				positions.forEach( ( position, index ) => {
 					expect( position.x, `item ${ index + 1 } x at ${ width }` ).toBeCloseTo( index % columns * width / columns, 0 );
 					expect( position.y, `item ${ index + 1 } y at ${ width }` ).toBe( Math.floor( index / columns ) * 100 );
+				} );
+			}
+		} finally {
+			await copy.close();
+			await source.close();
+		}
+	}, 20_000 );
+
+	// One sweep (~4s): a debounced resize handler first leaves the previous
+	// width's matrix() in place, then writes this width's layout once. That
+	// single relayout is layout, not script motion.
+	it( 'carries debounced script-positioned items through stacked phone bands', async ({ newPage }) => {
+		const source = await newPage( { viewport: { width: 1440, height: 900 } } );
+		const copy = await newPage();
+		try {
+			await source.setContent( `<style>body{margin:0}.gallery{position:relative}.item{position:absolute;left:0;top:0;height:200px}</style>
+				<div class="gallery"><div class="item"></div><div class="item"></div><div class="item"></div></div>
+				<script>const place=()=>document.querySelectorAll('.item').forEach((item,i)=>{const row=innerWidth>=768;
+				item.style.transform='matrix(1, 0, 0, 1, '+(row?i*innerWidth/3:0)+', '+(row?0:i*220)+')';item.style.width=(row?innerWidth/3-10:innerWidth-20)+'px';
+				});let timer;addEventListener('resize',()=>{clearTimeout(timer);timer=setTimeout(place,120)});place();</script>` );
+			await learnAndApplyFluidGeometry( source, { widths: [ 390, 600, 767, 768, 1024, 1440 ], settleMs: 10 } );
+			await source.locator( 'script' ).evaluateAll( nodes => nodes.forEach( node => node.remove() ) );
+			await copy.setContent( await source.content() );
+			for ( const width of [ 390, 768, 1440 ] ) {
+				await copy.setViewportSize( { width, height: 900 } );
+				const positions = await copy.locator( '.item' ).evaluateAll( nodes => nodes.map( node => {
+					const { x, y } = node.getBoundingClientRect(); return { x, y };
+				} ) );
+				positions.forEach( ( position, index ) => {
+					expect( position.x, `item ${ index + 1 } x at ${ width }` ).toBeCloseTo( width >= 768 ? index * width / 3 : 0, 0 );
+					expect( position.y, `item ${ index + 1 } y at ${ width }` ).toBe( width >= 768 ? 0 : index * 220 );
 				} );
 			}
 		} finally {
@@ -1564,7 +1595,7 @@ describe( 'learnAndApplyFluidGeometry', () => {
 	describe( 'width band', () => {
 		it( 'clamps the ladder to a band that holds the capture width, adding its edges', () => {
 			expect( bandedWidths( DEFAULT_SWEEP_WIDTHS, sweepBand( { max: 479 }, 390 ) ) ).toEqual( [ 320, 360, 390, 414, 479 ] );
-			expect( bandedWidths( DEFAULT_SWEEP_WIDTHS, sweepBand( { min: 480, max: 529 }, 504 ) ) ).toEqual( [ 480, 529 ] );
+			expect( bandedWidths( DEFAULT_SWEEP_WIDTHS, sweepBand( { min: 480, max: 529 }, 504 ) ) ).toEqual( [ 480, 500, 529 ] );
 			expect( bandedWidths( DEFAULT_SWEEP_WIDTHS, sweepBand( { min: 1280 }, 1440 ) ) ).toEqual( [ 1280, 1366, 1440, 1536, 1840, 1920 ] );
 		} );
 		it( 'keeps the full ladder without a usable band', () => {
@@ -1604,8 +1635,13 @@ describe( 'learnAndApplyFluidGeometry', () => {
 			expect( refinementWidths( [ sampled( width => Math.min( 1000, width * 0.6 ) ) ], coarse ) ).toEqual( [ 1536 ] );
 			// Separate changes refine in the same round; an interval beside one being
 			// refined waits, since that sample may give it a straight window.
-			expect( refinementWidths( [ sampled( width => width < 768 ? width : width >= 1440 ? 500 : 400 ) ], coarse ) ).toEqual( [ 414, 900, 1536 ] );
-			expect( refinementWidths( [ sampled( width => width < 768 ? width : width >= 1440 ? 500 : 400 ), sampled( width => width >= 900 ? 600 : 300 ) ], coarse ) ).toEqual( [ 414, 900, 1536 ] );
+			expect( refinementWidths( [ sampled( width => width < 768 ? width : width >= 1440 ? 500 : 400 ) ], coarse ) ).toEqual( [ 500, 900, 1536 ] );
+			expect( refinementWidths( [ sampled( width => width < 768 ? width : width >= 1440 ? 500 : 400 ), sampled( width => width >= 900 ? 600 : 300 ) ], coarse ) ).toEqual( [ 500, 900, 1536 ] );
+		} );
+		it( 'samples between large phones and 600 only when a series changes course there', () => {
+			const widths = [ 320, 360, 390, 414, 600, 768, 1024, 1440, 1920 ];
+			expect( refinementWidths( [ sampled( width => width / 2, widths ) ], widths ) ).toEqual( [] );
+			expect( refinementWidths( [ sampled( width => width < 600 ? width * 2 : width / 2, widths ) ], widths ) ).toContain( 500 );
 		} );
 		it( 'refines a series that appears, vanishes or stops being pixels inside an interval', () => {
 			expect( refinementWidths( [ series( { 390: 1, 600: 1, 768: 1, 1024: 1, 1440: 1 } ) ], coarse ) ).toEqual( [ 1536 ] );
@@ -1634,8 +1670,8 @@ describe( 'learnAndApplyFluidGeometry', () => {
 				'no relationship': sweep( width => Math.round( 400000 / width ) ),
 			} ).toEqual( {
 				proportional: 6, affine: 6, 'mobile switch': 8, 'tablet-only regime': 15, 'desktop switch': 7,
-				'capped in the tablet gap': 7, 'capped on the desktop': 7, 'floored and capped': 8,
-				'switch inside the tablet band': 10, 'no relationship': 16,
+				'capped in the tablet gap': 7, 'capped on the desktop': 7, 'floored and capped': 9,
+				'switch inside the tablet band': 10, 'no relationship': 17,
 			} );
 		} );
 		it( 'explains a varying value\'s container too, never a perpetual mover', () => {

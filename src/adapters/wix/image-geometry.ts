@@ -24,6 +24,16 @@ const WIX_HOST_IMAGE = ':scope > img, :scope > picture > img';
 const WIX_BLUR_PLACEHOLDER = /^https:\/\/static\.wixstatic\.com\/media\/[^?#]+\/v1\/(?:crop\/[^/]+\/)?[^/]+\/[^/]*\bblur_\d+/;
 export const isWixBlurPlaceholder = ( src: string ): boolean => WIX_BLUR_PLACEHOLDER.test( src );
 
+/**
+ * On phones Wix sizes a page background to the screen instead of its host,
+ * which is as tall as the page: the viewport height plus a fixed 80px,
+ * written in pixels at load.
+ */
+const WIX_VIEWPORT_BACKGROUND = {
+	selector: '[data-media-height-override-type="viewport"]',
+	height: 'calc(100vh + 80px)',
+};
+
 /** Display modes whose rendering is the image filling its container box. */
 const OBJECT_FIT: Readonly< Record< string, string > > = { fill: 'cover', fit: 'contain' };
 
@@ -68,13 +78,13 @@ export function wixImageGeometry( imageInfo: string | null ): WixImageGeometry |
 }
 
 /**
- * In-page: replace each declared image's pixel box with `100%` of its host and
- * stop the host re-deriving pixels on resize. An image is left to the runtime
- * unless its inline pixels are its host's box, its inline fit and position are
+ * In-page: replace each declared image's pixel box with `100%` of its host (or
+ * the viewport height a phone page background follows) and stop the host re-deriving pixels, now or from work it already queued. An image is left to the runtime
+ * unless its inline pixels are that box, its inline fit and position are
  * what the declaration stands for, the rewrite renders the same box, and the
  * runtime can be told to stop observing resizes.
  */
-function applyWixImageGeometry( { selector, declared }: { selector: string; declared: Array< { info: string | null; geometry: WixImageGeometry | null } > } ): number {
+function applyWixImageGeometry( { selector, viewportBackground, declared }: { selector: string; viewportBackground: { selector: string; height: string }; declared: Array< { info: string | null; geometry: WixImageGeometry | null } > } ): number {
 	const hosts = [ ...document.querySelectorAll< HTMLElement & { unobserveResize?: () => void } >( selector ) ];
 	const pixels = ( value: string ): number | null => /^\d+(?:\.\d+)?px$/.test( value ) ? parseFloat( value ) : null;
 	const near = ( a: DOMRect, b: { x: number; y: number; width: number; height: number } ) =>
@@ -91,11 +101,14 @@ function applyWixImageGeometry( { selector, declared }: { selector: string; decl
 		if ( width === null || height === null || style.getPropertyPriority( 'width' ) || style.getPropertyPriority( 'height' ) ) return;
 		if ( style.objectFit !== geometry.objectFit || style.objectPosition !== geometry.objectPosition ) return;
 		const box = host.getBoundingClientRect();
-		if ( Math.abs( box.width - width ) > 1 || Math.abs( box.height - height ) > 1 ) return;
+		if ( Math.abs( box.width - width ) > 1 ) return;
+		const fillsHost = Math.abs( box.height - height ) <= 1;
+		if ( ! fillsHost && ! host.closest( viewportBackground.selector ) ) return;
+		const relativeHeight = fillsHost ? '100%' : viewportBackground.height;
 		const before = image.getBoundingClientRect();
 		const previous = image.getAttribute( 'style' ) ?? '';
 		style.width = '100%';
-		style.height = '100%';
+		style.height = relativeHeight;
 		if ( ! near( image.getBoundingClientRect(), before ) ) {
 			image.setAttribute( 'style', previous );
 			return;
@@ -106,6 +119,15 @@ function applyWixImageGeometry( { selector, declared }: { selector: string; decl
 			image.setAttribute( 'style', previous );
 			return;
 		}
+		// The runtime rewrites the pixels from a 250ms timer after its last
+		// resize, and observes resizes again on first intersection. Neither
+		// ends with `unobserveResize()`, so a late rewrite is undone as it lands.
+		new MutationObserver( () => {
+			if ( pixels( style.width ) === null || pixels( style.height ) === null ) return;
+			if ( style.objectFit !== geometry.objectFit || style.objectPosition !== geometry.objectPosition ) return;
+			style.width = '100%';
+			style.height = relativeHeight;
+		} ).observe( image, { attributes: true, attributeFilter: [ 'style' ] } );
 		applied++;
 	} );
 	return applied;
@@ -196,10 +218,83 @@ export function restoreWixBlurredImageSources( html: string ): string {
 	} );
 }
 
-/** Long edge of the whole-frame rendition requested for a background `fill` image. */
-const WIX_FILL_FRAME_MAX_WIDTH = 1920;
+/** Bounds for {@link loadWixPlaceholderImages}: one image's wait, and all of them. */
+const PLACEHOLDER_IMAGE_TIMEOUT_MS = 2_000;
+const PLACEHOLDER_IMAGES_TIMEOUT_MS = 12_000;
 
-const WIX_FILL_FRAME = /^(https:\/\/static\.wixstatic\.com\/media\/[^/?#]+\/v1\/fill\/)([^/?#]+)\/([^/?#]+)$/;
+/**
+ * Show each image that still lacks its real file to Wix's runtime: one holding
+ * the blurred placeholder, one without any source (a post list's covers), or one
+ * still at the size the server guessed (its `1x, 2x` candidates) in a box of
+ * another size, which the runtime replaces with the one file that fits the box.
+ *
+ * The runtime requests the real file once the image is on screen. A fast
+ * scroll-through on a busy machine can pass an image before that happens. The
+ * placeholder is a loaded image and an image without a source has nothing to
+ * load, so no image wait notices either.
+ *
+ * Showing an image also scrolls the boxes around it, such as a slider's track.
+ * Those are put back; the window's own position is the caller's.
+ * @returns How many images were visited.
+ */
+export async function loadWixPlaceholderImages( page: Page ): Promise< number > {
+	return page.evaluate( async ( { placeholder, imageMs, totalMs } ) => {
+		const pattern = new RegExp( placeholder );
+		const waiting = ( image: HTMLImageElement ) => image.isConnected && ( pattern.test( image.currentSrc || image.src ) || ! ( image.currentSrc || image.src || image.srcset ) );
+		const serverSized = ( image: HTMLImageElement ) => image.isConnected && /\s2x\s*(?:,|$)/.test( image.srcset );
+		// The inline width: a stylesheet can already hold the image to its box.
+		const misfit = ( image: HTMLImageElement ) => serverSized( image ) && image.style.width.endsWith( 'px' ) && Math.abs( parseFloat( image.style.width ) - image.closest< HTMLElement >( 'wow-image' )!.offsetWidth ) > 1;
+		const images = [ ...document.querySelectorAll< HTMLImageElement >( 'wow-image img' ) ].filter( ( image ) => ( waiting( image ) || misfit( image ) ) && image.checkVisibility() );
+		const scrolled = new Map< Element, { left: number; top: number } >();
+		const end = performance.now() + totalMs;
+		for ( const image of images ) {
+			if ( performance.now() >= end ) break;
+			for ( let box = image.parentElement; box && box !== document.scrollingElement; box = box.parentElement ) {
+				if ( ! scrolled.has( box ) ) scrolled.set( box, { left: box.scrollLeft, top: box.scrollTop } );
+			}
+			image.scrollIntoView( { block: 'center', behavior: 'instant' } );
+			const deadline = Math.min( end, performance.now() + imageMs );
+			const resizing = misfit( image );
+			while ( ( waiting( image ) || ( resizing && serverSized( image ) ) || ( image.isConnected && ! image.complete ) ) && performance.now() < deadline ) await new Promise( ( resolve ) => setTimeout( resolve, 50 ) );
+		}
+		for ( const [ box, { left, top } ] of scrolled ) {
+			if ( box.scrollLeft !== left || box.scrollTop !== top ) box.scrollTo( { left, top, behavior: 'instant' } );
+		}
+		return images.length;
+	}, { placeholder: WIX_BLUR_PLACEHOLDER.source, imageMs: PLACEHOLDER_IMAGE_TIMEOUT_MS, totalMs: PLACEHOLDER_IMAGES_TIMEOUT_MS } );
+}
+
+const WIX_UNREVEALED_IMAGE = /(<wow-image\b[^>]*\sdata-animate-blur\b[^>]*>\s*(?:<picture\b[^>]*>\s*(?:<source\b[^>]*>\s*)*)?<img\b)([^>]*)(?=>)/g;
+
+/**
+ * Reveal the images whose fade-in had not finished when the page was stored.
+ *
+ * Wix blurs a `data-animate-blur` image in CSS until its runtime marks the
+ * loaded file with `data-load-done`. The stored page has no runtime, so an
+ * image without that mark would stay blurred with its real file in place.
+ */
+export function revealWixLoadedImages( html: string ): string {
+	if ( ! html.includes( 'data-animate-blur' ) ) return html;
+	return html.replace( WIX_UNREVEALED_IMAGE, ( match, head: string, attributes: string ) => {
+		const src = /\ssrc="([^"]*)"/.exec( attributes )?.[ 1 ];
+		if ( ! src || /\sdata-load-done\b/.test( attributes ) || WIX_BLUR_PLACEHOLDER.test( decodeAttribute( src ) ) ) return match;
+		return `${ head } data-load-done=""${ attributes }`;
+	} );
+}
+
+/**
+ * An explicit box height for a background image: the host's (`100%`), a
+ * length, or a viewport-relative expression such as Wix's strip backgrounds'
+ * `max(455px, 50vw)`. None depends on the image file, so the box keeps its
+ * per-width aspect whatever rendition fills it. `auto` and the intrinsic
+ * keywords follow the file's own aspect and do not match.
+ */
+const WIX_FILL_BOX_HEIGHT = /^(?:\d+(?:\.\d+)?(?:%|px|r?em|s?vh|[ld]vh|vw|vmin|vmax)|(?:max|min|clamp|calc)\([^;]*\))$/;
+
+/** Widest whole-frame rendition requested for a background `fill` image, and the least height it may have. */
+const WIX_FILL_FRAME_MAX_EDGE = 1920;
+
+const WIX_FILL_FRAME = /^(https:\/\/static\.wixstatic\.com\/media\/[^/?#]+\/v1\/)fill\/([^/?#]+)\/([^/?#]+)$/;
 const WIX_FILL_RENDITION = /^https:\/\/static\.wixstatic\.com\/media\/([^/?#]+)\/v1\/fill\/w_(\d+),h_(\d+)[,/]/;
 
 /**
@@ -208,7 +303,7 @@ const WIX_FILL_RENDITION = /^https:\/\/static\.wixstatic\.com\/media\/([^/?#]+)\
  * image is not such a crop.
  *
  * A `<wow-image>` that declares `displayMode: fill` on the host itself is a
- * container background: Wix re-requests a centred cover crop of the original
+ * container background: Wix re-requests a cover crop of the original
  * sized to the box at every width, so the captured file holds only the part
  * of the original visible at the capture viewport (`w_738,h_658` of a
  * 1920x1280 original at 390). At a width whose box has another aspect the
@@ -226,9 +321,18 @@ const WIX_FILL_RENDITION = /^https:\/\/static\.wixstatic\.com\/media\/([^/?#]+)\
  * 390 and 768 boxes, so it gets the whole frame too (#2488). Its `<img>`
  * declares no height inline; the component's stylesheet stretches it.
  *
- * Only the centred cover of the whole box is that rendering, so a declared
- * crop, an off-centre focal point or alignment, a responsive candidate list
- * or any other fit leaves the image as captured.
+ * A strip background may size its `<img>` to the viewport instead of the
+ * host (`height: max(455px, 50vw)`): its box changes aspect with the width
+ * the same way, 701x793 served at 390 and 768x455 at 768, so it gets the
+ * whole frame as well (#2526).
+ *
+ * An aligned background (`alignType: top`) is the same cover from another
+ * edge: Wix crops from that edge and writes it as the image's
+ * `object-position`, which places the whole frame just as it places the crop.
+ *
+ * Only that cover of the whole box is the rendering, so a declared crop, an
+ * off-centre focal point, a position that is not the declared alignment, a
+ * responsive candidate list or any other fit leaves the image as captured.
  */
 export function wixFillFrameSource( imageInfo: string, image: { src: string; style: string; srcset?: string | null }, host: { responsive?: boolean } = {} ): string | null {
 	if ( image.srcset ) return null;
@@ -245,7 +349,8 @@ export function wixFillFrameSource( imageInfo: string, image: { src: string; sty
 	const background = info.displayMode === 'fill' && ( data.displayMode === undefined || data.displayMode === 'fill' );
 	const component = host.responsive === true && info.displayMode === undefined && data.displayMode === 'fill';
 	if ( ! background && ! component ) return null;
-	if ( info.alignType !== undefined && info.alignType !== 'center' ) return null;
+	const alignType = info.alignType ?? 'center';
+	if ( typeof alignType !== 'string' || ! Object.hasOwn( OBJECT_POSITION, alignType ) ) return null;
 	if ( data.crop !== undefined ) return null;
 	const focus = data.focalPoint;
 	if ( focus !== undefined && focus !== null && ( Number( focus.x ) !== 50 || Number( focus.y ) !== 50 ) ) return null;
@@ -258,8 +363,10 @@ export function wixFillFrameSource( imageInfo: string, image: { src: string; sty
 	}
 	const boxHeight = declarations.get( 'height' );
 	if ( declarations.get( 'object-fit' ) !== 'cover' || declarations.get( 'width' ) !== '100%' ) return null;
-	if ( boxHeight !== '100%' && ! ( component && boxHeight === undefined ) ) return null;
-	if ( ! [ undefined, 'center', 'center center', '50% 50%' ].includes( declarations.get( 'object-position' ) ) ) return null;
+	if ( ! ( boxHeight !== undefined && WIX_FILL_BOX_HEIGHT.test( boxHeight ) ) && ! ( component && boxHeight === undefined ) ) return null;
+	const position = declarations.get( 'object-position' );
+	const centred = alignType === 'center' && [ undefined, 'center', 'center center' ].includes( position );
+	if ( ! centred && position !== OBJECT_POSITION[ alignType ] ) return null;
 	const rendition = WIX_FILL_RENDITION.exec( image.src );
 	if ( ! rendition ) return null;
 	let renditionUri: string;
@@ -275,16 +382,21 @@ export function wixFillFrameSource( imageInfo: string, image: { src: string; sty
 	if ( Math.abs( renditionAspect / aspect - 1 ) <= 0.01 ) return null;
 	const frame = WIX_FILL_FRAME.exec( image.src );
 	if ( ! frame ) return null;
-	const frameWidth = Math.max( 1, Math.round( Math.min( width, WIX_FILL_FRAME_MAX_WIDTH ) ) );
-	const frameHeight = Math.max( 1, Math.round( frameWidth / aspect ) );
-	// The rendition's own parameters, sized to the original's aspect. Wix
+	const frameWidth = WIX_FILL_FRAME_MAX_EDGE;
+	// A `fit` scales the whole file into these bounds and never crops it. The
+	// declared size cannot say what the whole file is: a photo swapped into a
+	// template keeps the size of the picture it replaced (1100x702 declared for
+	// a 679x291 file), and a `fill` of that size is one more crop. Bounds, not a
+	// size: a portrait keeps its full width.
+	const frameHeight = Math.max( WIX_FILL_FRAME_MAX_EDGE, Math.round( frameWidth / aspect ) );
+	// The rendition's own parameters within those bounds. Wix
 	// negotiates `enc_auto` with the request's Accept header, and media
 	// acquisition asks for any type, which returns the original PNG at full
 	// size; the file name's extension fixes the encoding instead.
 	const params = frame[ 2 ]!.split( ',' )
 		.filter( param => ! /^(?:w_|h_|enc_)/.test( param ) && param !== 'quality_auto' );
 	const file = /\.[a-z0-9]+$/i.test( frame[ 3 ]! ) ? frame[ 3 ]!.replace( /\.[a-z0-9]+$/i, '.avif' ) : `${ frame[ 3 ] }.avif`;
-	return `${ frame[ 1 ] }${ [ `w_${ frameWidth }`, `h_${ frameHeight }`, ...params ].join( ',' ) }/${ file }`;
+	return `${ frame[ 1 ] }fit/${ [ `w_${ frameWidth }`, `h_${ frameHeight }`, ...params ].join( ',' ) }/${ file }`;
 }
 
 // The `<img>` directly inside the host, or inside a `<picture>` with no
@@ -326,5 +438,5 @@ export async function normalizeWixImageGeometry( page: Page ): Promise< number >
 		[ ...document.querySelectorAll( selector ) ].map( host => host.getAttribute( 'data-image-info' ) ), WIX_IMAGE_HOST );
 	const declared = infos.map( info => ( { info, geometry: wixImageGeometry( info ) } ) );
 	if ( ! declared.some( entry => entry.geometry ) ) return 0;
-	return page.evaluate( applyWixImageGeometry, { selector: WIX_IMAGE_HOST, declared } );
+	return page.evaluate( applyWixImageGeometry, { selector: WIX_IMAGE_HOST, viewportBackground: WIX_VIEWPORT_BACKGROUND, declared } );
 }

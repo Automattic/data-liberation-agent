@@ -10,8 +10,8 @@
  * sampled from rendered pixels. It is written as `data-blocks-engine-capture-glyph-color` on the
  * glyph element, so it travels with the captured HTML.
  *
- * Each distinct glyph — its serialized markup plus computed colour inputs — is
- * sampled once and its colour applied to every copy, and a run-scoped
+ * Each distinct glyph — what it paints: an image's file, box and filters, or an
+ * inline SVG's markup, plus computed colour inputs — is sampled once and its colour applied to every copy, and a run-scoped
  * `GlyphColorCache` carries known glyphs across routes, so an identical shared
  * footer serializes identically on every route whatever its position (#924).
  *
@@ -59,6 +59,13 @@ const OPAQUE_SHARE = ( 127 - 16 ) / 127;
 /** A clip whose most opaque pixel is fainter than this holds no glyph. */
 const MIN_PEAK_ALPHA = 32;
 
+/** The alpha of the most opaque RGBA pixel. */
+function peakAlpha( rgba: Uint8Array ): number {
+	let peak = 0;
+	for ( let i = 3; i < rgba.length; i += 4 ) if ( rgba[ i ] > peak ) peak = rgba[ i ];
+	return peak;
+}
+
 /**
  * Dominant opaque colour of RGBA pixels as `#rrggbb`, or `''` when they are not
  * a single-colour glyph. Mirrors `MonochromeGlyphColor::inspect()`: the mode
@@ -71,8 +78,7 @@ const MIN_PEAK_ALPHA = 32;
 export function monochromeGlyphColor( rgba: Uint8Array, width: number, height: number ): string {
 	const pixels = width * height;
 	if ( pixels < 1 || rgba.length < pixels * 4 ) return '';
-	let peak = 0;
-	for ( let i = 3; i < pixels * 4; i += 4 ) if ( rgba[ i ] > peak ) peak = rgba[ i ];
+	const peak = peakAlpha( rgba );
 	if ( peak < MIN_PEAK_ALPHA ) return '';
 	const threshold = peak * OPAQUE_SHARE;
 	const counts = new Map< number, number >();
@@ -121,10 +127,11 @@ export const GLYPH_PENDING_ATTRIBUTE = 'data-blocks-engine-capture-glyph-pending
 const PENDING_PATTERN = new RegExp( ` ${ GLYPH_PENDING_ATTRIBUTE }="([0-9a-f]+)"`, 'g' );
 
 /**
- * Run-scoped glyph colour evidence (#924). A glyph's key is its serialized
- * markup plus its computed colour inputs, so identical glyphs on different
- * routes (a shared footer) receive the same colour whichever document sampled
- * it first, and a known key costs no screenshot. `''` records "not monochrome".
+ * Run-scoped glyph colour evidence (#924). A glyph's key is what it paints, not
+ * how its element is written, so identical glyphs on different routes (a shared
+ * footer) receive the same colour whichever document sampled it first, and a
+ * known key costs no screenshot. `''` records "not monochrome"; a glyph that had
+ * not painted when it was sampled is not recorded at all.
  */
 export class GlyphColorCache {
 	private readonly colors = new Map< string, string >();
@@ -174,7 +181,7 @@ export class GlyphColorCache {
 	}
 }
 
-interface GlyphCandidate { key: string; x: number; y: number; width: number; height: number }
+interface GlyphCandidate { key: string; loaded: boolean; x: number; y: number; width: number; height: number }
 
 /**
  * Mark the glyph candidates and return their keys and boxes. Runs in the page.
@@ -205,16 +212,32 @@ function markGlyphs( args: { maxEdge: number; minEdge: number; attribute: string
 		const style = getComputedStyle( element );
 		if ( style.visibility !== 'visible' || style.display === 'none' ) continue;
 		let transparent = false;
-		for ( let node: Element | null = element; node && ! transparent; node = node.parentElement ) transparent = Number( getComputedStyle( node ).opacity ) === 0;
+		const filters: string[] = [];
+		for ( let node: Element | null = element; node && ! transparent; node = node.parentElement ) {
+			const { opacity, filter } = getComputedStyle( node );
+			transparent = Number( opacity ) === 0;
+			if ( filter && filter !== 'none' ) filters.push( filter );
+		}
 		if ( transparent ) continue;
 		const rect = element.getBoundingClientRect();
 		if ( rect.width < minEdge || rect.height < minEdge || rect.width > maxEdge || rect.height > maxEdge ) continue;
 		const x = rect.left + window.scrollX, y = rect.top + window.scrollY;
 		if ( x + rect.width <= 0 || y + rect.height <= 0 ) continue;
-		// Serialized before the candidate marker is set, so the key never holds capture markup.
-		const key = JSON.stringify( [ element.outerHTML, style.color, style.fill, style.stroke, style.backgroundImage ] );
+		// An image paints its file. Its markup (ids, attribute order, the spelling
+		// of an inline style) differs between routes that paint the same glyph.
+		// An inline SVG's markup is its drawing, serialized before the candidate
+		// marker is set, so the key never holds capture markup.
+		const box = [ Math.round( rect.width ), Math.round( rect.height ) ];
+		const drawing = element instanceof HTMLImageElement
+			? [ 'img', element.currentSrc || element.src, ...box, style.objectFit, style.objectPosition ]
+			: element.localName === 'svg'
+				? [ 'svg', element.outerHTML, style.color, style.fill, style.stroke ]
+				: [ 'background', style.backgroundImage, ...box, style.backgroundSize, style.backgroundPosition, style.color ];
+		const key = JSON.stringify( [ drawing, filters ] );
 		element.setAttribute( candidate, String( glyphs.length ) );
-		glyphs.push( { key, x, y, width: rect.width, height: rect.height } );
+		// An image still loading, or broken, paints a placeholder instead of its file.
+		const loaded = ! ( element instanceof HTMLImageElement ) || ( element.complete && element.naturalWidth > 0 );
+		glyphs.push( { key, loaded, x, y, width: rect.width, height: rect.height } );
 	}
 	return glyphs;
 }
@@ -259,7 +282,7 @@ function restoreGlyphs( args: { colors: Record< string, string >; deferred: Reco
 /**
  * Sample the rendered colour of icon glyphs in the current document and record
  * monochrome ones as `data-blocks-engine-capture-glyph-color="#rrggbb"`. Each
- * distinct glyph (same markup and computed colour inputs) is sampled once and
+ * distinct glyph (same drawing and computed colour inputs) is sampled once and
  * its colour applied to every copy. New distinct glyphs are bounded by
  * `GLYPH_COLOR_LIMITS`; glyphs already known to `cache` cost no screenshot and
  * no bound. With a cache, glyphs left unsampled carry a deferred marker that
@@ -295,7 +318,7 @@ export async function recordGlyphColors(
 		for ( const [ key, group ] of groups ) {
 			const known = cache?.get( key );
 			if ( known !== undefined ) learned.set( key, known );
-			else if ( toSample.length < maxGlyphs ) toSample.push( [ key, group ] );
+			else if ( group.first.loaded && toSample.length < maxGlyphs ) toSample.push( [ key, group ] );
 		}
 		if ( toSample.length ) {
 			await withEvaluateTimeout( page.evaluate( isolateGlyphs, { indexes: toSample.map( ( [ , group ] ) => group.index ), candidate: markers.candidate, probe: markers.probe, probeStyle: markers.probeStyle } ), evaluateTimeoutMs );
@@ -321,6 +344,9 @@ export async function recordGlyphColors(
 				}
 				const png = PNG.sync.read( shot );
 				sampled++;
+				// Nothing painted yet (an image still decoding): that says nothing
+				// about the glyph, so another route or the final pass settles it.
+				if ( peakAlpha( png.data ) < MIN_PEAK_ALPHA ) continue;
 				const color = monochromeGlyphColor( png.data, png.width, png.height );
 				learned.set( key, color );
 				cache?.set( key, color );

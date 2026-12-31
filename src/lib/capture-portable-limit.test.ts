@@ -76,7 +76,7 @@ it('captures and exports the widest portable srcset representative', async () =>
 		const $ = cheerio.load(readFileSync(join(dir, 'website/index.html'), 'utf8'));
 		for (const reference of [$('img').attr('src')!, ...srcsetReferences($('img').attr('srcset') ?? '')]) {
 			expect(reference).toMatch(/^\/media\//);
-			const file = join(dir, 'website', reference);
+			const file = join(dir, 'website', reference.replace(/[?#].*$/, ''));
 			expect(existsSync(file)).toBe(true);
 			expect(pngWidth(file)).toBe(2048);
 		}

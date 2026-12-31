@@ -5,11 +5,13 @@ import * as cheerio from 'cheerio';
 import type { AnyNode, Element as TagElement } from 'domhandler';
 import type { Page } from 'playwright';
 import { normalizeRetainedDocument } from './retained-document.js';
+import { portStaticShadowContent } from './shadow-content.js';
 import { BOX_TREE_SCHEMA } from '../diagnostics/schemas.js';
 import { scriptlessHash } from './scriptless-hash.js';
 import { RULE_MATCH_BUDGET, observeRuleMatches } from './rule-match-facts.js';
 import { selectorMatchPlan } from './rule-match-decisions.js';
 import { addRuleMatchViewport, type RuleMatchObservation, type RuleMatchTable } from './rule-matches.js';
+import { SETTLE_WINDOWS } from './settle-windows.js';
 
 export const NODE_ID_ATTRIBUTE = 'data-blocks-engine-node-id';
 
@@ -54,6 +56,11 @@ export type BoxTree = {
 	nodes: Record<string, { children: string[]; viewports: Record<string, Observation> }>;
 	/** Each author style rule's matched node IDs per viewport (`RULE_MATCH_SCHEMA`). */
 	rule_matches?: RuleMatchTable;
+	/**
+	 * Capture-root only: widths left out because the live page's script rearranged its elements there.
+	 * `measureRearrangedWidths` observes the saved document at them.
+	 */
+	rearranged_viewports?: Record<string, { width: number; height: number }>;
 };
 
 /** The first node at which saved bytes and observed topology disagree. */
@@ -76,8 +83,12 @@ export function describeBoxTreeMismatch(mismatch: BoxTreeMismatch): string {
 	return `${mismatch.kind} node${node}${parent} at ${mismatch.path}${mismatch.detail ? ` (${mismatch.detail})` : ''}`;
 }
 
-/** Runs in the serializer's synchronous browser task, against its cleaned snapshot. */
-export function observeBoxTree(snapshot: Element, properties: readonly string[], attribute: string, matchRules?: RuleMatcher): BoxTreeObservation {
+/**
+ * Runs in the serializer's synchronous browser task, against its cleaned snapshot.
+ * `counterparts` names the live element of each saved ID when the caller stamped only
+ * its detached snapshot (an opened panel); otherwise the live document carries the IDs.
+ */
+export function observeBoxTree(snapshot: Element, properties: readonly string[], attribute: string, matchRules?: RuleMatcher, counterparts?: ReadonlyMap<string | null, Element>): BoxTreeObservation {
 	const path = (element: Element) => {
 		const parts: string[] = [];
 		for (let node: Element | null = element; node && parts.length < 8; node = node.parentElement) {
@@ -86,13 +97,15 @@ export function observeBoxTree(snapshot: Element, properties: readonly string[],
 		}
 		return parts.join('>');
 	};
-	// Keep in step with captureOwned: generated map leaves use their stamped
-	// owner's box; capture-owned script/style elements have no box.
+	// Keep in step with captureOwned: generated map leaves and inlined frame
+	// content use their stamped owner's box; capture-owned script/style elements
+	// have no box.
 	const owned = (element: Element) => !element.hasAttribute(attribute) && (
 		((element.localName === 'script' || element.localName === 'style')
 			&& element.getAttributeNames().some(name => name.startsWith('data-blocks-engine-capture-')))
 		|| (element.localName === 'iframe' && element.hasAttribute('data-blocks-engine-capture-google-map-embed')
 			&& element.parentElement?.hasAttribute(attribute))
+		|| !!element.parentElement?.closest('[class*="data-blocks-engine-capture-content-frame-"]')?.hasAttribute(attribute)
 	);
 	// A successful response is not proof of application: reinsertion can leave
 	// a link loading, and titled alternate sets can leave it inactive. Do not
@@ -114,7 +127,15 @@ export function observeBoxTree(snapshot: Element, properties: readonly string[],
 		};
 	}
 	const retained = [snapshot, ...snapshot.querySelectorAll('*')].filter(element => !owned(element));
-	const live = new Map(Array.from(document.querySelectorAll('*'), element => [element.getAttribute(attribute), element]));
+	// Ported open-shadow content carries its live shadow counterparts' IDs.
+	const live = new Map<string | null, Element>(counterparts);
+	const index = (root: Document | ShadowRoot) => {
+		for (const element of root.querySelectorAll('*')) {
+			live.set(element.getAttribute(attribute), element);
+			if (element.shadowRoot) index(element.shadowRoot);
+		}
+	};
+	if (!counterparts) index(document);
 	const nodes: BoxTree['nodes'] = {};
 	if (retained.length > 100_000) return { mismatch: { kind: 'oversized', path: snapshot.localName, detail: `${retained.length} elements` } };
 	for (const saved of retained) {
@@ -128,12 +149,17 @@ export function observeBoxTree(snapshot: Element, properties: readonly string[],
 		const style = getComputedStyle(element);
 		const used_styles = Object.fromEntries(properties.map(property => [property, style.getPropertyValue(property)]));
 		const unobservable = (detail: string): BoxTreeObservation => ({ mismatch: { kind: 'unobservable', id, path: path(saved), detail } });
-		const badStyle = Object.keys(used_styles).find(property => !used_styles[property] || new TextEncoder().encode(used_styles[property]).length > 4096);
+		// Chromium 151 and later compute no style for an attached element that can
+		// never render: a media element's <source> or <track>, or a shadow host's
+		// unslotted child. Record it as not displayed; it has no box and no pseudos.
+		const unrendered = element.isConnected && Object.values(used_styles).every(value => value === '');
+		if (unrendered) used_styles.display = 'none';
+		const badStyle = !unrendered && Object.keys(used_styles).find(property => !used_styles[property] || new TextEncoder().encode(used_styles[property]).length > 4096);
 		if (badStyle) return unobservable(`used style ${badStyle}`);
 		const border_box = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
 		if (Object.values(border_box).some(value => !Number.isFinite(value) || Math.abs(value) > 100_000_000)) return unobservable('border box');
 		const observation: Observation = { border_box, used_styles };
-		for (const name of ['before', 'after'] as const) {
+		if (!unrendered) for (const name of ['before', 'after'] as const) {
 			const pseudoStyle = getComputedStyle(element, `::${name}`);
 			const content = pseudoStyle.content;
 			if (content === 'none' || content === 'normal' || pseudoStyle.display === 'none') continue;
@@ -166,22 +192,43 @@ const CAPTURE_MARKER_PREFIX = 'data-blocks-engine-capture-';
  * Capture inserts non-rendering script/style elements (the native-control runtime,
  * width-class rules) after observation. They have no box, so every box-tree walk
  * skips them. A generated map iframe is also an unobserved leaf: it fills its
- * stamped owner's observed box. A source element without an id still fails.
+ * stamped owner's observed box. So is the content of a frame capture inlined:
+ * the page showed an iframe there, and its own document was not observed. A
+ * source element without an id still fails.
  */
 function captureOwned(element: AnyNode): boolean {
 	if (element.type !== 'tag' && element.type !== 'script' && element.type !== 'style') return false;
 	const { attribs, name, parent } = element as TagElement;
 	if (NODE_ID_ATTRIBUTE in attribs) return false;
-	if (element.type === 'script' || element.type === 'style') return Object.keys(attribs).some(name => name.startsWith(CAPTURE_MARKER_PREFIX));
-	return name === 'iframe' && 'data-blocks-engine-capture-google-map-embed' in attribs
-		&& !!parent && 'attribs' in parent && NODE_ID_ATTRIBUTE in parent.attribs;
+	if ((element.type === 'script' || element.type === 'style') && Object.keys(attribs).some(name => name.startsWith(CAPTURE_MARKER_PREFIX))) return true;
+	if (name === 'iframe' && 'data-blocks-engine-capture-google-map-embed' in attribs
+		&& !!parent && 'attribs' in parent && NODE_ID_ATTRIBUTE in parent.attribs) return true;
+	return inContentFrame(element);
 }
 
-function boxElements($: cheerio.CheerioAPI): AnyNode[] {
-	return $('*').toArray().filter(element => !captureOwned(element));
+function inContentFrame(element: AnyNode): boolean {
+	for (let node = element.parent; node && 'attribs' in node; node = node.parent) {
+		if (/(?:^|\s)data-blocks-engine-capture-content-frame-/.test(node.attribs.class ?? '')) return NODE_ID_ATTRIBUTE in node.attribs;
+	}
+	return false;
 }
 
-function boxChildren($: cheerio.CheerioAPI, element: AnyNode): Array<string> {
+/**
+ * Inert `<template>` content renders no box: the browser stamps and observes
+ * through `querySelectorAll`, which never enters a template's content fragment.
+ * The parser keeps that fragment as a nested document root, which cheerio's
+ * `$('*')` still walks; leave it out of the box tree as the browser does.
+ */
+function inTemplateContent(element: AnyNode): boolean {
+	for (let node = element.parent; node; node = node.parent) if (node.type === 'root' && node.parent) return true;
+	return false;
+}
+
+export function boxElements($: cheerio.CheerioAPI): AnyNode[] {
+	return $('*').toArray().filter(element => !captureOwned(element) && !inTemplateContent(element));
+}
+
+export function boxChildren($: cheerio.CheerioAPI, element: AnyNode): Array<string> {
 	return $(element).children().toArray().filter(child => !captureOwned(child)).map(child => $(child).attr(NODE_ID_ATTRIBUTE)!);
 }
 
@@ -229,8 +276,9 @@ export function bindBoxTree<T extends BoundTree>(html: string, tree: T | undefin
 	return 'tree' in bound ? bound.tree : undefined;
 }
 
-/** A debounced resize handler's quiet period, and the most a width may wait for one. */
-export const RESIZE_SETTLE = { quietMs: 400, budgetMs: 2_000 };
+/** The most a width may wait for a debounced resize handler's quiet period. */
+const RESIZE_BUDGET_MS = 2_000;
+const resizeSettle = () => ( { quietMs: SETTLE_WINDOWS.resizeQuietMs, budgetMs: RESIZE_BUDGET_MS } );
 
 /**
  * Wait for resize-driven DOM changes to settle before observing another width.
@@ -238,7 +286,7 @@ export const RESIZE_SETTLE = { quietMs: 400, budgetMs: 2_000 };
  * two frames alone capture the previous width's state, not what a visitor sees.
  * Runs entirely in the page, with a budget so continuous mutations cannot stall capture.
  */
-export function settleResize({ quietMs, budgetMs }: typeof RESIZE_SETTLE): Promise<void> {
+export function settleResize({ quietMs, budgetMs }: { quietMs: number; budgetMs: number }): Promise<void> {
 	return new Promise<void>(resolve => {
 		requestAnimationFrame(() => requestAnimationFrame(() => {
 			const deadline = performance.now() + budgetMs;
@@ -259,6 +307,13 @@ export function settleResize({ quietMs, budgetMs }: typeof RESIZE_SETTLE): Promi
 	});
 }
 
+/** Restore the capture size and let resize-driven DOM writes land before the next probe or snapshot. */
+export async function restoreSettledViewport(page: Page, size: { width: number; height: number }): Promise<void> {
+	await page.setViewportSize(size);
+	// Even if the last probe already set this size, its debounce may still be pending.
+	await page.evaluate(settleResize, resizeSettle());
+}
+
 /** Observe extra widths immediately after serialization, keeping only stable ones. */
 export async function captureBoxTree(page: Page, html: string, viewports: BoxTree['viewports'], initial?: { name: string; nodes: BoxTree['nodes']; rules?: RuleMatchObservation }, onUnproven?: (mismatch: BoxTreeMismatch) => void, onDroppedViewport?: (name: string, mismatch: BoxTreeMismatch) => void): Promise<Omit<BoxTree, 'source_path' | 'source_hash' | 'scriptless_source_hash'> | undefined> {
 	const $ = cheerio.load(html);
@@ -273,6 +328,7 @@ export async function captureBoxTree(page: Page, html: string, viewports: BoxTre
 	if (mismatch) { onUnproven?.(mismatch); return; }
 	const original = page.viewportSize();
 	const stable: BoxTree['viewports'] = {};
+	const rearranged: BoxTree['viewports'] = {};
 	let ruleMatches: RuleMatchTable | undefined;
 	if (initial) {
 		const bound = bindBoxTreeEvidence(html, { schema: BOX_TREE_SCHEMA, viewports: {}, nodes: initial.nodes });
@@ -289,12 +345,14 @@ export async function captureBoxTree(page: Page, html: string, viewports: BoxTre
 		for (const [name, size] of Object.entries(viewports)) {
 			if (name === initial?.name) continue;
 			await page.setViewportSize(size);
-			await page.evaluate(settleResize, RESIZE_SETTLE);
-			const readObservation = () => page.evaluate(({ attribute, properties, topology, html, observerSource, normalizeDocumentSource, ruleMatcherSource, selectorPlanSource, ruleBudget }) => {
+			await page.evaluate(settleResize, resizeSettle());
+			const readObservation = () => page.evaluate(({ attribute, properties, topology, html, observerSource, normalizeDocumentSource, shadowPortSource, ruleMatcherSource, selectorPlanSource, ruleBudget }) => {
 				// A visitor loading at this width sees the end state, not a resize transition mid-flight.
 				for (const animation of document.getAnimations()) if (animation instanceof CSSTransition) animation.finish();
 				// Compare retained topology on a clone; geometry still comes from the live source.
-				const retained = document.documentElement.cloneNode(true) as Element;
+				// Retain the same flattened shadow content the serializer saved.
+				const retained = document.documentElement.cloneNode(true) as HTMLElement;
+				(new Function(`return (${shadowPortSource})`)() as typeof portStaticShadowContent)(document, retained)();
 				(new Function(`return (${normalizeDocumentSource})`)() as typeof normalizeRetainedDocument)(retained);
 				const live = new Map([retained, ...retained.querySelectorAll('*')].map(element => [element.getAttribute(attribute), element]));
 				for (const [id, expected] of Object.entries(topology)) {
@@ -313,14 +371,17 @@ export async function captureBoxTree(page: Page, html: string, viewports: BoxTre
 				const plan = new Function(`return (${selectorPlanSource})`)() as typeof selectorMatchPlan;
 				const observed = observe(new DOMParser().parseFromString(html, 'text/html').documentElement, properties, attribute, ids => matchRules(attribute, ids, plan, ruleBudget));
 				return 'mismatch' in observed ? observed : { observations: Object.fromEntries(Object.entries(observed.nodes).map(([id, node]) => [id, node.viewports.capture])), rules: observed.rules };
-			}, { attribute: NODE_ID_ATTRIBUTE, properties: BOX_TREE_STYLES, topology, html, observerSource: observeBoxTree.toString(), normalizeDocumentSource: normalizeRetainedDocument.toString(),
+			}, { attribute: NODE_ID_ATTRIBUTE, properties: BOX_TREE_STYLES, topology, html, observerSource: observeBoxTree.toString(), normalizeDocumentSource: normalizeRetainedDocument.toString(), shadowPortSource: portStaticShadowContent.toString(),
 				ruleMatcherSource: observeRuleMatches.toString(), selectorPlanSource: selectorMatchPlan.toString(), ruleBudget: RULE_MATCH_BUDGET });
 			let reading = await readObservation();
 			if (reading && 'mismatch' in reading && reading.mismatch.kind === 'stylesheet') {
 				await page.waitForTimeout(250);
 				reading = await readObservation();
 			}
-			if (reading && 'mismatch' in reading) onDroppedViewport?.(name, reading.mismatch);
+			if (reading && 'mismatch' in reading) {
+				onDroppedViewport?.(name, reading.mismatch);
+				if (reading.mismatch.kind === 'moved' || reading.mismatch.kind === 'missing') rearranged[name] = size;
+			}
 			if (reading && 'mismatch' in reading && reading.mismatch.kind === 'stylesheet') {
 				onUnproven?.(reading.mismatch);
 				return;
@@ -335,22 +396,18 @@ export async function captureBoxTree(page: Page, html: string, viewports: BoxTre
 			if (reading && 'rules' in reading && reading.rules) ruleMatches = addRuleMatchViewport(ruleMatches, name, reading.rules);
 		}
 	} finally {
-		if (original) {
-			await page.setViewportSize(original);
-			// setViewportSize resolves before the source's resize handlers run.
-			// Do not let the next learner record the previous width's classes.
-			await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-		}
+		if (original) await restoreSettledViewport(page, original);
 	}
 	if (!Object.keys(stable).length) return undefined;
 	// Every declared viewport needs its matches; a partial table would read as rules that matched nothing.
 	const rule_matches = ruleMatches && Object.keys(stable).every(name => Object.hasOwn(ruleMatches!.viewports, name)) ? ruleMatches : undefined;
-	return { schema: BOX_TREE_SCHEMA, viewports: stable, nodes, ...(rule_matches ? { rule_matches } : {}) };
+	return { schema: BOX_TREE_SCHEMA, viewports: stable, nodes, ...(rule_matches ? { rule_matches } : {}), ...(Object.keys(rearranged).length ? { rearranged_viewports: rearranged } : {}) };
 }
 
-/** Where a captured document's box tree is written, from its capture-relative path. */
+/** Where a captured document's box tree is written, from its capture-relative path: `html-<device>/a.html` is `a.<device>.json`. */
 export function boxTreePath(outputDir: string, sourcePath: string): string {
-	return join(outputDir, 'box-tree', sourcePath.replace(/^html(?:-mobile)?\//, '').replace(/\.html$/, sourcePath.startsWith('html-mobile/') ? '.mobile.json' : '.json'));
+	const device = /^html-([a-z][a-z0-9-]*)\//.exec(sourcePath)?.[1];
+	return join(outputDir, 'box-tree', sourcePath.replace(/^html(?:-[a-z][a-z0-9-]*)?\//, '').replace(/\.html$/, device ? `.${device}.json` : '.json'));
 }
 
 /** Largest capture-root box-tree sidecar, Blocks Engine's `BoxTree::MAX_BYTES`. */
@@ -399,15 +456,60 @@ export function finalizeBoxTreeHashes(outputDir: string): void {
  * stamp is never saved without an identity.
  */
 export function assignNodeIds(root: Document, attribute: string): void {
-	const elements = Array.from(root.querySelectorAll('*'));
+	// Open shadow nodes are stamped too: static shadow content ports into the
+	// saved copy with its live counterparts' IDs (see shadow-content.ts).
+	const elements: Element[] = [];
+	const collect = (scope: Document | ShadowRoot) => {
+		for (const element of scope.querySelectorAll('*')) {
+			elements.push(element);
+			if (element.shadowRoot) collect(element.shadowRoot);
+		}
+	};
+	collect(root);
+	// IDs are never reissued within one document. An earlier snapshot may still
+	// hold a node the runtime has since unmounted; restarting from the live
+	// maximum would give its ID to a later node, and projecting that later node
+	// into the earlier snapshot would bind one ID twice.
+	const issued = Symbol.for('data-blocks-engine-node-id-issued');
+	const ledger = root as unknown as Record<symbol, number | undefined>;
 	const used = new Set<string>();
-	let next = 0;
+	let next = ledger[issued] ?? 0;
 	for (const element of elements) {
 		const id = element.getAttribute(attribute);
 		if (id && /^n\d+$/.test(id) && !used.has(id)) { used.add(id); next = Math.max(next, Number(id.slice(1)) + 1); }
 		else element.removeAttribute(attribute);
 	}
 	for (const element of elements) if (!element.hasAttribute(attribute)) element.setAttribute(attribute, `n${next++}`);
+	ledger[issued] = next;
+}
+
+/** `assignNodeIds` for a saved document: kept IDs stay, unstamped and repeated ones are numbered after them. */
+export function stampSavedNodeIds($: cheerio.CheerioAPI): void {
+	const used = new Set<string>();
+	const pending: AnyNode[] = [];
+	let next = 0;
+	for (const element of boxElements($)) {
+		const id = $(element).attr(NODE_ID_ATTRIBUTE);
+		if (id && /^n\d+$/.test(id) && !used.has(id)) { used.add(id); next = Math.max(next, Number(id.slice(1)) + 1); }
+		else pending.push(element);
+	}
+	for (const element of pending) $(element).attr(NODE_ID_ATTRIBUTE, `n${next++}`);
+}
+
+/** The box tree of an unscripted page showing exactly its saved, stamped document, at the size it is open at. */
+export async function observeSavedBoxTree(page: Page, name: string): Promise<{ tree: Omit<BoxTree, 'source_path' | 'source_hash' | 'scriptless_source_hash'> } | { mismatch: BoxTreeMismatch }> {
+	const observed = await page.evaluate(({ attribute, properties, observerSource, ruleMatcherSource, selectorPlanSource, ruleBudget }) => {
+		// tsx instruments nested functions with __name(); the built bundle does not, and no earlier probe defined it here.
+		const named = globalThis as typeof globalThis & { __name?: (fn: unknown) => unknown };
+		named.__name ??= fn => fn;
+		const observe = new Function(`return (${observerSource})`)() as typeof observeBoxTree;
+		const matchRules = new Function(`return (${ruleMatcherSource})`)() as typeof observeRuleMatches;
+		const plan = new Function(`return (${selectorPlanSource})`)() as typeof selectorMatchPlan;
+		return observe(document.documentElement, properties, attribute, ids => matchRules(attribute, ids, plan, ruleBudget));
+	}, { attribute: NODE_ID_ATTRIBUTE, properties: BOX_TREE_STYLES, observerSource: observeBoxTree.toString(), ruleMatcherSource: observeRuleMatches.toString(), selectorPlanSource: selectorMatchPlan.toString(), ruleBudget: RULE_MATCH_BUDGET });
+	if ('mismatch' in observed) return observed;
+	const nodes = Object.fromEntries(Object.entries(observed.nodes).map(([id, { children, viewports }]) => [id, { children, viewports: { [name]: viewports.capture } }]));
+	return { tree: { schema: BOX_TREE_SCHEMA, viewports: { [name]: page.viewportSize()! }, nodes, ...(observed.rules ? { rule_matches: addRuleMatchViewport(undefined, name, observed.rules) } : {}) } };
 }
 
 /** Stamp before the initial document is serialized, not during interaction probes. */

@@ -1,8 +1,8 @@
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
-import { installResourceReplay, type CapturedResourceStore } from './resource-capture.js';
+import { openDisposableProbe, type RecordBlockedRequest } from './disposable-probe.js';
+import type { CapturedResourceStore } from './resource-capture.js';
 import type { Page } from 'playwright';
 import type { CapturedComponent } from './component-states.js';
-import type { Registered } from '../diagnostics/codes.js';
 
 export interface CollectionMember { key: string; url?: string; text: string; html: string }
 export interface CollectionEvidence {
@@ -33,11 +33,19 @@ async function collectionCandidates(page: Page, skip?: string) {
 				return node;
 			};
 			const regionBranch = branch(root);
+			// Site chrome: an unsectioned header/footer/nav that navigates, by its links or by this control's
+			// disclosure. A section's own toolbar, or a nav holding only filter buttons, can still own a list.
+			const siteChrome = (control: Element): boolean => {
+				let landmark: Element | null = null;
+				for (let node = control.closest('header,footer,nav'); node; node = node.parentElement?.closest('header,footer,nav') ?? null) landmark = node;
+				return !!landmark && !landmark.closest(boundary) && (control.hasAttribute('aria-expanded') || !!landmark.querySelector('a[href]'));
+			};
 			return Array.from(owner.querySelectorAll('button,input[type="search"],select')).filter(control => {
 				if (Array.from(root.children).some(member => member.contains(control)) || excluded && control.matches(excluded)) return false;
 				// Explicit ownership is stronger than layout proximity, including for forms.
 				const targets = (control.getAttribute('aria-controls') ?? '').split(/\s+/).filter(Boolean);
 				if (targets.length) return targets.some(id => document.getElementById(id) === root);
+				if (siteChrome(control)) return false;
 				const controlBranch = branch(control);
 				// Never borrow controls from an independent section or a nested form.
 				for (let node: Element | null = control; node && node !== owner; node = node.parentElement) {
@@ -77,23 +85,16 @@ async function collectionCandidates(page: Page, skip?: string) {
  * Probe a disposable document: exploratory state can never overwrite the initial route tree.
  * Every control click is exploratory, so the probe page only ever sends read-only requests.
  */
-export async function captureCollections(page: Page, skip?: string, record?: (diagnostic: { code: Registered<'interaction_request_blocked'>; reason: string }) => void, resourceStore?: CapturedResourceStore): Promise<CapturedComponent[]> {
+export async function captureCollections(page: Page, skip?: string, record?: RecordBlockedRequest, resourceStore?: CapturedResourceStore): Promise<CapturedComponent[]> {
 	const regions = await collectionRegions(page, skip);
 	if (!regions.length) return [];
-	const probe = await page.context().newPage();
-	if (resourceStore) await installResourceReplay(probe, resourceStore);
-	await probe.route('**/*', async route => {
-		const request = route.request();
-		if (['GET', 'HEAD', 'OPTIONS'].includes(request.method())) { await route.fallback(); return; }
-		record?.({ code: 'interaction_request_blocked', reason: `${request.method()} ${new URL(request.url()).pathname} blocked during collection probing` });
-		await route.fulfill({ status: 204, body: '' });
-	});
+	const { probe, open } = await openDisposableProbe(page, { label: 'collection', purpose: 'collection-probe', record, resourceStore });
 	const result: CapturedComponent[] = [];
 	const limits = { pages: 20, members: 200, controls: 24 };
 	const deadline = Date.now() + 60_000;
 	try {
 		for (const region of regions) {
-			await probe.goto(page.url(), { waitUntil: 'load', timeout: 15_000 });
+			await open();
 			// A region the fresh document does not render (e.g. a consent dialog gone once consent is stored) cannot be probed.
 			if (!await probe.locator(region.selector).count()) continue;
 			const evidence: CollectionEvidence = { members: [], states: [], controls: [], coverage: 'complete', limits, replay: 'unsupported' };
@@ -155,7 +156,7 @@ export async function captureCollections(page: Page, skip?: string, record?: (di
 					let failed = false;
 					for (let attempt = 0; attempt < 2; attempt++) {
 						if (Date.now() > deadline) { evidence.coverage = 'partial'; break; }
-						if (reset || attempt > 0) await probe.goto(page.url(), { waitUntil: 'load', timeout: 15_000 });
+						if (reset || attempt > 0) await open();
 						reset = false;
 						const target = probe.locator(control.selector);
 						const action = control.tag === 'INPUT' ? 'fill' : control.tag === 'SELECT' ? 'select' : 'click';

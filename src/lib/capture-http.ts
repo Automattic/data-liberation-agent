@@ -5,7 +5,8 @@ import type { CaptureOptions, CaptureProgress, CaptureResult } from './capture.j
 import { budgetOmittedRoutes, missingRoutes } from './capture-usability.js';
 import type { RouteDiagnostic } from './capture-export-routes.js';
 import { writeSourceFindings } from './source-findings.js';
-import { captureExportLimits, recordFinalWebsiteSize } from './export-total-budget.js';
+import { captureExportLimits } from './export-total-budget.js';
+import { enforceWebsiteBudget } from './media-queue.js';
 import { acquireHttpDocuments, type AcquiredHttpDocument } from './http-acquisition.js';
 import { decodeHtml } from './decode-html.js';
 import { materializeHttpDocuments } from './http-materialization.js';
@@ -101,7 +102,7 @@ export async function captureHttpWebsite( input: {
 	writeFileSync( diagnosticPath, JSON.stringify( diagnostic, null, 2 ) + '\n' );
 	const result: CaptureResult = { captureReceiptPath, outputDir: options.outputDir, summary, complete: false, entrypointCaptured: true, missingRoutes: missingRoutes( diagnostics ), failures, discoveryDiagnostics: diagnostics, unresolvedAnchors: diagnostic.unresolvedAnchors ?? [], provenance: { provider: 'data-liberation/http-capture', platform: platform.id } };
 	writeSourceFindings( options.outputDir, result );
-	recordFinalWebsiteSize( options.outputDir, captureReceiptPath );
+	enforceWebsiteBudget( options.outputDir, captureReceiptPath );
 	progress( { phase: 'complete', current: urls.length, total: urls.length, unit: 'routes' } );
 	return result;
 }

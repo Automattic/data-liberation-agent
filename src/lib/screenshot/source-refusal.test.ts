@@ -5,9 +5,9 @@ import { expect, it } from 'vitest';
 import { SourceRequestGovernors } from '../source-request-governor.js';
 import { captureScreenshots } from './screenshotter.js';
 
-// Five small browser passes, normally ~75 seconds total.
+// Six small browser passes, normally ~90 seconds total.
 it( 'bounds requests after a persistent cross-route refusal, but preserves healthy and recovered coverage', async () => {
-	for ( const mode of [ 'healthy', 'blocked', 'denied', 'burst', 'window' ] as const ) {
+	for ( const mode of [ 'healthy', 'blocked', 'denied', 'burst', 'window', 'route' ] as const ) {
 		let requests = 0;
 		let firstRefusal = 0;
 		let resets = 0;
@@ -21,7 +21,9 @@ it( 'bounds requests after a persistent cross-route refusal, but preserves healt
 				response.end();
 				return;
 			}
-			if ( mode !== 'healthy' && requests > 2 && ( mode === 'blocked' || (mode === 'burst' ? resets < 3 : !refusedAt || Date.now() - refusedAt < 4500) ) ) {
+			// `route`: one route is refused for the window while the others are served;
+			// governor pauses are short, so only the route's own backoff outlasts it.
+			if ( mode !== 'healthy' && ( mode === 'route' ? request.url === '/route-0' : requests > 2 ) && ( mode === 'blocked' || (mode === 'burst' ? resets < 3 : !refusedAt || Date.now() - refusedAt < 4500) ) ) {
 				firstRefusal ||= requests;
 				refusedAt ||= Date.now();
 				resets++;
@@ -38,7 +40,7 @@ it( 'bounds requests after a persistent cross-route refusal, but preserves healt
 		const started = Date.now();
 		try {
 			const result = await captureScreenshots( {
-				governors: new SourceRequestGovernors({ refusalProbeAtMs: [100, 500, 2000, 5500] }),
+				governors: new SourceRequestGovernors({ refusalProbeAtMs: [100, 500, 2000, 5500], ...(mode === 'route' ? { maxRetryAfterMs: 250 } : {}) }),
 				urls: Array.from( { length: 8 }, ( _, i ) => `${ origin }/route-${ i }` ),
 				outputDir, concurrency: 2, viewports: [ { id: 'desktop', width: 900, height: 600 } ],
 				learnFluid: false, referenceWidths: [],

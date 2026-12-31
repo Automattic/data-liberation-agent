@@ -133,6 +133,8 @@ export interface SharedChromeProbe {
 	 * entrypoint evidence. Shared by every route of the profile.
 	 */
 	learned?: SharedChromeEvidence[];
+	/** Signatures of the entrypoint's footer buttons that did nothing (`probeInertFooterButtons`). */
+	inertFooterButtons?: string[];
 }
 
 /** Recorded per route and profile on the manifest. */
@@ -146,7 +148,7 @@ export interface SharedChromeRouteDecision {
 	reusedOutcomes?: number;
 	/** Nested landmarks reused when their enclosing landmark did not match. */
 	nestedMatches?: number;
-	/** Entrypoint states whose rebased selectors named other nodes here; probed in place. */
+	/** Entrypoint states whose rebased selectors named other nodes here, or that opened nothing though the control works elsewhere; probed in place. */
 	rejectedStates?: number;
 	/** The route whose learned chrome evidence was reused, when not the entrypoint's. */
 	learnedFrom?: string;
@@ -343,8 +345,15 @@ export function shouldLearnChrome( learning: boolean, unmatchedRoots: readonly s
 
 // ── State rewriting ─────────────────────────────────────────────────────
 
-/** Every string field of a state named `…selector`, in a stable order. */
+/**
+ * A dropdown's own trigger changes are recorded relative to the trigger (`""`
+ * is the trigger itself), so they name no document node to anchor.
+ */
+const TRIGGER_RELATIVE_FIELDS = 'dialog.ancestorState.trigger';
+
+/** Every string field of a state named `…selector` that names a document node, in a stable order. */
 export function selectorFields( value: unknown, path = '' ): Array< { path: string; selector: string } > {
+	if ( path === TRIGGER_RELATIVE_FIELDS ) return [];
 	if ( Array.isArray( value ) ) return value.flatMap( ( item, index ) => selectorFields( item, `${ path }[${ index }]` ) );
 	if ( ! value || typeof value !== 'object' ) return [];
 	return Object.entries( value as Record< string, unknown > ).flatMap( ( [ key, child ] ) =>
@@ -428,15 +437,18 @@ function linkedPage( href: string, base: string ): string | undefined {
 /**
  * Move a reused state's current-route marking from the entrypoint to the route.
  *
- * Probed markup marks the link to the page it was probed on (`aria-current`)
- * and often styles that link's item apart (a builder's `data-selected`, a
- * class). The marking is learned from the markup itself: the attributes in
- * which the current item's elements differ from their sibling items while the
- * siblings agree with each other (so per-item values such as `href` or an id
- * never count). The entrypoint's item takes the siblings' values and the item
+ * Probed markup marks the link to the page it was probed on, or an element of
+ * that link's item such as its `li` (`aria-current`), and often styles the item
+ * apart (a builder's `data-selected`, a class). The marking is learned from the
+ * markup itself: the attributes in which the current item's elements differ
+ * from their sibling items while the siblings agree with each other (so
+ * per-item values such as `href` or an id never count). Siblings are the items
+ * of the same list when it holds enough of them: a submenu's items may rest in
+ * another look. The entrypoint's item takes the siblings' values and the item
  * linking to the route takes the marking. Markup that marks no page is returned
- * as is. When the marking cannot be learned (fewer than two like siblings, or
- * the route's link sits in another structure), the result is `null` and the
+ * as is. When the marking cannot be learned (fewer than two like siblings, the
+ * route's link sits in another structure or rests in another look, or the
+ * marked element holds several links), the result is `null` and the
  * state must be probed on the route.
  */
 export function retargetCurrentRoute( html: string, from: string, to: string ): string | null {
@@ -444,11 +456,12 @@ export function retargetCurrentRoute( html: string, from: string, to: string ): 
 	const $ = load( html, null, false );
 	const links = $( 'a[href]' ).toArray();
 	const page = ( link: DomElement ) => linkedPage( $( link ).attr( 'href' )!, from );
-	const isCurrent = ( link: DomElement ) => { const value = $( link ).attr( 'aria-current' ); return value !== undefined && value !== 'false'; };
 	const route = linkedPage( to, to );
-	const current = links.filter( isCurrent );
-	const targets = route ? links.filter( link => ! isCurrent( link ) && page( link ) === route ) : [];
-	if ( ! current.length || ( ! targets.length && current.every( link => page( link ) === route ) ) ) return html;
+	const marks = $( '[aria-current]:not([aria-current="false"])' ).toArray();
+	// A marked element holding several links (a submenu parent's `li`) is no
+	// link's own item, so its marking cannot be moved; it names its first link.
+	const sections = marks.map( mark => $( mark ).find( 'a[href]' ).toArray() ).filter( held => held.length > 1 );
+	if ( sections.some( held => page( held[ 0 ]! ) !== route ) ) return null;
 	// A link's item: its outermost ancestor holding no other link.
 	const item = ( link: DomElement ): DomElement => {
 		let node = link;
@@ -456,10 +469,17 @@ export function retargetCurrentRoute( html: string, from: string, to: string ): 
 		return node;
 	};
 	const elements = ( root: DomElement ): DomElement[] => [ root, ...$( root ).find( '*' ).toArray() ];
+	const marked = new Set( marks );
+	const isCurrent = ( link: DomElement ) => elements( item( link ) ).some( node => marked.has( node ) );
+	const current = links.filter( isCurrent );
+	const targets = route ? links.filter( link => ! isCurrent( link ) && page( link ) === route ) : [];
+	if ( ! current.length || ( ! targets.length && current.every( link => page( link ) === route ) ) ) return html;
 	const shape = ( root: DomElement ) => elements( root ).map( node => node.name ).join( ' ' );
 	for ( const link of current ) {
 		const own = item( link );
-		const siblings = links.filter( other => ! isCurrent( other ) ).map( item ).filter( root => root !== own && shape( root ) === shape( own ) );
+		const alike = links.filter( other => ! isCurrent( other ) ).map( item ).filter( root => root !== own && shape( root ) === shape( own ) );
+		const listed = alike.filter( root => root.parent === own.parent );
+		const siblings = listed.length < 2 ? alike : listed;
 		if ( siblings.length < 2 ) return null;
 		const [ ownNodes, ...siblingNodes ] = [ own, ...siblings ].map( elements );
 		// Per element position: attribute → [marked value, unmarked value].
@@ -478,12 +498,30 @@ export function retargetCurrentRoute( html: string, from: string, to: string ): 
 				else node.attribs[ change[ 0 ] ] = value;
 			}
 		} );
-		const marked = targets.map( item );
-		if ( marked.some( root => shape( root ) !== shape( own ) ) ) return null;
+		const next = targets.map( item );
+		if ( next.some( root => shape( root ) !== shape( own ) ) ) return null;
+		const rests = ( nodes: DomElement[] ) => nodes.every( ( node, index ) => marking[ index ]!.every( ( [ name, , rest ] ) => node.attribs[ name ] === rest ) );
+		if ( ! next.every( root => rests( elements( root ) ) ) ) return null;
 		apply( ownNodes!, 2 );
-		for ( const root of marked ) apply( elements( root ), 1 );
+		for ( const root of next ) apply( elements( root ), 1 );
 	}
 	return $.html();
+}
+
+/**
+ * Keep each `htmlBytes` of a rewritten state true to its `html`. Consumers
+ * reject markup whose length differs from the recorded one as cut off. A length
+ * that did not match before the rewrite is left alone.
+ */
+function withHtmlBytes< T >( rewritten: T, observed: unknown ): T {
+	if ( ! rewritten || typeof rewritten !== 'object' || ! observed || typeof observed !== 'object' ) return rewritten;
+	const before = observed as Record< string, unknown >;
+	if ( Array.isArray( rewritten ) ) return rewritten.map( ( item, index ) => withHtmlBytes( item, before[ index ] ) ) as T;
+	const record = Object.fromEntries( Object.entries( rewritten ).map( ( [ key, item ] ) => [ key, withHtmlBytes( item, before[ key ] ) ] ) );
+	if ( typeof record.html === 'string' && typeof before.html === 'string' && before.htmlBytes === Buffer.byteLength( before.html ) ) {
+		record.htmlBytes = Buffer.byteLength( record.html );
+	}
+	return record as T;
 }
 
 /** Every `html` string of a state, retargeted to the route; `null` when one cannot be. */
@@ -510,12 +548,13 @@ export function retargetChromeState< T >( state: T, from: string, to: string ): 
  * Keep the states whose trigger resolved inside a chrome root and whose every
  * selector resolved to a valid position. Reuse verifies every selector again
  * on the route, so only a state this page could not even name (an invalid
- * selector, or a trigger outside chrome) is dropped.
+ * selector, or a launcher outside chrome) is dropped.
  */
 export function anchoredChromeStates( states: readonly CapturedDialogInteraction[], fields: ReadonlyArray< ReadonlyArray< { path: string } > >, anchors: readonly ChromeAnchor[][] ): { states: ChromeState[]; unanchored: number } {
 	const anchored: ChromeState[] = [];
 	states.forEach( ( state, index ) => {
-		const trigger = anchors[ index ]![ fields[ index ]!.findIndex( field => field.path === 'trigger.selector' ) ];
+		const launcher = state.trigger.menuTriggerSelector ? 'trigger.menuTriggerSelector' : 'trigger.selector';
+		const trigger = anchors[ index ]![ fields[ index ]!.findIndex( field => field.path === launcher ) ];
 		if ( ! trigger || typeof trigger !== 'object' ) return;
 		if ( anchors[ index ]!.every( item => item !== 'invalid' ) && 'root' in trigger ) {
 			anchored.push( { root: trigger.root, state, anchors: anchors[ index ]! } );
@@ -551,18 +590,63 @@ export function chromeReuseCandidates( evidence: SharedChromeEvidence, landmarks
 		// Markup that marks the entrypoint as the current page is moved to this
 		// route; markup whose marking cannot be moved is probed in place.
 		const state = retargetChromeState( rebased, evidence.url, route );
+		// The current-route marking can restyle the items it moved between.
+		if ( state?.dialog?.boxTree && state.dialog.html !== rebased.dialog?.html ) {
+			state.dialog.boxTree = { unproven: [ 'the reused panel marks another route as current than the one it was observed on' ] };
+		}
 		const expected: ChromeAnchor[] = item.anchors.map( anchor => {
 			if ( typeof anchor !== 'object' ) return anchor;
 			if ( 'outside' in anchor ) return 'id' in anchor.outside ? { outside: { id: translateChromeNames( `#${ anchor.outside.id }`, names ).slice( 1 ) } } : anchor;
 			return { root: matched.get( anchor.root )!, path: anchor.path };
 		} );
-		return state ? { state, expected } : undefined;
+		return state ? { state: withHtmlBytes( state, item.state ), expected } : undefined;
 	} );
 }
 
 /** Candidates whose selectors resolved here exactly where the evidence expects. */
 export function verifiedChromeCandidates< T extends ChromeReuseCandidate >( candidates: readonly T[], resolved: readonly ChromeAnchor[][] ): T[] {
 	return candidates.filter( ( candidate, index ) => JSON.stringify( resolved[ index ] ) === JSON.stringify( candidate.expected ) );
+}
+
+/**
+ * The names under which a control inside a chrome root is recognized on
+ * another page, where that root may render or link slightly differently. Both
+ * hold its path inside the root, its tag, role and accessible name, plus
+ * either the root's signature (same structure, ids and text) or the root's own
+ * tag, role and class. An unnamed control (an icon) is recognized by signature
+ * only. A control outside chrome has none.
+ */
+export function chromeTriggerIdentities( trigger: Pick< CapturedDialogInteraction[ 'trigger' ], 'tag' | 'role' | 'label' >, anchor: ChromeAnchor | undefined, landmarks: readonly ChromeLandmark[] ): string[] {
+	if ( ! anchor || typeof anchor !== 'object' || ! ( 'root' in anchor ) ) return [];
+	const root = landmarks[ anchor.root ]!;
+	const own = [ anchor.path, trigger.tag, trigger.role ?? '', trigger.label ?? '' ];
+	return [ [ 'signature', root.signature ], ...( trigger.label ? [ [ 'root', root.label ] ] : [] ) ].map( name => JSON.stringify( [ ...name, ...own ] ) );
+}
+
+/** The identities of an anchored state's own trigger. */
+function stateTriggerIdentities( state: CapturedDialogInteraction, anchors: readonly ChromeAnchor[], landmarks: readonly ChromeLandmark[] ): string[] {
+	return chromeTriggerIdentities( state.trigger, anchors[ selectorFields( state ).findIndex( field => field.path === 'trigger.selector' ) ], landmarks );
+}
+
+/**
+ * Whether one of these pages recorded the same control opening a menu or
+ * dialog. A page where controls sharing the identity disagree proves nothing.
+ */
+export function openedElsewhere( identities: readonly string[], sources: readonly SharedChromeEvidence[] ): boolean {
+	return identities.length > 0 && sources.some( source => {
+		const same = source.states.filter( item => ( item.state.kind ?? 'dialog' ) === 'dialog' && stateTriggerIdentities( item.state, item.anchors, source.landmarks ).some( name => identities.includes( name ) ) );
+		return same.length > 0 && same.every( item => item.state.status === 'captured' || item.state.status === 'observed-incomplete' );
+	} );
+}
+
+/**
+ * Whether a recorded `no-dialog` is that page's failure and not the control's
+ * normal behavior: the same control opened on another page. A control that
+ * declares a popup has its own rule (`declaresPopup`).
+ */
+export function distrustedUnopened( state: CapturedDialogInteraction, anchors: readonly ChromeAnchor[], landmarks: readonly ChromeLandmark[], others: readonly SharedChromeEvidence[] ): boolean {
+	return ( state.kind ?? 'dialog' ) === 'dialog' && state.status === 'no-dialog' && ! declaresPopup( state.trigger ) &&
+		openedElsewhere( stateTriggerIdentities( state, anchors, landmarks ), others );
 }
 
 /**
@@ -579,9 +663,20 @@ export function chromeReuseMarks( args: { evidence: SharedChromeEvidence; landma
 	};
 }
 
+/**
+ * Roots a reflow-only route still probes at phone width: those no evidence
+ * matched, and matched ones whose evidence does not cover every control. A
+ * reused trigger is marked, so only the controls left over are clicked.
+ */
+export function phoneProbeRoots( args: { evidence: SharedChromeEvidence; landmarks: readonly ChromeLandmark[]; used: ReadonlySet< number >; unmatchedRoots: readonly string[]; rejected: number } ): string[] {
+	const { evidence, landmarks, used, unmatchedRoots, rejected } = args;
+	if ( ! evidence.learned && ! evidence.unanchored && ! rejected ) return [ ...unmatchedRoots ];
+	return [ ...unmatchedRoots, ...[ ...used ].map( index => landmarks[ index ]!.prefixes[ 1 ] ) ];
+}
+
 /** Reused outcomes that replay a state, tagged with the evidence they came from. */
 export function replayedChromeStates( reused: readonly ChromeReuseCandidate[], url: string ): CapturedDialogInteraction[] {
-	return reused.filter( candidate => candidate.state.status === 'captured' || candidate.state.status === 'observed-incomplete' )
+	return reused.filter( candidate => candidate.state.status === 'captured' || candidate.state.status === 'observed-incomplete' || candidate.state.fieldReveal )
 		.map( candidate => ( { ...candidate.state, reusedFrom: url } ) );
 }
 
@@ -617,17 +712,18 @@ export function unreusedChromeDecision( probe: SharedChromeProbe, landmarks?: re
 }
 
 /** The decision of a route that reuses matched chrome. */
-export function reusedChromeDecision( args: { entrypoint: SharedChromeEvidence; evidence: SharedChromeEvidence; landmarks: number; matched: number; states: number; nestedMatches: number; reused: number; rejected: number } ): SharedChromeRouteDecision {
-	const { entrypoint, evidence, landmarks, matched, states, nestedMatches, reused, rejected } = args;
+export function reusedChromeDecision( args: { entrypoint: SharedChromeEvidence; evidence: SharedChromeEvidence; landmarks: number; matched: number; states: number; nestedMatches: number; reused: number; rejected: number; distrusted?: number } ): SharedChromeRouteDecision {
+	const { entrypoint, evidence, landmarks, matched, states, nestedMatches, reused, distrusted = 0 } = args;
+	const rejected = args.rejected - distrusted;
 	const source = evidence === entrypoint ? 'the entrypoint' : `the chrome learned on ${ evidence.url }`;
 	return {
 		chromeReused: true,
-		reason: `${ matched } of ${ landmarks } chrome landmarks match ${ source }; ${ states } ${ evidence === entrypoint ? 'entrypoint' : 'learned' } states reused; ${ nestedMatches } nested landmarks matched; ${ reused } outcomes reused${ rejected ? `, ${ rejected } probed in place because their selectors name other nodes here or their current-route marking cannot be moved` : '' }`,
+		reason: `${ matched } of ${ landmarks } chrome landmarks match ${ source }; ${ states } ${ evidence === entrypoint ? 'entrypoint' : 'learned' } states reused; ${ nestedMatches } nested landmarks matched; ${ reused } outcomes reused${ rejected ? `, ${ rejected } probed in place because their selectors name other nodes here or their current-route marking cannot be moved` : '' }${ distrusted ? `, ${ distrusted } probed in place because they opened nothing there but open on another page` : '' }`,
 		landmarks: { route: landmarks, entrypoint: entrypoint.landmarks.length, matched },
 		reusedStates: states,
 		reusedOutcomes: reused,
 		nestedMatches,
-		...( rejected ? { rejectedStates: rejected } : {} ),
+		...( args.rejected ? { rejectedStates: args.rejected } : {} ),
 		...( evidence === entrypoint ? {} : { learnedFrom: evidence.url } ),
 	};
 }
@@ -637,6 +733,11 @@ export function reusedChromeDecision( args: { entrypoint: SharedChromeEvidence; 
 /** Whether learned evidence already covers exactly this route's chrome. */
 export function knownChromeVariant( evidence: SharedChromeEvidence, landmarks: readonly ChromeLandmark[] ): boolean {
 	return evidence.landmarks.length === landmarks.length && matchChrome( evidence, landmarks ).matched.size === landmarks.length;
+}
+
+/** Whether a control says it opens something, so opening nothing is a failure and not its normal behavior. */
+export function declaresPopup( trigger: Pick< CapturedDialogInteraction[ 'trigger' ], 'ariaHaspopup' > ): boolean {
+	return ! [ '', 'false' ].includes( trigger.ariaHaspopup );
 }
 
 /** Dialog outcomes a later route can replay: not a failed click, without their reuse tag. */

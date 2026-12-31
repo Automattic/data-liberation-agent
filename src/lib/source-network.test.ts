@@ -13,6 +13,7 @@ async function child( code: string, timeout = 250 ) {
 }
 
 const sourceFetchUrl = new URL( './media-fetch/capture-requests.ts', import.meta.url ).href;
+const sourceAddressUrl = new URL( './source-address.ts', import.meta.url ).href;
 
 // Delaying a server's HTTP response (or its 'connection' listener) does not
 // delay the kernel's handshake. Instead hold the native connect invocation for
@@ -42,15 +43,10 @@ TCP.prototype.close = function (...args) {
   pending.delete(this);
   return close.apply(this, args);
 };
-const lookup = dns.lookup;
-dns.lookup = (host, options, callback) => {
-  if (host !== 'slow-source.test') return lookup(host, options, callback);
-  assert.equal(options.all, true);
-  queueMicrotask(() => callback(null, [
-    { address: '127.0.0.1', family: 4 },
-    { address: '127.0.0.2', family: 4 },
-  ]));
-};
+const addresses = [
+  { address: '127.0.0.1', family: 4 },
+  { address: '127.0.0.2', family: 4 },
+];
 const server = createServer((req, res) => res.end('captured'));
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
@@ -114,14 +110,31 @@ try {
 	});
 	it( 'fetches a local origin whose TCP connection takes more than 250 ms', async () => {
 		const { stdout } = await child( `
-const { sourceFetch: request } = await import(${ JSON.stringify( sourceFetchUrl ) });
+const { sourceFetch } = await import(${ JSON.stringify( sourceFetchUrl ) });
+const { runWithSourceResolver, runWithTrustedOrigins } = await import(${ JSON.stringify( sourceAddressUrl ) });
+const request = (url, options) => runWithTrustedOrigins([url], () =>
+  runWithSourceResolver(async host => {
+    assert.equal(host, 'slow-source.test');
+    return addresses;
+  }, () => sourceFetch(url, options)));
 ${ slowConnect }
 ` );
 		expect( stdout.trim() ).toBe( 'captured' );
 	} );
 
 	it( 'the delayed-connect fixture fails with the unmodified Node default', async () => {
-		await expect( child( `const request = fetch;\n${ slowConnect }` ) ).rejects.toMatchObject( {
+		await expect( child( `
+const request = (url, init) => {
+  const lookup = dns.lookup;
+  dns.lookup = (host, options, callback) => {
+    if (host !== 'slow-source.test') return lookup(host, options, callback);
+    assert.equal(options.all, true);
+    queueMicrotask(() => callback(null, addresses));
+  };
+  return fetch(url, init);
+};
+${ slowConnect }
+` ) ).rejects.toMatchObject( {
 			// Node 24 can hit the fixture's outer deadline before surfacing the
 			// per-address timeout. Both are a failed connection, never a response.
 			stderr: expect.stringMatching( /ETIMEDOUT|TimeoutError/ ),

@@ -10,6 +10,20 @@ describe( 'platformDefaultIcon', () => {
 		// Premium / custom-domain Wix site without a custom favicon.
 		expect( platformDefaultIcon( 'https://static.parastorage.com/client/pfavico.ico' ) ).toBe( 'wix' );
 		expect( platformDefaultIcon( 'https://assets.squarespace.com/universal/default-favicon.ico' ) ).toBe( 'squarespace' );
+		// Free *.tilda.ws project without a custom favicon, e.g. maniik2134.tilda.ws.
+		expect( platformDefaultIcon( 'https://static.tildacdn.pub/img/tildafavicon.ico' ) ).toBe( 'tilda' );
+		expect( platformDefaultIcon( 'https://static.tildacdn.com/img/tildafavicon.ico' ) ).toBe( 'tilda' );
+	} );
+
+	it( 'keeps a Tilda owner-uploaded favicon', () => {
+		expect( platformDefaultIcon( 'https://static.tildacdn.pub/tild3462-3533-4134-b765-373331366437/favicon.ico' ) ).toBeUndefined();
+	} );
+
+	it( 'removes the Tilda default favicon link from a captured document', () => {
+		const html = '<html><head><link rel="shortcut icon" href="https://static.tildacdn.pub/img/tildafavicon.ico" type="image/x-icon"><link rel="stylesheet" href="https://static.tildacdn.pub/css/tilda-grid-3.0.min.css"></head><body></body></html>';
+		const result = withoutPlatformDefaultIcons( html, 'https://example.tilda.ws/' );
+		expect( result ).not.toContain( 'tildafavicon' );
+		expect( result ).toContain( 'tilda-grid-3.0.min.css' );
 	} );
 
 	it( 'keeps owner-uploaded icons and same-named icons on the site itself', () => {

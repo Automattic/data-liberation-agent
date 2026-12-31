@@ -3,6 +3,7 @@ import { extractNavLinks } from '../lib/html-extract/index.js';
 import { extractSiteMetadata } from './site-metadata.js';
 import { createSourcePage, sourceContextOptions, launchChromium } from '../lib/browser-kit/browser-kit.js';
 import { sourceFetch } from '../lib/media-fetch/capture-requests.js';
+import { cancelsNavigation } from '../lib/url/cancelled-navigation.js';
 import { decodeHtml } from '../lib/decode-html.js';
 
 /** The discovery fields consumed by capture (including CLI/MCP) and inspection. */
@@ -52,9 +53,10 @@ export async function discoverGeneric(
         await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
         const renderedNavigation = extractNavLinks(await page.content(), page.url());
         if (renderedNavigation.length > 0) navigation = renderedNavigation;
-        renderedUrls = await page.locator('a[href],area[href]').evaluateAll(
-          (links) => links.map((link) => (link as HTMLAnchorElement).href),
+        const renderedLinks = await page.locator('a[href],area[href]').evaluateAll(
+          (links) => links.map((link) => ({ href: (link as HTMLAnchorElement).href, onclick: link.getAttribute('onclick') })),
         );
+        renderedUrls = renderedLinks.filter((link) => !cancelsNavigation(link.onclick)).map((link) => link.href);
       } finally {
         await browser.close();
       }

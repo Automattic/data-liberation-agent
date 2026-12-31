@@ -26,6 +26,17 @@ export function siteNameFromRouteTitles( title: string | undefined, routeTitles:
 	return title;
 }
 
+/**
+ * `title` without a trailing separator and `siteName` ("Tote — Acme" → "Tote"),
+ * the suffix sites append to document titles and some platforms to their
+ * structured data. A title that is only the site name is kept.
+ */
+export function withoutSiteName( title: string, siteName: string | undefined ): string {
+	if ( ! siteName || ! title.endsWith( siteName ) ) return title;
+	const separator = title.slice( 0, -siteName.length ).match( new RegExp( `${ TITLE_SEPARATOR.source }$` ) );
+	return separator && separator.index ? title.slice( 0, separator.index ) : title;
+}
+
 // Common schema.org Organization types; an arbitrary named Thing (such as a
 // Person or Product) is not evidence of the site's name.
 const ORGANIZATION_TYPES = new Set( [
@@ -41,15 +52,21 @@ const ORGANIZATION_TYPES = new Set( [
 /**
  * Prefer the site's explicit schema.org WebSite name, falling back to a declared
  * organization name only when no WebSite name exists in any JSON-LD script.
+ * A WebSite name can be the address label a platform filled in ("acmebakery");
+ * when the organization spells the same letters as words ("Acme Bakery"), that
+ * spelling is the name. Labels often merge a letter repeated across words.
  */
 export function declaredSiteName( html: string ): string | undefined {
+	let siteName: string | undefined;
 	let organizationName: string | undefined;
 	for ( const node of jsonLdNodes( html ) ) {
 		if ( typeof node.name !== 'string' || ! node.name.trim() ) continue;
-		if ( types( node ).includes( 'WebSite' ) ) return node.name.trim();
+		if ( siteName === undefined && types( node ).includes( 'WebSite' ) ) siteName = node.name.trim();
 		if ( organizationName === undefined && isOrganization( node ) ) organizationName = node.name.trim();
 	}
-	return organizationName;
+	if ( siteName === undefined || organizationName === undefined ) return siteName ?? organizationName;
+	const letters = ( name: string ) => name.normalize( 'NFKD' ).replace( /[^\p{L}\p{N}]/gu, '' ).toLowerCase().replace( /(.)\1+/gu, '$1' );
+	return /^[\p{Ll}\p{N}-]+$/u.test( siteName ) && letters( siteName ) === letters( organizationName ) ? organizationName : siteName;
 }
 
 /** A schema.org PostalAddress, in its own property names. */

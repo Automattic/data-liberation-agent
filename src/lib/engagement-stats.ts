@@ -21,7 +21,11 @@
  * records them in the receipt keyed by route URL. A route's counts never come
  * from its document, so a document shared between routes cannot carry another
  * route's numbers.
+ *
+ * The frozen reference applies the same cleanup as capture: counters are
+ * emptied and platform-only controls are replaced by non-interactive spacers.
  */
+import type { Page } from 'playwright';
 import { ENGAGEMENT_STATS_SCHEMA } from './diagnostics/schemas.js';
 
 /** Marks an emptied engagement counter; the value names the provider. */
@@ -34,14 +38,40 @@ export interface EngagementStats {
 	provider: string;
 	/** The platform's per-post counter container. */
 	selector: string;
+	/** Platform-only engagement controls to replace with inert layout space. */
+	omitControlSelector?: string;
 }
 
 /**
  * Serialized into the page. Empties every counter container and marks it,
- * keeping the element itself so the layout keeps its slot. Returns how many
- * containers were marked.
+ * keeping the element itself so the layout keeps its slot. Platform-only
+ * controls are replaced by empty spacers. Returns how many counters were marked.
  */
 export function markEngagementStats( args: EngagementStats & { attribute: string; classPrefix: string } ): number {
+	// Read every control before writing anything: emptying a counter or
+	// replacing an adjacent control can change the size allotted by its row.
+	if ( args.omitControlSelector ) {
+		const replacements = Array.from( document.querySelectorAll< HTMLElement >( args.omitControlSelector ), control => {
+			const css = getComputedStyle( control );
+			const spacer = document.createElement( 'span' );
+			spacer.setAttribute( 'aria-hidden', 'true' );
+			const style = spacer.style;
+			style.display = css.display === 'inline' ? 'inline-block' : css.display;
+			style.boxSizing = 'border-box';
+			style.width = `${ control.offsetWidth }px`;
+			style.height = `${ control.offsetHeight }px`;
+			style.margin = css.margin;
+			style.flex = css.flex;
+			style.order = css.order;
+			style.alignSelf = css.alignSelf;
+			style.gridArea = css.gridArea;
+			style.verticalAlign = css.verticalAlign;
+			style.opacity = '0';
+			style.pointerEvents = 'none';
+			return { control, spacer };
+		} );
+		for ( const { control, spacer } of replacements ) control.replaceWith( spacer );
+	}
 	let marked = 0;
 	for ( const element of document.querySelectorAll( args.selector ) ) {
 		element.replaceChildren();
@@ -51,6 +81,11 @@ export function markEngagementStats( args: EngagementStats & { attribute: string
 		marked++;
 	}
 	return marked;
+}
+
+/** Empty and mark the platform's counters on a live page. Best-effort. */
+export function emptyEngagementStats( page: Page, stats: EngagementStats ): Promise< number > {
+	return page.evaluate( markEngagementStats, { ...stats, attribute: ENGAGEMENT_STATS_ATTRIBUTE, classPrefix: ENGAGEMENT_STATS_CLASS_PREFIX } ).catch( () => 0 );
 }
 
 /** One route's source counters at capture time. */

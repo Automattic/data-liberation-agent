@@ -52,3 +52,20 @@ it.skipIf(skipBrowser)('blocks adapter-declared telemetry without source admissi
     expect(governors.attribution().origins[0].totals['desktop/baseline blocked:telemetry']).toBe(4);
   }
 }, 30_000);
+
+it.skipIf(skipBrowser)('blocks a session recorder and leaves the queue its page calls', async ({ serve, browser }) => {
+  const { server } = await serve((_req, res) => {
+    res.setHeader('content-type', 'text/html');
+    res.end(`<script>window.clarity = (...args) => (window.clarity.q ??= []).push(args);</script>
+      <script async src="https://www.clarity.ms/tag/fixture"></script>
+      <script>clarity('set', 'page', 'home'); document.write('<h1>Rendered fixture</h1>');</script>`);
+  });
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const context = await createSourceContext(browser, {}, { governors: new SourceRequestGovernors(), sourceUrl: origin });
+  const page = await context.newPage();
+  const failed: string[] = [];
+  page.on('requestfailed', request => failed.push(request.failure()!.errorText));
+  await page.goto(origin);
+  expect(await page.locator('h1').textContent()).toBe('Rendered fixture');
+  await expect.poll(() => failed).toEqual([expect.stringContaining('ERR_BLOCKED_BY_CLIENT')]);
+}, 30_000);

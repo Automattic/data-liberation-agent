@@ -15,6 +15,1565 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.67.41] - 2026-12-31
+
+### Fixed
+- photograph a view only once its page, frames and fonts are there
+
+## [0.67.40] - 2026-12-31
+
+### Fixed
+- let embedded documents finish streaming
+- keep video players of a page that hydrates late
+
+## [0.67.39] - 2026-12-31
+
+### Fixed
+- restore missing shared mobile disclosures
+
+## [0.67.38] - 2026-12-31
+
+### Fixed
+- preserve confirmed platform route omissions
+
+## [0.67.37] - 2026-12-31
+
+### Fixed
+- show store products a gallery hid when it hydrated late
+
+## [0.67.36] - 2026-12-31
+
+### Fixed
+- style a popup on a device that never opened it
+- let the content of an inlined frame follow the page width
+- write learned sizes with the source's precision, so a line keeps its last word
+
+## [0.67.35] - 2026-12-31
+
+### Fixed
+- keep a font over 10 MiB when the page renders with it
+
+## [0.67.34] - 2026-12-31
+
+### Changed
+- Revert "fix(responsive): store content once when devices only lay it out differently (#3300)"
+
+## [0.67.33] - 2026-12-31
+
+### Fixed
+- store content once when devices only lay it out differently
+
+## [0.67.32] - 2026-12-31
+
+### Fixed
+- check the address each connection uses
+
+## [0.67.31] - 2026-12-30
+
+### Fixed
+- match a label and its asterisk that the copy renders as one run
+
+## [0.67.30] - 2026-12-30
+
+### Fixed
+- wait for phone pages to hydrate, and load a page again that did not
+
+## [0.67.29] - 2026-12-30
+
+### Fixed
+- judge each popup of a derived page on its own
+
+## [0.67.28] - 2026-12-30
+
+### Fixed
+- omit native chat from captures
+
+## [0.67.27] - 2026-12-30
+
+### Fixed
+- give inlined frames ids that are unique and the same on every load
+
+## [0.67.26] - 2026-12-30
+
+### Fixed
+- do not freeze a view that lost a picture this capture loaded
+
+## [0.67.25] - 2026-12-30
+
+### Fixed
+- retry missed openings of nearby panels
+
+## [0.67.24] - 2026-12-30
+
+### Fixed
+- omit generated member profiles from capture
+
+## [0.67.23] - 2026-12-30
+
+### Fixed
+- give a derived page the popups its own page holds
+- wait out a source's 429 while there is time left
+- point a derived page's controls at its own elements
+
+## [0.67.22] - 2026-12-30
+
+### Fixed
+- record a menu's side from the middle of the window
+
+## [0.67.21] - 2026-12-30
+
+### Fixed
+- keep a page's box tree when a content frame is inlined
+
+## [0.67.20] - 2026-12-30
+
+### Fixed
+- read a video's start before the page's own handler
+- keep text moving past a width that only looked like a maximum
+- ask once more when the connection dies under a source document
+- match a picture the export saved under another upload's name
+- ask for a background's whole photo without trusting its declared size
+- keep the whole photo behind a background aligned to an edge
+- end a large media download when it stalls, not when it is slow
+- place boxes where the source had them at measured widths
+- let a background video start before it is held
+- freeze declared content frames as their live content
+- recognise a menu button in any language
+
+## [0.67.19] - 2026-12-30
+
+### Fixed
+- centre a card list's columns as the source does
+- compare a repeated menu without the capture's own numbering
+
+## [0.67.18] - 2026-12-30
+
+### Fixed
+- show a held video's first frame when its file cannot seek
+- keep a form dropdown on phones that draw it as a native select
+
+## [0.67.17] - 2026-12-30
+
+### Fixed
+- open gallery photos instead of capturing a page for each
+- freeze a timed prompt inside a fixed surface closed
+- measure a fixed image from the viewport edge it keeps
+
+## [0.67.16] - 2026-12-30
+
+### Fixed
+- pair product shots by their subject, not their padding or file name
+- mark open post comment composers for import
+
+## [0.67.15] - 2026-12-30
+
+### Fixed
+- omit source-account like controls from captures
+- send Fetch Metadata with Node-side document requests
+
+## [0.67.14] - 2026-12-30
+
+### Fixed
+- ship a homepage republished at a second address once
+
+## [0.67.13] - 2026-12-30
+
+### Fixed
+- give derived pages their own files in script-owned attributes
+
+## [0.67.12] - 2026-12-30
+
+### Fixed
+- do not count a carousel's own link controls as same-page anchors
+
+## [0.67.11] - 2026-12-30
+
+### Fixed
+- keep the result of large captures and the reason for crashes
+
+## [0.67.10] - 2026-12-30
+
+### Changed
+- download catalog pictures from the CDN that lists them
+
+### Fixed
+- find the phone switch among many breakpoints and past an open popup
+
+## [0.67.9] - 2026-12-30
+
+### Fixed
+- measure one size for a file listed at several densities
+- stop fetching catalog pictures the export can't keep
+
+## [0.67.8] - 2026-12-30
+
+### Fixed
+- remove builder badges nested in the app tree
+
+## [0.67.7] - 2026-12-30
+
+### Changed
+- stop repeating the whole export to fit the budget
+
+### Fixed
+- record the insets of a width-capped consent banner
+
+## [0.67.6] - 2026-12-30
+
+### Fixed
+- mark shared footer buttons that do nothing as inert
+- read an image file again before calling the image missing
+
+## [0.67.5] - 2026-12-30
+
+### Changed
+- check opaque pictures without reading back their pixels
+
+## [0.67.4] - 2026-12-30
+
+### Changed
+- Keep two reference font tests stable and readable on a busy machine
+
+## [0.67.3] - 2026-12-30
+
+### Fixed
+- count text drawn with CSS content
+
+## [0.67.2] - 2026-12-30
+
+### Fixed
+- keep every form dropdown among the probed popups
+- keep a free site's capture inside its own path
+
+## [0.67.1] - 2026-12-30
+
+### Fixed
+- keep a list's cards in the source language beside a growing list
+
+## [0.67.0] - 2026-12-30
+
+### Added
+- preserve scripted media playback actions
+
+### Fixed
+- leave out reply links that only move the hosted comment form
+- size phone page backgrounds to the viewport they follow
+- remove the mobile app invitation from every captured view
+
+## [0.66.8] - 2026-12-30
+
+### Fixed
+- record consent banner insets, fixed button height, close and settings
+
+## [0.66.7] - 2026-12-30
+
+### Fixed
+- keep menu routes whose router changes the URL late
+
+## [0.66.6] - 2026-12-30
+
+### Changed
+- Ship a form once when its component library changes between device captures
+- look for Google Map owners from the maps on the page
+
+### Fixed
+- give a scripted dropdown the choices of its phone select
+- open repeated menus the probe had no time to press
+- record a button that shows and focuses a field already in the page
+- keep a phone-only list item where the phone shows it
+- bring back a header its script left hidden in body
+- export order and feedback forms instead of an empty iframe
+- step oversized Playable videos down to an exportable quality
+- learn layers the page corrects while it loads
+
+## [0.66.5] - 2026-12-30
+
+### Fixed
+- open menus whose buttons repeat an id
+
+## [0.66.4] - 2026-12-30
+
+### Fixed
+- mark buttons inert after two quiet presses
+
+## [0.66.3] - 2026-12-30
+
+### Fixed
+- preserve copy and print button actions
+
+## [0.66.2] - 2026-12-30
+
+### Changed
+- skip the scroll sweep when nothing hidden could be a floating control
+
+## [0.66.1] - 2026-12-30
+
+### Fixed
+- record a collapse button that names no panel
+
+## [0.66.0] - 2026-12-30
+
+### Added
+- record what a wait for captured text was missing
+
+## [0.65.0] - 2026-12-30
+
+### Added
+- report why the homepage was not captured as a stable cause
+
+### Fixed
+- replay plain buttons that reveal nearby panels
+
+## [0.64.1] - 2026-12-29
+
+### Changed
+- stop waiting on Microsoft Clarity, and wait for late site code and feeds
+
+### Fixed
+- retry a linked page that stalled during discovery
+
+## [0.64.0] - 2026-12-29
+
+### Added
+- preserve site-authored iframe documents as assets
+
+### Fixed
+- count the entrance animations a page has played
+
+## [0.63.1] - 2026-12-29
+
+### Fixed
+- replay clipped disclosures with repeated panel IDs
+
+## [0.63.0] - 2026-12-29
+
+### Added
+- record what a request that held a wait was doing
+
+### Fixed
+- preserve scripted links that open new windows
+- stop retrying image renditions denied by the source
+
+## [0.62.30] - 2026-12-29
+
+### Changed
+- stop holding quiet for a video that already shows a frame
+
+## [0.62.29] - 2026-12-29
+
+### Changed
+- Revert "fix(capture): keep the run's average route memory in the admission estimate (#3160)"
+
+## [0.62.28] - 2026-12-29
+
+### Fixed
+- Upgrade Playwright to 1.66 so a reused TLS socket cannot end a capture
+
+## [0.62.27] - 2026-12-29
+
+### Changed
+- Capture slideshows controlled only by pager dots
+
+## [0.62.26] - 2026-12-29
+
+### Fixed
+- bind dialog buttons inside disclosures
+
+## [0.62.25] - 2026-12-29
+
+### Fixed
+- load a page again when a script it needs was lost
+
+## [0.62.24] - 2026-12-29
+
+### Fixed
+- record elements a choice group hides, shows or relabels
+- open every share menu of a listing page
+- record the label a menu button shows while its panel is open
+
+## [0.62.23] - 2026-12-29
+
+### Fixed
+- give a page's popups the rest of the probe window
+- do not sweep again for a lazy image that is still downloading
+
+## [0.62.22] - 2026-12-29
+
+### Fixed
+- match a sized image to the original the copy saved
+
+## [0.62.21] - 2026-12-29
+
+### Fixed
+- accept a source fault capture met on another device of the same route
+- draw an image that is dead on the source as broken, not as blank space
+- expect a CSS background only where its file loads
+- install the same browser with every copy of one client version
+
+## [0.62.20] - 2026-12-29
+
+### Fixed
+- keep box-tree evidence for a dialog several buttons open
+
+## [0.62.19] - 2026-12-29
+
+### Fixed
+- retry a page whose renderer was killed instead of waiting out the route deadline
+
+## [0.62.18] - 2026-12-29
+
+### Fixed
+- keep the custom properties a moved panel inherits
+
+## [0.62.17] - 2026-12-29
+
+### Fixed
+- wait for an embedded widget whose spinner is a row of pulsing dots
+
+## [0.62.16] - 2026-12-29
+
+### Fixed
+- report form dropdowns recorded without their options
+- keep an opened menu's own rule out of the page saved at rest
+
+## [0.62.15] - 2026-12-29
+
+### Fixed
+- measure a rotated or scaled frame where it is painted
+
+## [0.62.14] - 2026-12-29
+
+### Fixed
+- load a view again when the source answered with its error page
+- record a disclosure trigger while its panel is open
+- keep one document when a reordered list also swaps an item
+- ignore cleaned-up elements when deriving members
+
+## [0.62.13] - 2026-12-29
+
+### Fixed
+- store responses whose URL segment is longer than a filename
+
+## [0.62.12] - 2026-12-28
+
+### Fixed
+- group late links by work spent, not by number of batches
+
+## [0.62.11] - 2026-12-28
+
+### Changed
+- read runs of HTML text at once instead of one character at a time
+
+## [0.62.10] - 2026-12-28
+
+### Fixed
+- follow script-placed layers between captured widths
+- record the size of a reused popup after its current-page marking moves
+
+## [0.62.9] - 2026-12-28
+
+### Fixed
+- keep a dismissed consent platform's host hidden
+
+## [0.62.8] - 2026-12-28
+
+### Fixed
+- store an image and the renditions served below its URL
+
+## [0.62.7] - 2026-12-28
+
+### Fixed
+- prefer the organization's spelling over an address label
+- do not click a menu button again when a busy page answers late
+
+## [0.62.6] - 2026-12-28
+
+### Fixed
+- keep every image file the source drew at a compared width
+- say when an expired certificate also belongs to another host
+
+## [0.62.5] - 2026-12-28
+
+### Fixed
+- state script-created scroll timelines as CSS so each device keeps its own
+
+## [0.62.4] - 2026-12-28
+
+### Fixed
+- match downloaded media named by an escaped CSS url()
+
+## [0.62.3] - 2026-12-28
+
+### Fixed
+- record the panel that opened when its id is repeated
+
+## [0.62.2] - 2026-12-28
+
+### Changed
+- Share phone-only contact links so their component ships once
+
+## [0.62.1] - 2026-12-28
+
+### Fixed
+- close an in-flow menu the route probe opened so its button is still captured
+
+## [0.62.0] - 2026-12-28
+
+### Added
+- capture stepped flows step by step
+
+## [0.61.20] - 2026-12-28
+
+### Fixed
+- keep an interrupted entrance's marks on the live page
+- show the slide a lazy autoplaying slider was on
+- download images that appear only inside dialogs
+- name a gated page whose site title only starts with its name
+- stop recording gallery slides moved during a scroll as entrances
+- freeze access-gated routes with their captured placeholder
+- replay captured picture crops at observed viewport widths
+
+## [0.61.19] - 2026-12-28
+
+### Fixed
+- keep a font's original bytes when its response is declared as text
+
+## [0.61.18] - 2026-12-28
+
+### Changed
+- Keep the still a scrolled page swaps for a player consistent between capture and reference
+
+## [0.61.17] - 2026-12-28
+
+### Fixed
+- preserve root classes added only on tablet loads
+
+## [0.61.16] - 2026-12-28
+
+### Fixed
+- keep a Google Map's grey style and a Squarespace map's pin
+
+## [0.61.15] - 2026-12-28
+
+### Changed
+- Leave no entrance marks on content whose menu was closed
+- Read consent banners whose text wrapper is display: contents
+
+## [0.61.14] - 2026-12-28
+
+### Fixed
+- keep the width sweep from overriding a restated photo crop
+
+## [0.61.13] - 2026-12-28
+
+### Changed
+- Record the document base of a derived route
+
+### Fixed
+- load a failed page again before reporting a difference
+
+## [0.61.12] - 2026-12-28
+
+### Fixed
+- keep a quirks-mode source in quirks mode in the export
+
+## [0.61.11] - 2026-12-28
+
+### Fixed
+- do not take a section in the pinned header for an anchor landing
+
+## [0.61.10] - 2026-12-28
+
+### Changed
+- Never record a provider login dialog identified after it opened
+
+## [0.61.9] - 2026-12-28
+
+### Changed
+- Manus host: keep the "Made with Manus" badge out of the frozen reference
+
+### Fixed
+- give a shared element the geometry each device learned for it
+- record controls that scroll a row to one of its children
+- record cards a press turns over, and replay them in the export
+- retry pages that evaluate timeouts damaged
+- move a current-page marking set on the menu item, not only on its link
+- repaint from the final layout before a screenshot
+
+## [0.61.8] - 2026-12-28
+
+### Fixed
+- preserve relocated fragments when reconciling device documents
+
+## [0.61.7] - 2026-12-28
+
+### Fixed
+- load a page again when a platform widget did not finish
+
+## [0.61.6] - 2026-12-27
+
+### Fixed
+- load a cell again when nothing plays its entrances
+
+## [0.61.5] - 2026-12-27
+
+### Fixed
+- stop waiting on a page that blocks its own main thread
+
+## [0.61.4] - 2026-12-27
+
+### Fixed
+- ignore the order of independent inline declarations across devices
+- take the baseline as a first visit after the consent reload
+
+## [0.61.3] - 2026-12-27
+
+### Fixed
+- load a page again when nothing plays its entrances
+
+## [0.61.2] - 2026-12-27
+
+### Fixed
+- click a dropdown that moves while it is pressed
+
+## [0.61.1] - 2026-12-27
+
+### Fixed
+- record a popup drawn by a fixed descendant
+- load a page again when it stalled while settling
+
+## [0.61.0] - 2026-12-27
+
+### Added
+- report a missing or moved menu button
+
+## [0.60.21] - 2026-12-27
+
+### Fixed
+- release focus a script set inside an embedded page
+- settle the scroll offset a floating control appears at
+- give every device the same background video rendition
+
+## [0.60.20] - 2026-12-27
+
+### Fixed
+- pair a repeated photo by its role before by its bytes
+
+## [0.60.19] - 2026-12-27
+
+### Fixed
+- let the runtime size an image it has not reached yet
+- keep the styles of a stylesheet a popup loads from another origin
+- keep a captured popup's phone layout in the panel devices share
+
+## [0.60.18] - 2026-12-27
+
+### Fixed
+- keep one page when a device moves an item into its own container
+
+## [0.60.17] - 2026-12-27
+
+### Fixed
+- mount the comments widget before a post is captured
+- clear script focus again before the reference is frozen
+- state each learned width condition once per page
+
+## [0.60.16] - 2026-12-27
+
+### Fixed
+- keep a slide's photo covering a slide that holds its height
+
+## [0.60.15] - 2026-12-27
+
+### Fixed
+- keep every panel of tabs that are links
+- ship fonts only a popup uses
+- keep popup styles the browser cannot read back
+- release focus a script set before measuring
+
+## [0.60.14] - 2026-12-27
+
+### Fixed
+- keep each device’s popup styles to that device
+- settle and score pages with nested scripted motion
+- drop only a malformed custom property, not its stylesheet's projection
+
+## [0.60.13] - 2026-12-27
+
+### Fixed
+- open the shared popup from triggers the probe never reached
+
+## [0.60.12] - 2026-12-27
+
+### Fixed
+- ship an element once when only one capture recorded its entrance
+- recapture profiles missing observed CSS entrances
+
+## [0.60.11] - 2026-12-27
+
+### Fixed
+- keep every answer of an accordion that mounts its panels on click
+
+## [0.60.10] - 2026-12-27
+
+### Fixed
+- load the page again when an embed is still loading
+
+## [0.60.9] - 2026-12-27
+
+### Fixed
+- serialize resource manifest entries in URL order
+
+## [0.60.8] - 2026-12-27
+
+### Fixed
+- record popups whole or report the loss
+
+## [0.60.7] - 2026-12-27
+
+### Fixed
+- accept linked image icons redrawn as Social Icons
+
+## [0.60.6] - 2026-12-27
+
+### Fixed
+- put sliders back after showing placeholder images
+
+## [0.60.5] - 2026-12-26
+
+### Fixed
+- let late routes join a captured singleton's template group
+
+## [0.60.4] - 2026-12-26
+
+### Fixed
+- reconcile device documents that differ only in measured or per-component detail
+
+## [0.60.3] - 2026-12-25
+
+### Fixed
+- leave a control's fade to its class when it hides before the check
+
+## [0.60.2] - 2026-12-25
+
+### Fixed
+- return to the top once more when a page scrolls itself after the sweep
+
+## [0.60.1] - 2026-12-25
+
+### Fixed
+- load a reference view again when a stalled script left it incomplete
+
+## [0.60.0] - 2026-12-25
+
+### Added
+- record where script placed a dropdown against its trigger
+
+### Fixed
+- keep the element a device renders in place of a default one
+- rest a replayed sideways menu where the source page was observed
+- keep each device's own grid spacer when documents are merged
+- reserve one rendition per referenced crop before budget upgrades
+- do not read a declared product's purchase panel as a second product
+
+## [0.59.4] - 2026-12-25
+
+### Fixed
+- dismiss a consent banner that mounts after the reference is measured
+
+## [0.59.3] - 2026-12-25
+
+### Fixed
+- keep a device's classes on elements paired by position
+
+## [0.59.2] - 2026-12-25
+
+### Fixed
+- match captured image URLs across percent-encoding spellings
+
+## [0.59.1] - 2026-12-25
+
+### Fixed
+- leave out scroll writes the stylesheet overrides
+
+## [0.59.0] - 2026-12-25
+
+### Added
+- keep the text of app frames that only show text
+
+## [0.58.30] - 2026-12-25
+
+### Fixed
+- size image text from its own width at every width
+- hold ended entrance animations through the full-page frame
+- state a slide photo's position in left and top alone
+
+## [0.58.29] - 2026-12-25
+
+### Fixed
+- wait for an embedded widget that says it is still loading
+- keep inline transition delays on replayed entrances
+- load a photo Wix has not given a source yet
+
+## [0.58.28] - 2026-12-25
+
+### Fixed
+- leave out the label of a select that is not painted
+
+## [0.58.27] - 2026-12-25
+
+### Fixed
+- keep the box tree when an element that never renders has no computed style
+
+## [0.58.26] - 2026-12-25
+
+### Fixed
+- record a self-hiding floating control as shown, not fading out
+- keep the desktop screen size in full-page screenshots
+- keep a banner photo's focal point at every width
+
+## [0.58.25] - 2026-12-25
+
+### Fixed
+- wait for a self-hiding control by time, not by number of looks
+
+## [0.58.24] - 2026-12-25
+
+### Fixed
+- save a back-to-top button hidden when the source replaces or times it
+
+## [0.58.23] - 2026-12-25
+
+### Fixed
+- keep a menu in the shared slot where the page mounted it
+
+## [0.58.22] - 2026-12-24
+
+### Fixed
+- wait out a page's own reaction to the restored scroll position
+
+## [0.58.21] - 2026-12-24
+
+### Fixed
+- settle late page changes before a source reference is recorded
+
+## [0.58.20] - 2026-12-24
+
+### Fixed
+- keep a phone's floating control when it fades slowly or its document is merged
+
+## [0.58.19] - 2026-12-24
+
+### Fixed
+- repaint a held video whose old frame stays on screen
+- give a slowly rendering copy time to start its entrances
+
+## [0.58.18] - 2026-12-24
+
+### Fixed
+- load a lazy image that appears after the page was scrolled through
+- record floating controls revealed by scroll, and a phone document's own scroll states
+- reveal stored images whose blur fade had not finished
+- do not capture an HTML fragment as a page
+- do not record a scroll-position control as a viewport entrance
+
+## [0.58.17] - 2026-12-24
+
+### Fixed
+- do not request an image the source answers with 404 or 410
+
+## [0.58.16] - 2026-12-24
+
+### Fixed
+- rest off-screen slide controls with their own tabindex
+
+## [0.58.15] - 2026-12-24
+
+### Changed
+- Name the direction of a Wix menu's scroll controls
+
+## [0.58.14] - 2026-12-24
+
+### Fixed
+- keep full-page rasters within what Chromium paints
+- keep script-cropped cover images centred at every width
+- export box-tree evidence for device-selected documents
+
+## [0.58.13] - 2026-12-24
+
+### Fixed
+- wait for a server-rendered page to hydrate before capturing it
+- wait and retry when a host refuses a raster at the lowest density
+- keep the source URL of an image whose download failed
+- export the real picture of a script-loaded SVG <image>
+
+## [0.58.12] - 2026-12-24
+
+### Fixed
+- treat links that differ only in query parameter order as one route
+- freeze the reference with reclosed surfaces faded and like counts hidden
+
+## [0.58.11] - 2026-12-24
+
+### Fixed
+- size a chained crop and fill rendition by the image it delivers
+
+## [0.58.10] - 2026-12-24
+
+### Fixed
+- do not take a re-rendered section's first image as a video poster
+- hold an autoplay video still loading at its first frame
+- stop holding the network wait for requests of a closed web worker
+- keep a background photo container-sized when the runtime rewrites pixels late
+- give derived routes their own hreflang links
+
+## [0.58.9] - 2026-12-24
+
+### Fixed
+- leave post counters out of the frozen reference
+- distrust a menu failure when the same control opened on another page
+
+## [0.58.8] - 2026-12-24
+
+### Fixed
+- carry inline geometry that source scripts write once at load
+- give up density, not the page, when a raster is refused
+
+## [0.58.7] - 2026-12-24
+
+### Fixed
+- let a slow route finish before its deadline
+- show a device whose document was lost the default one
+- abandon a stalled route when its deadline passes between checks
+- capture phone pages too tall for a full-density raster
+- frame the whole width of a phone page left zoomed in
+- keep insertRule styles so script-positioned carousels rest in place
+- recognise a picture by the part of its file that is painted
+- follow a Wix event form's redirect when it starts late
+- keep finished accordion captures and stop the per-item wait that exhausted the budget
+- know an icon glyph by what it paints, not how it is written
+
+## [0.58.6] - 2026-12-24
+
+### Fixed
+- photograph phone pages from the top and rest sliders on slow machines
+
+## [0.58.5] - 2026-12-24
+
+### Fixed
+- rename runtime IDs that derived routes share
+
+## [0.58.4] - 2026-12-24
+
+### Fixed
+- wait for delayed sticky headers after restoring the top scroll pose
+
+## [0.58.3] - 2026-12-24
+
+### Fixed
+- keep scrolled carousels in place in full-page screenshots
+- resolve captured route links in interaction-states.json to local addresses
+- sample live clocks from the controlled time
+
+## [0.58.2] - 2026-12-23
+
+### Fixed
+- refuse directories that are not a liberated copy
+- observe a reference cell again when an image request stalled
+- observe the saved document at widths where the live page rearranges itself
+
+## [0.58.1] - 2026-12-23
+
+### Fixed
+- replay entrances once the page's stylesheets have applied
+- keep the phone layout in full-page screenshots
+
+## [0.58.0] - 2026-12-23
+
+### Added
+- name what holds a reference view's network wait
+
+### Fixed
+- scope a carousel's slide state classes to the widths that set them
+- record entrance startup poses per reference cell
+
+## [0.57.6] - 2026-12-23
+
+### Fixed
+- keep a larger queued image over a smaller captured rendition
+
+## [0.57.5] - 2026-12-23
+
+### Fixed
+- record box-tree evidence for additional device documents
+- count painted glyphs, not the separators between boxes
+
+## [0.57.4] - 2026-12-23
+
+### Fixed
+- show a device-specific section once and keep its expand button working
+
+## [0.57.3] - 2026-12-23
+
+### Fixed
+- rest a copy's self-playing slider on its first slide
+
+## [0.57.2] - 2026-12-23
+
+### Fixed
+- count text the user can scroll into view
+
+## [0.57.1] - 2026-12-23
+
+### Changed
+- reuse source observations of the same frozen capture
+- Export a page once when a phone script wraps shared content
+
+## [0.57.0] - 2026-12-23
+
+### Added
+- record box-tree evidence for opened dialog states
+- measure derived pages offline for box-tree evidence
+
+### Changed
+- Keep phone form labels attached to the right fields
+
+### Fixed
+- name the host a mismatched certificate was issued for
+
+## [0.56.2] - 2026-12-23
+
+### Fixed
+- keep a footer landmark's empty boxes on pages without a box tree
+- keep matching fields and labels together
+- keep src on images pinned for the full-page raster
+
+## [0.56.1] - 2026-12-23
+
+### Fixed
+- keep phone-learned geometry on shared elements when inline styles match or the desktop model has gaps
+- admit route documents ahead of paced subresources
+
+## [0.56.0] - 2026-12-23
+
+### Added
+- map source routes to candidate URLs
+
+### Fixed
+- record shared phone menus on every route
+- match shared chrome after a scroll reset times out
+
+## [0.55.0] - 2026-12-23
+
+### Added
+- time the steps of each source reference view
+- record videos the page plays by itself as evidence
+
+### Fixed
+- rest sliders that mark the current slide with a class
+- sweep pages whose resize work outlasts the constant-geometry probe
+- ship one document when only carousel clones differ
+- accept a tab control in place of a source tab link
+
+## [0.54.12] - 2026-12-23
+
+### Fixed
+- keep addresses a page prints when their files are saved
+- keep box-tree evidence on pages with reconciled device islands
+
+## [0.54.11] - 2026-12-23
+
+### Fixed
+- hold one player state in both device documents when a still becomes a video
+
+## [0.54.10] - 2026-12-23
+
+### Fixed
+- keep a visual iframe's plain frameborder in portable HTML
+
+## [0.54.9] - 2026-12-23
+
+### Fixed
+- wait for a long slideshow to return to the captured slide
+
+## [0.54.8] - 2026-12-23
+
+### Changed
+- capture source unready: source_unready
+
+### Fixed
+- rest autoplaying sliders on their first slide
+
+## [0.54.7] - 2026-12-23
+
+### Fixed
+- keep tab panel entrances when frames arrive late
+
+## [0.54.6] - 2026-12-23
+
+### Fixed
+- observe cells a busy machine failed once more after the browser pass
+- leave files listed in a sitemap out of the page inventory
+
+## [0.54.5] - 2026-12-23
+
+### Changed
+- freeze reference views only at widths each device can show
+- Read text around a hidden line break as one run
+
+### Fixed
+- sweep a body that scrolls instead of the document
+- rest a paged slider on a whole slide at every width
+- do not capture cancelled sort links or identical query variants as routes
+
+## [0.54.4] - 2026-12-23
+
+### Changed
+- text_content counts innerText whitespace created by box boundaries (flex rows, inline siblings)
+- capture reference drift: form_controls
+
+## [0.54.3] - 2026-12-23
+
+### Fixed
+- record a linked route only the source forbids as absent, not failed
+- request the URL spelling the source published, not the + identity key
+
+## [0.54.2] - 2026-12-23
+
+### Fixed
+- back off a route's repeated connection resets
+
+## [0.54.1] - 2026-12-23
+
+### Changed
+- Read a consent action drawn as a bare clickable element
+
+### Fixed
+- retry lost and stale width samples, and report what stays unproven
+
+## [0.54.0] - 2026-12-23
+
+### Added
+- report pages whose main content is a source-hosted frame
+
+### Changed
+- Keep a size only the phone capture learned when documents merge
+
+### Fixed
+- keep the finished pose of script entrances that ran during the scroll sweep
+- export entrances beyond the side of the page as shown
+
+## [0.53.15] - 2026-12-23
+
+### Fixed
+- capture Canva Code codelet content instead of a live iframe
+
+## [0.53.14] - 2026-12-23
+
+### Fixed
+- treat a dialog that hides the page as modal
+- ship only the component around a device-only container twice
+
+## [0.53.13] - 2026-12-23
+
+### Changed
+- Follow a script-sized width where it stops filling its container
+
+## [0.53.12] - 2026-12-23
+
+### Fixed
+- never freeze fallback text for a font the source serves
+- accept a full-page evidence raster only once a repeat capture agrees
+
+## [0.53.11] - 2026-12-23
+
+### Fixed
+- release reference pins of files evicted for the export budget
+
+## [0.53.10] - 2026-12-23
+
+### Fixed
+- preserve observed file input associations
+
+## [0.53.9] - 2026-12-23
+
+### Fixed
+- read a finished rendering before calling it a middle layout
+
+## [0.53.8] - 2026-12-22
+
+### Fixed
+- serve a CSS reference to an over-limit original from its largest rendition
+- ship only the component a device moves to another parent twice
+
+## [0.53.7] - 2026-12-22
+
+### Fixed
+- keep a script-fitted text size only at the widths where the script shrank the text
+
+## [0.53.6] - 2026-12-22
+
+### Changed
+- Keep the correct product ID on Buy buttons when reusing page layouts
+
+### Fixed
+- capture menus opened by an icon-only element, on deeply nested pages too
+- spend the frontier grouping budget on grouping, not on page renders
+- retain member Product JSON-LD
+- ignore fully transparent images
+- replay a dialog opened from a controlled menu
+- ship one document when every width range reconciles
+
+## [0.53.5] - 2026-12-22
+
+### Changed
+- Keep canonical aliases found after browser capture
+
+### Fixed
+- keep phone stylesheets in source order when documents collapse
+
+## [0.53.4] - 2026-12-22
+
+### Changed
+- Capture the pane revealed when two tabs swap visibility
+
+### Fixed
+- preserve collection rows as fragments
+- keep cloned elements from carrying an original's learned geometry
+
+## [0.53.3] - 2026-12-22
+
+### Fixed
+- export script-wrapped text as ordinary wrapping
+
+## [0.53.2] - 2026-12-22
+
+### Fixed
+- hold CSS transitions off during the full-page raster
+- keep the visible pose of an entrance the source cancelled before it started
+
+## [0.53.1] - 2026-12-22
+
+### Fixed
+- derive from the documents the deferral already verified
+
+## [0.53.0] - 2026-12-22
+
+### Added
+- report external origins named in page scripts
+
+### Changed
+- request each internal route once per comparison
+
+### Fixed
+- do not claim site navigation controls as list filters
+
+## [0.52.10] - 2026-12-22
+
+### Fixed
+- resolve the paging-only /search listing to the blog index
+
+## [0.52.9] - 2026-12-22
+
+### Fixed
+- export script-computed geometry that follows the viewport
+
+## [0.52.8] - 2026-12-22
+
+### Fixed
+- capture an off-canvas menu whose opener was probed as a route control
+- open captured modals from same-page links that name them
+
+## [0.52.7] - 2026-12-22
+
+### Fixed
+- name a card by its title link, not the SKU line beside it
+
+## [0.52.6] - 2026-12-22
+
+### Fixed
+- emit custom-property models only over the widths they reproduce
+
+## [0.52.5] - 2026-12-22
+
+### Changed
+- attribute source document loads and reuse them for reference observation
+
+## [0.52.4] - 2026-12-22
+
+### Changed
+- Template clusters: keep per-load script tokens out of the cluster key
+
+## [0.52.3] - 2026-12-21
+
+### Fixed
+- capture only the site inside a device-preview harness
+- block service workers in every source browser context
+
+## [0.52.2] - 2026-12-21
+
+### Fixed
+- count inline SVG artwork in the widest-image measure
+
+## [0.52.1] - 2026-12-21
+
+### Changed
+- Canva adapter: remove viewer footer chrome and report/privacy dialogs
+- localize verified non-image media over the raster byte ceilings
+
+### Fixed
+- apply source cleanup policy to HTTP-acquired fallback documents
+- drop the ?m=1 phone-rendition marker from the phone document's own links
+- resolve relative media in interaction-state HTML against the route URL
+
+## [0.52.0] - 2026-12-21
+
+### Added
+- add Tilda adapter: strip free-plan label, drop default favicon, repair stale-alias menu links
+
+### Changed
+- follow a script redirect from a content-less entry page
+
+### Fixed
+- remove "Powered by GoDaddy Airo" footer attribution
+
+## [0.51.43] - 2026-12-21
+
+### Fixed
+- retry frozen source evidence once when a cold source document times out
+
+## [0.51.42] - 2026-12-21
+
+### Fixed
+- skip routes proven not to be HTML documents
+
+## [0.51.41] - 2026-12-21
+
+### Fixed
+- finish finite animations before admission
+
+## [0.51.40] - 2026-12-21
+
+### Fixed
+- pair components whose ids are generated afresh per render
+- never reissue a node ID within one document
+- hold videos before reference admission settles
+
+## [0.51.39] - 2026-12-21
+
+### Changed
+- Fix Dependabot alerts in cross-spawn, proxy-addr, vite
+
+### Fixed
+- ignore shared inline styles in the native cascade guard
+
+## [0.51.38] - 2026-12-21
+
+### Fixed
+- keep inferred slideshow roots inside one page landmark
+- probe router-driven fragment anchors that name no element as route navigation
+
+## [0.51.37] - 2026-12-21
+
+### Fixed
+- capture each tag and category archive once
+
+## [0.51.36] - 2026-12-21
+
+### Fixed
+- collapse responsive documents with reordered siblings
+
+## [0.51.35] - 2026-12-21
+
+### Fixed
+- keep unselected captured tab panels hidden
+
+## [0.51.34] - 2026-12-21
+
+### Fixed
+- remove Naver's account and runtime chrome during capture
+
+## [0.51.33] - 2026-12-21
+
+### Changed
+- Template clusters: ignore leftover Modernizr test styles in cluster keys
+- Naver Blog: capture each page's framed document, not the frameset shell
+- treat ?m=0 (desktop form) as the bare route
+- Treat ORB-blocked 4xx images as settled source breakage
+- Google Sites: keep interaction selectors unescaped
+- Scope a folder entry that robots.txt closes to its own folder
+- Record the side gap of a centred inset consent panel
+- reuse observed anchor targets across reference cells
+
+### Fixed
+- probe router-driven nav anchors with an empty href as route navigation
+- declare feed posts as dated posts in the content index
+- read font faces from cross-origin sheets
+- capture header views that replace the main content in place
+- keep the representative's image on its shared listing card in derived members
+- fetch server-verified members the deferral does not hold
+- keep <noscript> unrendered in the full-page raster of a scripted page
+- treat a debounced resize relayout as layout, not script motion
+
+## [0.51.32] - 2026-12-21
+
+### Fixed
+- keep the video player's resting play button instead of the native control bar
+- carry viewport-sized background fill crops as the original's whole frame
+- read innerText in the rest pose so exit animations cannot flip textChars
+
+## [0.51.31] - 2026-12-20
+
+### Fixed
+- preserve the load pose of reparented scroll headers
+
+## [0.51.30] - 2026-12-20
+
+### Changed
+- ship a component once when each viewport serves its own image file or line breaks
+
+## [0.51.29] - 2026-12-20
+
+### Changed
+- store blob: object-URL images as durable resources
+
+## [0.51.28] - 2026-12-20
+
+### Changed
+- Hold website/ to the export budget after every writer, including queued media
+
+## [0.51.27] - 2026-12-20
+
+### Fixed
+- mark script-added classes as runtime state whether they land before or after the initial snapshot
+
+## [0.51.26] - 2026-12-20
+
+### Fixed
+- decode CSS URL escapes before asset resolution
+
+## [0.51.25] - 2026-12-20
+
+### Fixed
+- settle viewport restores before serializing documents
+
+## [0.51.24] - 2026-12-20
+
+### Fixed
+- replay Wix CSS viewport entrances missed by the scroll sweep
+
+## [0.51.23] - 2026-12-20
+
+### Changed
+- commerce-catalog: drop the declared site name from JSON-LD product names
+
+## [0.51.22] - 2026-12-20
+
+### Fixed
+- preserve the content index when template clusters are disabled
+
+## [0.51.21] - 2026-12-19
+
+### Fixed
+- preserve responsive tabs in full-page screenshots
+
+## [0.51.20] - 2026-12-19
+
+### Fixed
+- keep full-page raster images at the visitor's size
+
+## [0.51.19] - 2026-12-19
+
+### Fixed
+- keep srcset candidates distinct when they share one portable file
+
+## [0.51.18] - 2026-12-18
+
+### Fixed
+- exclude unpainted text in closed details
+
+## [0.51.17] - 2026-12-17
+
+### Fixed
+- freeze a surface the page opens after the initial pose closed, as export keeps it
+
+## [0.51.16] - 2026-12-17
+
+### Fixed
+- settle pending load timeouts before marking initial fixed-element classes
+
+## [0.51.15] - 2026-12-17
+
+### Fixed
+- leave inert template content out of the box-tree walk
+
+## [0.51.14] - 2026-12-17
+
+### Changed
+- Carry shadow-stylesheet layout around slotted interactive content
+
+### Fixed
+- let settleDocument ignore streamed resource-hint links
+- count only rendered close controls as overlay evidence
+- guard telemetry route abort/fallback against already-handled routes
+
+## [0.51.13] - 2026-12-17
+
+### Fixed
+- disambiguate surplus folded-image matches by size
+
+## [0.51.12] - 2026-12-16
+
+### Fixed
+- preserve navigation in captured collections
+
+## [0.51.11] - 2026-12-15
+
+### Fixed
+- preserve word boundaries around input labels
+
+## [0.51.10] - 2026-12-15
+
+### Fixed
+- count painted button input labels
+
+## [0.51.9] - 2026-12-12
+
+### Fixed
+- measure image geometry as the box its cropping frames paint
+- keep an @font-face whose sources all fail declared and failing
+
+## [0.51.8] - 2026-12-11
+
+### Fixed
+- pair a renamed rendition by perceptual proximity
+
+## [0.51.7] - 2026-12-11
+
+### Changed
+- keep page links and metadata when a same-URL video source dangles
+
+## [0.51.6] - 2026-12-11
+
+### Fixed
+- exclude zero-width format characters from visible text counts
+
+## [0.51.5] - 2026-12-11
+
+### Fixed
+- decode numeric character references in feeds
+- keep phone documents delivered by a query-only redirect
+
+## [0.51.4] - 2026-12-10
+
+### Fixed
+- prove CORS-blocked fonts whose status arrives after the failure
+
+## [0.51.3] - 2026-12-10
+
+### Changed
+- treat font faces whose sources all 4xx as a source limit
+
 ## [0.51.2] - 2026-12-09
 
 ### Fixed

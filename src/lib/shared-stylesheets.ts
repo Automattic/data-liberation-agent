@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import * as cheerio from 'cheerio';
+import { cssUrlTokens } from './css-url-escapes.js';
 import { escapeHtmlAttr } from './html-escape.js';
 import { preparePortableReplacements } from './portable-references.js';
 
@@ -128,12 +129,10 @@ function cssReferenceReason( css: string ): StyleHoistReason | undefined {
 	// Current limitation: @import remains inline because it has stylesheet-relative
 	// semantics even when its first URL is absolute.
 	if ( /@import\b/i.test( css ) ) return 'css_import';
-	const urlPattern = /url\(\s*([^)]*?)\s*\)/gi;
 	let foundUrl = false;
-	let match: RegExpExecArray | null;
-	while ( ( match = urlPattern.exec( css ) ) !== null ) {
+	for ( const token of cssUrlTokens( css ) ) {
 		foundUrl = true;
-		const reference = match[ 1 ].trim().replace( /^(?:["'])|(?:["'])$/g, '' );
+		const reference = token.url.trim();
 		if ( reference === '' ) return 'empty_css_url';
 		// Root, data, and absolute URLs retain their meaning at the new CSS path.
 		// A fragment resolves against the stylesheet itself, not the document, after a move.

@@ -3,6 +3,9 @@ import { join } from 'node:path';
 import { createSourcePage, launchChromium, sourceContextOptions } from './browser-kit/browser-kit.js';
 import { captureSourceBehavior } from './screenshot/behavior-capture.js';
 import { modelSourceBehavior, timeDependentTargets } from './behavior-model.js';
+import { withTimeout } from './concurrency.js';
+import { orElse } from './failure-class.js';
+import { sourceRequestContext } from './source-request-governor.js';
 import { learnMotion, type LearnedMotion } from './learned-motion.js';
 import { promoteLearnedMotion, type LearnedPromotion } from './learned-motion-promotion.js';
 import { SOURCE_BEHAVIOR_REPORT_SCHEMA } from './diagnostics/schemas.js';
@@ -11,10 +14,19 @@ const FIRST_TIME = { at: '2031-02-03T04:17:00Z', timezone: 'UTC' };
 const SECOND_TIME = { at: '2032-08-14T19:43:00Z', timezone: 'Europe/Berlin' };
 
 /**
+ * Longer than any observation that still makes progress: 30s to load, 15s to
+ * settle and eight click replays. A page that blocks its own main thread (a
+ * synchronous request the server never answers) leaves its evaluates pending
+ * forever, and Playwright gives those no timeout.
+ */
+const OBSERVATION_TIMEOUT_MS = 240_000;
+const CLOSE_TIMEOUT_MS = 10_000;
+
+/**
  * Learn diagnosed behavior from the source itself (bounded site-wide browser
  * budget), then promote it only if the staged portable site reproduces it.
  */
-export async function discoverCapturedBehavior( directory: string ): Promise< void > {
+export async function discoverCapturedBehavior( directory: string, observationTimeoutMs = OBSERVATION_TIMEOUT_MS ): Promise< void > {
 	const path = join( directory, 'source-interactivity.json' );
 	if ( ! existsSync( path ) ) return;
 	const source = JSON.parse( readFileSync( path, 'utf8' ) ) as { pages?: Array< { url: string; status: string } > };
@@ -31,13 +43,15 @@ export async function discoverCapturedBehavior( directory: string ): Promise< vo
 			const open = async ( timezoneId: string ) => createSourcePage( browser, { ...await sourceContextOptions( browser, url ), timezoneId, viewport: { width: 1440, height: 900 } } );
 			const page = await open( FIRST_TIME.timezone );
 			const counterfactualPage = await open( SECOND_TIME.timezone );
+			const loads = sourceRequestContext.getStore()?.documentLoads;
+			for ( const purpose of [ 'behavior', 'behavior-counterfactual' ] ) loads?.record( 'loads', purpose, url );
 			try {
 				// A second controlled date and timezone separates time-derived text from editorial text.
 				// Each page owns its context and clock, so the two observations run together.
-				const [ evidence, counterfactual ] = await Promise.all( [
+				const [ evidence, counterfactual ] = await withTimeout( Promise.all( [
 					captureSourceBehavior( page, url, { fixedTime: FIRST_TIME.at } ),
 					captureSourceBehavior( counterfactualPage, url, { fixedTime: SECOND_TIME.at, maxClicks: 0 } ),
-				] );
+				] ), observationTimeoutMs, 'behavior observation' );
 				const motion = learnMotion( evidence, counterfactual );
 				learned.push( { url, learned: motion } );
 				observations.push( {
@@ -47,7 +61,8 @@ export async function discoverCapturedBehavior( directory: string ): Promise< vo
 			} catch ( error ) {
 				failures.push( { url, error: error instanceof Error ? error.message : String( error ) } );
 			} finally {
-				await Promise.all( [ page.close(), counterfactualPage.close() ] );
+				// The browser itself closes below, so a page that will not close must not hold the capture.
+				await withTimeout( Promise.all( [ page.close(), counterfactualPage.close() ] ), CLOSE_TIMEOUT_MS, 'behavior page close' ).catch( orElse( undefined ) );
 			}
 		}
 		if ( learned.length ) {

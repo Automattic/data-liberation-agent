@@ -6,7 +6,9 @@
  * at a segment boundary, then admits routes while concurrency, memory, the
  * time budget and the deadlines allow. A route whose server response already
  * proved it missing (404/410) is recorded absent at admission, as link
- * inspection records an absent link, and starts no browser work.
+ * inspection records an absent link, and starts no browser work. Once nothing
+ * is left to run, a route that only evaluate timeouts failed is captured once
+ * more, alone.
  */
 import { logCaptureMemory } from '../capture-memory.js';
 import { orElse } from '../failure-class.js';
@@ -109,7 +111,7 @@ async function poolTurn( run: CaptureRun, pool: RoutePool ): Promise< boolean > 
 	const ramped = run.admission.ramped();
 	if ( ramped && pool.cursor < urls.length ) progress.add( ramped );
 	if ( pool.waitingForDeferral && pool.cursor < urls.length && ! routeBudget?.closed() && ! deadlines.stalled ) progress.add( pool.waitingForDeferral );
-	if ( ! progress.size ) return false;
+	if ( ! progress.size ) return retryTimedOutRoute( run, pool );
 	if ( ! routeBudget ) await Promise.race( progress );
 	else {
 		await routeBudget.wait( progress );
@@ -193,6 +195,23 @@ async function admitRoutes( run: CaptureRun, pool: RoutePool ): Promise< void > 
 		if ( pool.cursor > 0 ) await run.site.sharedChrome.ensure();
 		startRoute( run, pool, urls[ pool.cursor++ ] );
 	}
+}
+
+/** Capture one timed-out route again on the idle pool, inside the run's budget; false when none may start. */
+function retryTimedOutRoute( run: CaptureRun, pool: RoutePool ): boolean {
+	const { tally, lifecycle, inventory } = run;
+	const [ url ] = tally.timedOutRoutes;
+	if ( url === undefined || lifecycle.stopping() || lifecycle.deadlines.stalled || run.config.source.governors?.forOrigin( url ).blockedClient
+		|| ( inventory.routeBudget && ! inventory.routeBudget.admits( url, 1 ) ) ) return false;
+	tally.timedOutRoutes.delete( url );
+	tally.retriedRoutes.add( url );
+	// This attempt decides the route's outcome, so the first one no longer counts.
+	tally.failedRoutes.delete( url );
+	void run.artifacts.manifest.dropFailures( url );
+	tally.completed--;
+	sendLog( run.config.run.server, `[retry] ${ url } failed on evaluate timeouts only; capturing it once more with nothing else running` );
+	startRoute( run, pool, url );
+	return true;
 }
 
 function startRoute( run: CaptureRun, pool: RoutePool, url: string ): void {

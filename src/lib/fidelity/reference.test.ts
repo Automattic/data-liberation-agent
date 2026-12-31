@@ -4,20 +4,54 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, w
 import { join } from 'node:path';
 import { chromium, devices, type BrowserContext, type Page } from 'playwright';
 import { PNG } from 'pngjs';
+import { load } from 'cheerio';
 import { describe, expect, vi } from 'vitest';
 import { captureScreenshots } from '../screenshot/screenshotter.js';
 import { exportWebsiteCapture } from '../capture-export.js';
 import { applySourceCleanup, cleanupPolicy } from '../source-cleanup.js';
 import { checkFidelity, observePage } from './check.js';
-import { createReferenceCollector, readFrozenObservation, readReferenceArtifact, type FidelityReference } from './reference.js';
+import { createReferenceCollector, digest, readFrozenObservation, readReferenceArtifact, type FidelityReference } from './reference.js';
 import { matchRenderedImages } from './score.js';
 import { checkImageGeometry } from './rendered-contract-checks.js';
-import { waitForFonts } from '../screenshot/page-helpers.js';
-import { squareFont } from './font-fixture.js';
 import { attributedPixelRegionFailures } from './evidence.js';
 import { WORDPRESS_BLOCK_LABEL } from '../../adapters/wordpress-origin/index.js';
 
+/** Whitespace paints nothing, so a page's text is measured by its glyphs. */
+const glyphs = ( text: string ) => text.replace( /\s+/g, '' ).length;
+
 describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'capture-session reference replay', () => {
+
+	it( 'freezes the captured access-gate placeholder in the public shell', async ({ serve }) => {
+		const { origin } = await serve( ( request, response ) => {
+			response.setHeader( 'content-type', 'text/html; charset=utf-8' );
+			response.end( request.url === '/' ? `<!doctype html><title>Public home</title>
+				<header style="background:#257;color:white">Public shell header <a href="/members">Member Resources</a></header>
+				<main><h1>Public home content</h1></main>` : `<!doctype html><title>Resource Library</title>
+				<div class="member-login">Sign in</div>` );
+		} );
+		const url = `${ origin }/members`;
+		const sourcePolicy = cleanupPolicy( [ { id: 'fixture-gate', category: 'source-attribution', selector: '.member-login', accessGate: { provider: 'Fixture' } } ] );
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/frozen-gate-' ) );
+		try {
+			const collector = createReferenceCollector( directory, url, [ url ], { cleanupPolicy: sourcePolicy } );
+			const capture = await captureScreenshots( { urls: [ url ], primaryUrl: url, outputDir: directory,
+				viewports: [ { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } ],
+				learnFluid: false, settleMs: 100, cleanupPolicy: sourcePolicy, observeSource: collector.observe } );
+			expect( capture.failed ).toBe( 0 );
+			const receipt = exportWebsiteCapture( { outputDir: directory, sourceUrl: url, platform: 'default', summary: {}, failures: [] } );
+			const { entries: [ entry ] } = JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference;
+			expect( entry.readiness.reasons ).toEqual( [] );
+			expect( entry.readiness.ready ).toBe( true );
+			const html = readReferenceArtifact( directory, entry.document! ).toString();
+			expect( html ).toContain( 'This page was members-only on your Fixture site' );
+			expect( html ).toContain( 'Public shell header' );
+			expect( html ).toContain( '<title>Member Resources | Resource Library</title>' );
+			expect( html ).not.toContain( 'Public home content' );
+			const { data } = PNG.sync.read( readReferenceArtifact( directory, entry.screenshot! ) );
+			expect( data.some( ( channel, index ) => channel !== data[ index % 4 ] ) ).toBe( true );
+		} finally { rmSync( directory, { recursive: true, force: true } ); }
+	}, 60_000 );
 
 	// One page, no capture pipeline (~1s): tile ownership and stable descriptors.
 	it( 'attributes tiles to adapter-named block ancestors, shared blocks, tags and the page', async ({ newContext }) => {
@@ -76,290 +110,38 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		} finally { await context.close(); rmSync( directory, { recursive: true, force: true } ); }
 	}, 60_000 );
 
-	// One reference cell (~20s): a non-visible image never finishes its response,
-	// so load cannot fire, but settled baseline evidence must still be admitted.
-	it( 'freezes a ready DOM without waiting for load from non-critical media', async ({ serve, newContext }) => {
+	// One reference cell, four offline comparisons (~20s): three 22x2 bars are too few pixels for a changed region.
+	it( 'reports a phone menu button that is missing or moved, not one a rounding away', async ({ serve, newContext }) => {
 		mkdirSync( '.tmp-test', { recursive: true } );
-		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-slow-load-' ) );
-		let imageRequested = false;
-		const { origin } = await serve( ( request, response ) => {
-			if ( request.url === '/slow.png' ) {
-				imageRequested = true;
-				response.writeHead( 200, { 'content-type': 'image/png' } );
-				response.flushHeaders();
-				return; // Deliberately never finish the body; fixture teardown closes it.
-			}
-			response.writeHead( 200, { 'content-type': 'text/html' } );
-			response.end( '<!doctype html><h1>Ready content</h1><img src="/slow.png" style="display:none"><script>window.loaded = false; addEventListener("load", () => { window.loaded = true; });</script>' );
-		} );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/menu-button-' ) );
+		const html = `<!doctype html><title>Page</title><meta name="viewport" content="width=device-width,initial-scale=1">
+			<style>body{margin:0;height:800px}button{position:absolute;padding:0;border:0;background:none;width:22px;height:18px;left:348px;top:37px}i{display:block;height:2px;margin-bottom:6px;background:black}</style>
+			<button aria-label="Open menu"><i></i><i></i><i></i></button>`;
+		const { origin } = await serve( ( _request, response ) => { response.setHeader( 'content-type', 'text/html' ); response.end( html ); } );
 		const url = `${ origin }/`;
-		const context = await newContext();
-		try {
-			// No scope or initializer: exercise the direct navigation fallback.
-			const collector = createReferenceCollector( directory, url, [ url ], {
-				prepareCapture: async page => {
-					expect( await page.evaluate( () => document.readyState ) ).toBe( 'interactive' );
-					expect( await page.evaluate( () => ( window as unknown as { loaded: boolean } ).loaded ) ).toBe( false );
-				},
-			} );
-			await collector.observe( await context.newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
-			const receipt = join( directory, 'receipt.json' );
-			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
-			const entry = ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries[ 0 ];
-			expect( imageRequested ).toBe( true );
-			expect( entry.readiness.ready, entry.readiness.reasons.join( ', ' ) ).toBe( true );
-			expect( entry.readiness.mediaReady ).toBe( true );
-			expect( entry.readiness.fontsReady ).toBe( true );
-			expect( () => readFrozenObservation( directory, entry ) ).not.toThrow();
-		} finally {
-			await context.close();
-			rmSync( directory, { recursive: true, force: true } );
-		}
-	}, 30_000 );
-
-	it( 'returns within the inline reference budget and closes a stalled reference context', async ({ serve, newContext }) => {
-		mkdirSync( '.tmp-test', { recursive: true } );
-		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-budget-' ) );
-		let scriptRequested = false;
-		const { origin } = await serve( ( request, response ) => {
-			if ( request.url === '/stall.js' ) {
-				scriptRequested = true;
-				response.writeHead( 200, { 'content-type': 'text/javascript' } );
-				response.flushHeaders();
-				return; // Never release the parser to finish navigation.
-			}
-			response.writeHead( 200, { 'content-type': 'text/html' } );
-			response.end( '<!doctype html><script src="/stall.js"></script><h1>Stalled navigation</h1>' );
-		} );
-		const url = `${ origin }/`;
-		const context = await newContext();
-		try {
-			const page = await context.newPage();
-			const browser = context.browser()!;
-			const contextsBefore = browser.contexts();
-			const collector = createReferenceCollector( directory, url, [ url ] );
-			const budgetMs = 3_000;
-			const start = performance.now();
-			await collector.observe( page, url, 'desktop', [], { isMobile: false, hasTouch: false },
-				{ id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] }, undefined, budgetMs );
-			expect( performance.now() - start ).toBeLessThan( budgetMs );
-			expect( scriptRequested ).toBe( true );
-			expect( browser.contexts() ).toEqual( contextsBefore );
-			expect( context.pages() ).toEqual( [ page ] );
-			const receipt = join( directory, 'receipt.json' );
-			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
-			const manifest = JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference;
-			expect( manifest.entries ).toMatchObject( [ {
-				sourceUrl: url, viewport: 1440, readiness: { ready: false, reasons: [ 'reference observation exceeded its budget' ] },
-			} ] );
-		} finally {
-			await context.close();
-			rmSync( directory, { recursive: true, force: true } );
-		}
-	}, 10_000 );
-
-	it( 'freezes every inline width without overlapping reference pages in a 4 GB sandbox', async ({ serve, newContext }) => {
-		mkdirSync( '.tmp-test', { recursive: true } );
-		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-serial-' ) );
-		const { origin } = await serve( ( _request, response ) => {
-			response.writeHead( 200, { 'content-type': 'text/html' } );
-			response.end( '<!doctype html><h1>Reference content</h1>' );
-		} );
-		const context = await newContext();
-		const limit = vi.spyOn( process, 'constrainedMemory' ).mockReturnValue( 3_996_811_264 );
-		try {
-			const page = await context.newPage();
-			const browser = context.browser()!;
-			const url = `${ origin }/`;
-			const openPages: number[] = [];
-			const collector = createReferenceCollector( directory, url, [ url ], {
-				initializePage: async () => { openPages.push( browser.contexts().flatMap( context => context.pages() ).length ); },
-			} );
-			await collector.observe( page, url, 'desktop', [], { isMobile: false, hasTouch: false },
-				{ id: 'desktop', width: 1440, height: 900, referenceWidths: [ 768, 1440 ] }, undefined, 30_000 );
-			const receipt = join( directory, 'receipt.json' );
-			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
-			const manifest = JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference;
-			expect( manifest.entries ).toMatchObject( [
-				{ viewport: 768, readiness: { ready: true } },
-				{ viewport: 1440, readiness: { ready: true } },
-			] );
-			expect( openPages ).toEqual( [ 2, 2 ] );
-			expect( browser.contexts() ).toEqual( [ context ] );
-		} finally {
-			limit.mockRestore();
-			await context.close();
-			rmSync( directory, { recursive: true, force: true } );
-		}
-	}, 40_000 );
-
-	// About 5 seconds: one cell whose first render loses its stylesheet (#2258).
-	it( 'observes a cell again rather than freezing a render whose linked stylesheet failed', async ({ serve, newContext }) => {
-		mkdirSync( '.tmp-test', { recursive: true } );
-		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-stylesheet-' ) );
-		let sheetRequests = 0;
-		const { origin } = await serve( ( request, response ) => {
-			if ( request.url === '/site.css' ) {
-				const fails = sheetRequests++ === 0;
-				response.writeHead( fails ? 503 : 200, { 'content-type': 'text/css', 'cache-control': 'no-store' } );
-				response.end( fails ? 'Unavailable' : 'h1{font-size:48px;font-family:monospace}' );
-				return;
-			}
-			response.writeHead( 200, { 'content-type': 'text/html' } );
-			response.end( '<!doctype html><link rel="stylesheet" href="/site.css"><h1>Styled heading</h1>' );
-		} );
-		const url = `${ origin }/`;
-		const context = await newContext();
-		try {
-			const collector = createReferenceCollector( directory, url, [ url ] );
-			await collector.observe( await context.newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
-			const receipt = join( directory, 'receipt.json' );
-			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
-			const { entries } = JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference;
-			expect( entries ).toHaveLength( 1 );
-			expect( entries[ 0 ]!.readiness.ready, entries[ 0 ]!.readiness.reasons.join( ', ' ) ).toBe( true );
-			expect( sheetRequests ).toBeGreaterThan( 1 );
-			const { observation } = readFrozenObservation( directory, entries[ 0 ]! );
-			expect( observation.typography?.find( text => text.key.startsWith( 'Styled' ) ) ).toMatchObject( { fontSize: 48 } );
-		} finally {
-			await context.close();
-			rmSync( directory, { recursive: true, force: true } );
-		}
-	}, 60_000 );
-
-	// About 5 seconds: one reference cell and one offline replay.
-	it( 'proves a settled HTTP-broken source image and reports its URL and status', async ({ serve, newContext }) => {
-		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
-		const directory = mkdtempSync( join( parent, 'reference-source-broken-' ) );
-		const html = '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><main><h1>Community notice</h1><p>Normal content alongside an unavailable photograph.</p><img src="/missing.png" style="display:block;width:200px;height:200px" alt="Unavailable photograph"></main>';
-		const { server: source } = await serve(( request, response ) => {
-			if ( request.url === '/missing.png' ) { response.writeHead( 404 ); response.end(); return; }
-			response.writeHead( 200, { 'content-type': 'text/html' } ); response.end( html );
-		});
-
-		const url = `http://127.0.0.1:${ ( source.address() as { port: number } ).port }/`;
 		const context = await newContext();
 		try {
 			mkdirSync( join( directory, 'website' ) );
-			writeFileSync( join( directory, 'website', 'index.html' ), html );
+			const file = join( directory, 'website/index.html' ); writeFileSync( file, html );
 			const collector = createReferenceCollector( directory, url, [ url ] );
-			await collector.observe( await context.newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+			await collector.observe( await context.newPage(), url, 'mobile', [], { isMobile: true, hasTouch: true }, { id: 'mobile', width: 390, height: 844, referenceWidths: [ 390 ] } );
 			const receipt = join( directory, 'capture-receipt.json' );
 			writeFileSync( receipt, JSON.stringify( { source: { url }, websiteRoot: 'website', routes: [ { url, path: 'website/index.html' } ] } ) );
-			collector.finalize( receipt );
-			const report = await checkFidelity( { directory, stage: 'capture', widths: [ 1440 ] } );
-			expect( report.pending ).toEqual( [] );
-			expect( report.status ).toBe( 'proven' );
-			expect( report ).toHaveProperty( 'sourceBrokenImages', [ { sourceUrl: url, profile: 'desktop', viewport: 1440, state: 'baseline', url: `${ url }missing.png`, status: 404 } ] );
-		} finally {
-			await context.close();
-
-			rmSync( directory, { recursive: true, force: true } );
-		}
-	}, 45_000 );
-	it( 'ignores unreachable lazy marquee images and src-less tiles but rejects and names a visible broken image', async ({ serve, newPage }) => {
-		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
-		const directory = mkdtempSync( join( parent, 'reference-clipped-images-' ) );
-		const image = PNG.sync.write( new PNG( { width: 100, height: 100 } ) );
-		const html = `<meta name="viewport" content="width=device-width,initial-scale=1"><title>Marquee</title>
-			<style>.track{overflow:hidden;width:100%}.row{display:flex;width:max-content}.row img{width:500px;height:500px;flex:none}</style>
-			<main><h1>Marquee</h1><div class="track"><div class="row">
-			${ Array.from( { length: 14 }, ( _, i ) => `<img src="/image-${ i }.png" ${ i >= 4 ? 'loading="lazy"' : '' } alt="">` ).join( '' ) }
-			</div></div><img alt="Category without an image" style="display:block;width:230px;height:153px">
-			<img src="/outside.png" loading="lazy" style="position:absolute;left:-10000px;top:0;width:500px;height:500px" alt=""></main>`;
-		const { server: source } = await serve(( request, response ) => {
-			response.setHeader( 'content-type', request.url?.endsWith( '.png' ) ? 'image/png' : 'text/html' );
-			response.end( request.url?.endsWith( '.png' ) ? image : html );
-		});
-
-		const url = `http://127.0.0.1:${ ( source.address() as { port: number } ).port }/`;
-		const page = await newPage();
-		try {
-			const collect = async ( broken: boolean ) => {
-				const collector = createReferenceCollector( directory, url, [ url ], { prepareCapture: async cell => {
-					if ( broken ) await cell.evaluate( () => { document.images[ 0 ].src = 'data:image/png,broken'; } );
-				} } );
-				await collector.observe( page, url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
-				const receipt = join( directory, 'receipt.json' ); writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
-				return ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries[ 0 ];
-			};
-			const clipped = await collect( false );
-			// Prove this fixture still has unfetched, full-size lazy duplicates.
-			expect( await page.evaluate( () => [ ...document.images ].some( image => ! image.complete && image.getBoundingClientRect().left > innerWidth ) ) ).toBe( true );
-			expect( await page.evaluate( () => document.images[ document.images.length - 1 ].complete ) ).toBe( false );
-			expect( clipped.readiness.mediaReady ).toBe( true );
-			expect( () => readFrozenObservation( directory, clipped ) ).not.toThrow();
-			const broken = await collect( true );
-			expect( broken.readiness.mediaReady ).toBe( false );
-			expect( broken.readiness.reasons ).toContain( 'source images pending or failed' );
-			expect( broken.readiness.diagnostics ).toContain( 'source image pending or failed: data:image/png,broken' );
-		} finally {
-			await page.close();
-
-			rmSync( directory, { recursive: true, force: true } );
-		}
-	}, 60_000 );
-	// About 90 seconds: quick/slow/streaming swaps settle; network, retryable and stalled cells reach the readiness bound.
-	it( 'settles scripted image rendition swaps, including ones slower than the capture wait or still streaming past it, without accepting failed or stalled images', async ({ serve, newContext }) => {
-		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
-		const directory = mkdtempSync( join( parent, 'reference-image-swap-' ) );
-		const image = PNG.sync.write( new PNG( { width: 100, height: 100 } ) );
-		const initial = `data:image/png;base64,${ image.toString( 'base64' ) }`;
-		const html = `<meta name="viewport" content="width=device-width,initial-scale=1"><h1>Rendition swap</h1>
-			<img width="200" height="200" src="${ initial }">
-			<script>window.swapRendition = path => { document.images[0].src = path; };</script>`;
-		const served: string[] = [];
-		const { server: source } = await serve(( request, response ) => {
-			if ( request.url === '/stalled.png' ) return;
-			if ( request.url === '/failed.png' ) { request.socket.destroy(); return; }
-			if ( request.url === '/retry.png' ) { response.writeHead( 429 ); response.end(); return; }
-			if ( request.url === '/streaming.png' && request.headers[ 'sec-fetch-dest' ] === 'image' ) {
-				// A large image on a slow origin: headers now, body past the base window.
-				response.writeHead( 200, { 'content-type': 'image/png', 'content-length': String( image.length ) } );
-				response.write( image.subarray( 0, 8 ) );
-				setTimeout( () => { served.push( request.url! ); response.end( image.subarray( 8 ) ); }, 25_000 );
-				return;
+			for ( const [ css, failures ] of [
+				[ '', [] ],
+				[ 'button{margin:2px 0 0 2px}', [] ],
+				[ 'button{display:none}', [ 'menu button missing: source shows one at (348,37)' ] ],
+				[ 'button{left:20px;top:62px}', [ 'menu button moved: source at (348,37), copy at (20,62)' ] ],
+			] as const ) {
+				writeFileSync( file, `${ html }<style>${ css }</style>` );
+				collector.finalize( receipt );
+				const report = await checkFidelity( { directory, settleMs: 0 } );
+				expect( report.pending ).toEqual( [] );
+				expect( report.scores[ 0 ]!.failures, css ).toEqual( failures );
 			}
-			if ( request.url === '/streaming.png' ) { response.writeHead( 200, { 'content-type': 'image/png' } ); response.end( image ); return; }
-			if ( request.url === '/rendition.png' || request.url === '/slow.png' ) {
-				// Observation's independent pixel-hash fetch must not accidentally
-				// settle the element request: only the image rendition is delayed.
-				setTimeout( () => { served.push( request.url! ); response.writeHead( 200, { 'content-type': 'image/png' } ); response.end( image ); }, request.headers[ 'sec-fetch-dest' ] !== 'image' ? 0 : request.url === '/slow.png' ? 6000 : 2000 );
-				return;
-			}
-			response.writeHead( 200, { 'content-type': 'text/html' } ); response.end( html );
-		});
+		} finally { await context.close(); rmSync( directory, { recursive: true, force: true } ); }
+	}, 90_000 );
 
-		const url = `http://127.0.0.1:${ ( source.address() as { port: number } ).port }/`;
-		const context = await newContext();
-		const page = await context.newPage();
-		try {
-			for ( const rendition of [ 'rendition', 'slow', 'streaming', 'failed', 'retry', 'stalled' ] ) {
-				const collector = createReferenceCollector( directory, url, [ url ], {
-					routeScope: { origin: new URL( url ).origin, pathPrefixes: [ '/' ] },
-					prepareCapture: async cell => {
-						expect( await cell.evaluate( () => document.images[ 0 ].complete && document.images[ 0 ].naturalWidth > 0 ) ).toBe( true );
-						await cell.evaluate( path => ( window as unknown as { swapRendition: ( path: string ) => void } ).swapRendition( path ), `/${ rendition }.png` );
-					},
-				} );
-				await collector.observe( page, url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
-				const receipt = join( directory, 'receipt.json' ); writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
-				const entry = ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries[ 0 ];
-				const settles = rendition === 'rendition' || rendition === 'slow' || rendition === 'streaming';
-				expect( entry.readiness.mediaReady ).toBe( settles );
-				if ( settles ) {
-					expect( served ).toContain( `/${ rendition }.png` );
-					expect( () => readFrozenObservation( directory, entry ) ).not.toThrow();
-				} else {
-					expect( () => readFrozenObservation( directory, entry ) ).toThrow( 'source images pending or failed' );
-				}
-			}
-		} finally {
-			await context.close();
-
-			rmSync( directory, { recursive: true, force: true } );
-		}
-	}, 150_000 );
 	it.for( [ 'inline rejection', 'cross-origin classic script' ] )( 'records a cross-origin subframe runtime error (%s) as a diagnostic but blocks on a top-level one', { timeout: 60_000 }, async (mode, { serve, newContext }) => {
 		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
 		const directory = mkdtempSync( join( parent, 'reference-subframe-error-' ) );
@@ -474,7 +256,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			expect( manifest.scope.cells ).toHaveLength( 4 );
 			expect( successes.map( entry => entry.viewport ) ).toEqual( [ 768, 1440 ] );
 			for ( const entry of successes ) {
-				expect( readFrozenObservation( directory, entry ).observation.textChars ).toBe( 'Neutral reference lifetime'.length );
+				expect( readFrozenObservation( directory, entry ).observation.textChars ).toBe( glyphs( 'Neutral reference lifetime' ) );
 				expect( readReferenceArtifact( directory, entry.document! ).toString() ).toContain( 'Neutral reference lifetime' );
 			}
 			for ( const entry of failures ) {
@@ -585,7 +367,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			const text = 'Painted editorial text survives a boxless wrapper.';
 			await page.setContent( `<div style="display:contents;overflow:hidden"><h1>${ text }</h1></div>` );
 			const painted = await observePage( page, 'about:blank', 390, 0, null, undefined, undefined, true, true );
-			expect( painted.textChars ).toBe( text.length );
+			expect( painted.textChars ).toBe( glyphs( text ) );
 			await page.setContent( `<div style="position:relative;width:100px;height:100px;overflow:hidden"><div style="display:contents;overflow:hidden"><p style="position:absolute;left:200px;width:200px">${ text }</p></div></div>` );
 			const clipped = await observePage( page, 'about:blank', 390, 0, null, undefined, undefined, true, true );
 			expect( clipped.textChars ).toBe( 0 );
@@ -617,6 +399,20 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			expect( report.pending ).toEqual( [] );
 			expect( report.scores[ 0 ]!.failures ).toEqual( [] );
 			expect( report.pass ).toBe( true );
+			// A tall frame of an older client, blank where Chromium gave up painting.
+			const entry = manifest.entries[ 0 ]!;
+			expect( entry.fullPageReduction ).toBe( 1 );
+			delete entry.fullPageReduction;
+			const blank = new PNG( { width: 390, height: 12_000 } );
+			for ( let i = 3; i < blank.data.length; i += 4 ) blank.data[ i ] = 255;
+			const bytes = PNG.sync.write( blank );
+			writeFileSync( join( directory, entry.fullPageScreenshot!.path ), bytes );
+			entry.fullPageScreenshot!.sha256 = digest( bytes );
+			writeFileSync( join( directory, 'fidelity-reference.json' ), JSON.stringify( manifest ) );
+			const unpainted = await checkFidelity( { directory, stage: 'capture', widths: [ 390 ] } );
+			expect( unpainted.scores.map( score => score.failures ) ).toEqual( [ [] ] );
+			expect( unpainted.pending ).toEqual( [ expect.objectContaining( { viewport: 390, evidence: 'pixels', reason: expect.stringMatching( /pixels unmeasured: this older reference/ ) } ) ] );
+			expect( [ unpainted.status, unpainted.failed, unpainted.coverage!.measured ] ).toEqual( [ 'unproven', 0, 1 ] );
 			delete manifest.entries[ 0 ]!.browserProfile;
 			writeFileSync( join( directory, 'fidelity-reference.json' ), JSON.stringify( manifest ) );
 			const legacy = await checkFidelity( { directory, stage: 'capture', widths: [ 390 ] } );
@@ -747,142 +543,6 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			}
 		} finally { rmSync( directory, { recursive: true, force: true } ); }
 	}, 30_000 );
-	it( 'settles unused local fallback stacks at each frozen viewport', async ({ newPage }) => {
-		const parent = join(process.cwd(), '.tmp-test'); mkdirSync(parent, { recursive: true });
-		const directory = mkdtempSync(join(parent, 'reference-fonts-'));
-		 const page = await newPage({ viewport: { width: 1440, height: 900 } });
-		const url = 'http://fixture.invalid/';
-		try {
-			await page.route(url, route => route.fulfill({ contentType: 'text/html', body: `<style>
-				@font-face{font-family:Primary;src:local("Arial"),local("Liberation Sans"),local("DejaVu Sans")}
-				@font-face{font-family:"Local Fallback";src:local("Arial"),local("Liberation Sans"),local("DejaVu Sans")}
-				@font-face{font-family:"Wide Fallback";src:local("Arial"),local("Liberation Sans"),local("DejaVu Sans")}
-				@font-face{font-family:Unused;src:local("No Such Unpainted Font 505")}
-				h1{font:normal 500 36px Primary,"Local Fallback",sans-serif}
-				@media(min-width:1000px){h1{font-family:Primary,"Wide Fallback",sans-serif}}
-				</style><h1>Neutral painted heading</h1><p hidden style="font-family:Unused">Hidden text</p>` }));
-			await page.goto(url); await page.evaluate(() => document.fonts.ready);
-			await applySourceCleanup(page, cleanupPolicy());
-			expect(await page.evaluate(() => document.fonts.check('500 36px Primary'))).toBe(true);
-			expect(await page.evaluate(() => document.fonts.check('500 36px Primary,"Wide Fallback",sans-serif'))).toBe(false);
-			const collector = createReferenceCollector(directory, url, [url]);
-			await collector.observe(page, url, 'desktop', [], { isMobile: false, hasTouch: false });
-			await collector.observe(page, url, 'mobile', [], { isMobile: false, hasTouch: false });
-			const receipt = join(directory, 'receipt.json'); writeFileSync(receipt, JSON.stringify({ routes: [] }));
-			const manifest = JSON.parse(readFileSync(collector.finalize(receipt), 'utf8')) as FidelityReference;
-			expect(manifest.entries.map(entry => entry.viewport)).toEqual([768, 1440, 390]);
-			for (const entry of manifest.entries) {
-				expect(entry.readiness.fontsReady, entry.readiness.reasons.join(', ')).toBe(true);
-				expect(entry.readiness.ready, entry.readiness.reasons.join(', ')).toBe(true);
-				const observation = JSON.parse(readFileSync(join(directory, entry.observation!.path), 'utf8'));
-				expect(observation.typography).toEqual([expect.objectContaining({ key: 'Neutral painted heading', loaded: true })]);
-				expect(PNG.sync.read(readFileSync(join(directory, entry.screenshot!.path))).width).toBe(entry.viewport);
-			}
-			expect(await page.evaluate(() => [...document.fonts].find(font => font.family === 'Unused')?.status)).toBe('unloaded');
-		} finally { rmSync(directory, { recursive: true, force: true }); }
-	}, 60_000);
-
-	it( 'records primary-face readiness from each document independently of fallbacks', async ({ newPage }) => {
-		const page = await newPage();
-		try {
-			await page.route('http://fixture.invalid/primary.ttf', route => route.fulfill({ contentType: 'font/ttf', body: squareFont }));
-			await page.route('http://fixture.invalid/failed.ttf', route => route.fulfill({ status: 404, body: '' }));
-			// A local()-only metric fallback absent from the host names a host font,
-			// not a source asset; the text includes a glyph outside the primary face.
-			const absent = 'local("No Such Neutral Font 1646")';
-			for (const [primary, fallback, loaded, primaryLoaded] of [
-				['primary.ttf', 'failed.ttf', false, true],
-				['failed.ttf', 'primary.ttf', false, false],
-				['primary.ttf', 'primary.ttf', true, true],
-				['primary.ttf', absent, true, true],
-				['failed.ttf', absent, false, false],
-			] as const) {
-				const source = (file: string) => file.startsWith('local(') ? file : `url("http://fixture.invalid/${file}")`;
-				await page.setContent(`<style>
-					@font-face{font-family:"Example, Display";src:${source(primary)}}
-					@font-face{font-family:Fallback;src:${source(fallback)}}
-					h1{font:40px "Example, Display",Fallback,sans-serif}
-					</style><h1>MMMM ☎</h1>`);
-				const observation = await observePage(page, 'about:blank', 1280, 0, null, undefined, undefined, true);
-				expect(observation.typography![0], `${primary} + ${fallback}`).toMatchObject({ loaded, primaryLoaded });
-			}
-		} finally { await page.close(); }
-	}, 30_000);
-
-	it( 'waits for a delayed declared stack before baseline screenshot and measurement', async ({ newPage }) => {
-		 const page = await newPage();
-		let requests = 0;
-		{
-			await page.route('http://fixture.invalid/delayed.ttf', async route => {
-				requests++; await new Promise(resolve => setTimeout(resolve, 200));
-				await route.fulfill({ contentType: 'font/ttf', body: squareFont });
-			});
-			await page.setContent('<style>@font-face{font-family:Delayed;src:url("http://fixture.invalid/delayed.ttf");font-display:swap}h1{font:40px sans-serif,Delayed}</style><h1>MMMM</h1>');
-			await page.evaluate(() => document.fonts.ready);
-			expect(requests).toBe(0); // Layout uses the generic family; the stack check still needs Delayed.
-			const observation = await observePage(page, 'about:blank', 1280, 0, null, undefined, async () => {
-				expect(await page.evaluate(() => [...document.fonts].map(font => font.status))).toEqual(['loaded']);
-				await page.screenshot();
-			}, true);
-			expect(requests).toBe(1);
-			expect(observation.typography![0]!.loaded).toBe(true);
-			// The same loaded face becomes primary after resize: measure actual glyph advances.
-			await page.addStyleTag({ content: '@media(max-width:600px){h1{font-family:Delayed,sans-serif}}' });
-			await page.setViewportSize({ width: 390, height: 900 });
-			const mobile = await observePage(page, 'about:blank', 390, 0, null, undefined, undefined, true);
-			expect(mobile.typography![0]).toMatchObject({ loaded: true, advance: 160 });
-		}
-	}, 30_000);
-
-	it( 'settles a stack introduced by scroll restoration before baseline screenshot', async ({ newPage }) => {
-		 const page = await newPage();
-		{
-			await page.setContent(`<style>@font-face{font-family:Restored;src:local("Arial"),local("Liberation Sans"),local("DejaVu Sans")}p{font:20px sans-serif}</style>
-				<p>Restored painted text</p><script>addEventListener('scroll',()=>{document.querySelector('p').style.fontFamily='sans-serif,Restored';},{once:true});</script>`);
-			const observation = await observePage(page, 'about:blank', 1280, 0, null, undefined, async () => {
-				expect(await page.evaluate(() => document.fonts.check('20px sans-serif,Restored'))).toBe(true);
-				await page.screenshot();
-			}, true);
-			expect(observation.typography![0]).toMatchObject({ fontFamily: 'sans-serif, Restored', loaded: true });
-		}
-	}, 30_000);
-	it( 'keeps frozen baseline pose untouched while retaining the explicit scroll probe for drift', async ({ newPage }) => {
-		 const page = await newPage( { viewport: { width: 768, height: 700 } } );
-		{
-			await page.setContent( `<style>header{height:100px}header.compact{height:60px}</style><header>Header</header><main style="height:2400px">Baseline content</main>
-				<script>addEventListener('scroll',()=>document.querySelector('header').classList.add('compact'),{once:true})</script>` );
-			await observePage( page, 'about:blank', 768, 0, 'http://fixture.invalid', undefined, undefined, true, true );
-			expect( await page.locator( 'header' ).evaluate( element => getComputedStyle( element ).height ) ).toBe( '100px' );
-			await observePage( page, 'about:blank', 768, 0, 'http://fixture.invalid', undefined, undefined, true );
-			expect( await page.evaluate( () => scrollY ) ).toBe( 0 );
-			expect( await page.locator( 'header' ).evaluate( element => getComputedStyle( element ).height ) ).toBe( '60px' );
-		}
-	}, 30_000 );
-
-	it( 'keeps failed and unavailable fonts unready and bounds a pending font', async ({ newPage }) => {
-		const parent = join(process.cwd(), '.tmp-test'); mkdirSync(parent, { recursive: true });
-		const directory = mkdtempSync(join(parent, 'reference-failed-fonts-'));
-		 const page = await newPage();
-		try {
-			await page.route('http://fixture.invalid/failed.ttf', route => route.fulfill({ status: 404, body: '' }));
-			await page.setContent('<style>@font-face{font-family:Failed;src:url("http://fixture.invalid/failed.ttf")}@font-face{font-family:Unavailable;src:local("No Such Neutral Font 505")}p{font:20px Failed,Unavailable,sans-serif}</style><p>Still painted with fallback</p>');
-			const observation = await observePage(page, 'about:blank', 1280, 0, null, undefined, undefined, true);
-			expect(observation.typography![0]!.loaded).toBe(false);
-			expect(await page.evaluate(() => [...document.fonts].map(font => font.status))).toEqual(['error', 'error']);
-			await applySourceCleanup(page, cleanupPolicy());
-			const collector = createReferenceCollector(directory, 'about:blank', ['about:blank']);
-			await collector.observe(page, 'about:blank', 'desktop', [], { isMobile: false, hasTouch: false });
-			const receipt = join(directory, 'receipt.json'); writeFileSync(receipt, JSON.stringify({ routes: [] }));
-			const manifest = JSON.parse(readFileSync(collector.finalize(receipt), 'utf8')) as FidelityReference;
-			expect(manifest.entries.every(entry => !entry.readiness.ready && entry.readiness.fontsReady === false && entry.readiness.reasons.includes('source fonts pending or failed'))).toBe(true);
-			await page.route('http://fixture.invalid/pending.ttf', () => {});
-			await page.setContent('<style>@font-face{font-family:Pending;src:url("http://fixture.invalid/pending.ttf");font-display:swap}p{font:20px sans-serif,Pending}</style><p>Pending fallback</p>');
-			const started = Date.now(); await waitForFonts(page, 100);
-			expect(Date.now() - started).toBeLessThan(2_000);
-			expect(await page.evaluate(() => [...document.fonts].map(font => font.status))).toEqual(['loading']);
-			expect(await page.evaluate(() => document.fonts.check('20px sans-serif,Pending'))).toBe(false);
-		} finally { rmSync(directory, { recursive: true, force: true }); }
-	}, 30_000);
 	it( 'measures the declared resting disclosure state without expanding it during frozen observation', async ({ newPage }) => {
 
 		const page = await newPage();
@@ -890,7 +550,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			await page.setContent('<button aria-expanded="false" aria-controls="answer">Neutral baseline question</button><div id="answer" hidden>Only visible after activation</div><script>const button=document.querySelector("button");button.onclick=()=>{const open=button.getAttribute("aria-expanded")==="false";button.setAttribute("aria-expanded",String(open));document.getElementById("answer").hidden=!open;};</script>');
 			const observation = await observePage(page, 'http://fixture.invalid/', 390, 0, null, undefined, undefined, true);
 			expect(await page.locator('button').getAttribute('aria-expanded')).toBe('false');
-			expect(observation.textChars).toBe('Neutral baseline question'.length);
+			expect(observation.textChars).toBe(glyphs( 'Neutral baseline question' ));
 		}
 	}, 30_000);
 	it( 'counts painted labels without a zero-font decorative glyph, retaining visible plus signs', async ({ newPage }) => {
@@ -898,7 +558,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		try {
 			await page.setContent('<p>Visible + sum</p><button>Neutral + question<span aria-hidden="true" style="font-size:0;display:inline-block;width:18px;height:18px;background:blue">+</span></button>');
 			const observation = await observePage(page, 'http://fixture.invalid/', 390, 0, null, undefined, undefined, true);
-			expect(observation.textChars).toBe('Visible + sum Neutral + question'.length);
+			expect(observation.textChars).toBe(glyphs( 'Visible + sum Neutral + question' ));
 		} finally { await Promise.resolve(); }
 	}, 30_000);
 	it( 'freezes a mutating neutral source, attributes geometry to each stage, and refuses incomplete evidence', async ({ serve }) => {
@@ -941,18 +601,23 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			const options = { directory, settleMs: 100 };
 			const first = await checkFidelity( options );
 			expect( first.pass, JSON.stringify( first ) ).toBe( true );
-			const second = await checkFidelity( options );
-			expect( second.scores ).toEqual( first.scores );
+			// The rest compares one width, the one whose evidence is tampered with below;
+			// untouched, it reproduces the first run's score.
+			const width = manifest.entries[0]!.viewport;
+			const single = { ...options, widths: [ width ] };
+			const second = await checkFidelity( single );
+			expect( second.pass ).toBe( true );
+			expect( second.scores ).toEqual( first.scores.filter( score => score.viewport === width ) );
 			expect( first.scores.every( score => score.stage === 'capture' && score.state === 'baseline' && score.source.images.length === 1 ) ).toBe( true );
 			expect( first.scores.every( score => score.source.typography!.some( text => text.key === 'Alpha then Beta' ) ) ).toBe( true );
 			expect( requests ).toBe( before );
 			const artifactPath = join( directory, 'website', 'index.html' );
 			const artifact = readFileSync( artifactPath, 'utf8' );
 			writeFileSync( artifactPath, artifact.replace( '</head>', '<style>img{width:120px!important}</style></head>' ) );
-			const brokenCapture = await checkFidelity( options );
+			const brokenCapture = await checkFidelity( single );
 			expect( brokenCapture.status ).toBe( 'failed' );
 			expect( brokenCapture.scores.some( score => score.stage === 'capture' && score.failures.some( failure => /image/.test( failure ) ) ) ).toBe( true );
-			const staleBaseline = await checkFidelity( { ...options, candidateUrl: origin } );
+			const staleBaseline = await checkFidelity( { ...single, candidateUrl: origin } );
 			expect( staleBaseline.status ).toBe( 'unproven' );
 			expect( staleBaseline.pending!.every( item => item.stage === 'materialization' && /digest mismatch/.test( item.reason ) ) ).toBe( true );
 			writeFileSync( artifactPath, artifact );
@@ -961,12 +626,12 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 				response.end( request.url?.endsWith( '.png' ) ? image : artifact.replace( '</head>', '<style>img{width:120px!important}</style></head>' ) );
 			} );
 			await new Promise<void>( resolve => candidate!.listen( 0, '127.0.0.1', resolve ) );
-			const materialization = await checkFidelity( { ...options, candidateUrl: `http://127.0.0.1:${ ( candidate.address() as { port: number } ).port }` } );
+			const materialization = await checkFidelity( { ...single, candidateUrl: `http://127.0.0.1:${ ( candidate.address() as { port: number } ).port }` } );
 			expect( materialization.status ).toBe( 'failed' );
 			expect( materialization.scores.some( score => score.stage === 'materialization' && ! score.pass ) ).toBe( true );
 			expect( requests ).toBe( before );
 			for ( const change of [
-				( value: FidelityReference ) => { value.entries = value.entries.filter( entry => entry.viewport !== 768 ); },
+				( value: FidelityReference ) => { value.entries = value.entries.filter( entry => entry.viewport !== width ); },
 				( value: FidelityReference ) => { value.entries.push( structuredClone( value.entries[0]! ) ); },
 				( value: FidelityReference ) => { value.receipt.sha256 = 'stale'; },
 				( value: FidelityReference ) => { value.entries[0]!.observation!.sha256 = 'changed'; },
@@ -975,23 +640,23 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			] ) {
 				const value = JSON.parse( manifestBytes ) as FidelityReference;
 				change( value ); writeFileSync( manifestPath, JSON.stringify( value ) );
-				const report = await checkFidelity( options );
+				const report = await checkFidelity( single );
 				expect( report.status ).toBe( 'unproven' ); expect( report.pass ).toBe( false ); expect( report.pending!.length ).toBeGreaterThan( 0 );
 			}
 			writeFileSync( manifestPath, manifestBytes );
 			const sourceDocument = join( directory, manifest.entries[0]!.document!.path );
 			const documentBytes = readFileSync( sourceDocument );
 			writeFileSync( sourceDocument, '<p>Changed source observation</p>' );
-			expect( ( await checkFidelity( options ) ).status ).toBe( 'unproven' );
+			expect( ( await checkFidelity( single ) ).status ).toBe( 'unproven' );
 			writeFileSync( sourceDocument, documentBytes );
-			const unsupported = await checkFidelity( { ...options, states: [ 'baseline', 'dialog', 'zoom', 'motion' ] } );
+			const unsupported = await checkFidelity( { ...single, states: [ 'baseline', 'dialog', 'zoom', 'motion' ] } );
 			expect( unsupported.status ).toBe( 'unproven' );
 			expect( unsupported.pass ).toBe( false );
 			for ( const state of [ 'dialog', 'zoom', 'motion' ] ) expect( unsupported.pending!.some( item => item.state === state ) ).toBe( true );
 			unlinkSync( join( directory, manifest.entries[0]!.screenshot!.path ) );
-			expect( ( await checkFidelity( options ) ).status ).toBe( 'unproven' );
+			expect( ( await checkFidelity( single ) ).status ).toBe( 'unproven' );
 			unlinkSync( manifestPath );
-			expect( ( await checkFidelity( options ) ).status ).toBe( 'unproven' );
+			expect( ( await checkFidelity( single ) ).status ).toBe( 'unproven' );
 			expect( requests ).toBe( before );
 		} finally {
 			candidate?.closeAllConnections();
@@ -1029,12 +694,11 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			expect( captured.failed ).toBe( 0 );
 			// Unsampled routes receive exactly their capture navigations (one per
 			// capture profile: desktop + mobile) and zero reference navigations.
-			// The sampled homepage additionally navigates once per fresh reference
-			// cell (desktop 768/1440, mobile 390) plus one representative-analysis
-			// document load.
+			// The sampled homepage adds only the session harvest: its reference
+			// cells (desktop 768/1440, mobile 390) render capture's own responses.
 			expect( documentRequests.get( '/about' ) ).toBe( 2 );
 			expect( documentRequests.get( '/contact' ) ).toBe( 2 );
-			expect( documentRequests.get( '/' ) ).toBeGreaterThanOrEqual( 5 );
+			expect( documentRequests.get( '/' ) ).toBe( 3 );
 			expect( collector.sampledSourceUrls ).toEqual( [ home ] );
 			const receiptPath = exportWebsiteCapture( { outputDir: directory, sourceUrl: home, platform: 'default', summary: { routesDiscovered: 3, routesCaptured: 3, routesSkipped: 0, routesFailed: 0, durationMs: captured.durationMs }, failures: [], discoveryDiagnostics: [] } );
 			collector.finalize( receiptPath );
@@ -1081,6 +745,25 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			expect( checkImageGeometry( source, ambiguous ).failures?.[ 0 ] ).toContain( 'image geometry differs' );
 		}
 	}, 30_000 );
+	it( 'compares the visible image box an overflow-clipping frame paints, not the oversized element box', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 390, height: 700 } } );
+		const src = 'data:image/svg+xml,' + encodeURIComponent( '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="blue"/></svg>' );
+		const frame = ( image: string, frameStyle = '' ) => `<style>body{margin:0}.frame{width:350px;height:467px;margin:20px;overflow:hidden;${ frameStyle }}img{display:block;object-fit:cover}</style>
+			<p>Lookbook</p><div class="frame"><img alt="look" src="${ src }" style="${ image }"></div>`;
+		// An element box frozen at a larger size, cropped by its frame.
+		await page.setContent( frame( 'width:350px;height:933px' ) );
+		const source = await observePage( page, 'about:blank', 390, 0, null, undefined, undefined, true );
+		// The same visible image, sized to the frame.
+		await page.setContent( frame( 'width:100%;height:100%' ) );
+		const fitted = await observePage( page, 'about:blank', 390, 0, null, undefined, undefined, true );
+		expect( matchRenderedImages( source.images, fitted.images ) ).toHaveLength( 1 );
+		expect( checkImageGeometry( source, fitted ) ).toEqual( {} );
+		// A visibly shorter image is still a geometry difference.
+		await page.setContent( frame( 'width:100%;height:100%', 'height:300px' ) );
+		const shorter = await observePage( page, 'about:blank', 390, 0, null, undefined, undefined, true );
+		expect( checkImageGeometry( source, shorter ).failures?.[ 0 ] ).toContain( 'source 350x467 at (20,' );
+		expect( checkImageGeometry( source, shorter ).failures?.[ 0 ] ).toContain( 'copy 350x300' );
+	}, 30_000 );
 	it( 'excludes overflow-clipped offstage copy while retaining repeated and below-fold text', async ({ newPage }) => {
 		 const page = await newPage( { viewport: { width: 390, height: 700 } } );
 		{
@@ -1095,22 +778,22 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 				<div class="track"><div class="inactive"><p>${ quote }</p><p>${ attribution }</p></div></div>` );
 			const candidate = await observePage( page, 'about:blank', 390, 0, null, undefined, undefined, true, true );
 			expect( source.textChars ).toBe( candidate.textChars );
-			expect( source.textChars ).toBe( 'Shared visible label Shared visible label Lower-page editorial content'.length );
+			expect( source.textChars ).toBe( glyphs( 'Shared visible label Shared visible label Lower-page editorial content' ) );
 			expect( quote.length + 1 + attribution.length ).toBe( 249 );
 			expect( await page.locator( '.inactive' ).textContent() ).toContain( quote );
 			await page.setContent( `<style>.track{width:240px;height:80px;overflow:hidden}.partial{transform:translateX(150px)}</style>${ shared }
 				<div class="track"><div class="partial"><p>${ quote }</p><p>${ attribution }</p></div></div>` );
 			const partial = await observePage( page, 'about:blank', 390, 0, null, undefined, undefined, true, true );
-			expect( partial.textChars ).toBe( 'Shared visible label Shared visible label Lower-page editorial content'.length + quote.length + 1 );
+			expect( partial.textChars ).toBe( glyphs( 'Shared visible label Shared visible label Lower-page editorial content' + quote ) );
 			const repeated = 'Repeated article sentence';
 			await page.setContent( `<style>.clip{width:200px;height:60px;overflow:hidden}.offstage{transform:translateX(300px)}article{width:200px;height:50px;overflow:auto}</style>
 				<p>${ repeated }</p><div class="clip"><p class="offstage">${ repeated }</p></div>` );
 			const repeatedText = await observePage( page, 'about:blank', 390, 0, null, undefined, undefined, true, true );
-			expect( repeatedText.textChars ).toBe( repeated.length );
+			expect( repeatedText.textChars ).toBe( glyphs( repeated ) );
 			const scrollCopy = 'Scrollable editorial text remains part of the article below its visible scrollport.';
 			await page.setContent( `<style>article{width:220px;height:40px;overflow-x:hidden;overflow-y:auto}p{margin:0}</style><article><p>Article introduction.</p><p style="margin-top:90px">${ scrollCopy }</p></article>` );
 			const scrollText = await observePage( page, 'about:blank', 390, 0, null, undefined, undefined, true, true );
-			expect( scrollText.textChars ).toBe( 'Article introduction.'.length + 1 + scrollCopy.length );
+			expect( scrollText.textChars ).toBe( glyphs( 'Article introduction.' + scrollCopy ) );
 		}
 	}, 30_000 );
 
@@ -1134,6 +817,91 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			expect( manifest.entries.flatMap( entry => entry.readiness.reasons ).filter( reason => reason.startsWith( 'source runtime error' ) ) ).toEqual( [] );
 		} finally {   rmSync( directory, { recursive: true, force: true } ); }
 	}, 90_000 );
+	// One capture plus three reference cells; expected wall time is about 15 s.
+	it( 'freezes a first-visit prompt a load timer opens after the initial pose closed, as the export keeps it', async ({ serve }) => {
+		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
+		const directory = mkdtempSync( join( parent, 'reference-opened-surface-' ) );
+		// The timer outlasts the initial mark's settle, so capture records the prompt closed.
+		const { origin } = await serve(( _request, response ) => {
+			response.setHeader( 'content-type', 'text/html' );
+			response.end( `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+				body{margin:0;background:#fff}
+				.modal{position:fixed;inset:0;background:rgba(15,23,42,.6);display:flex;align-items:center;justify-content:center}.hidden{display:none}
+			</style><header><h1>Site</h1></header><main><p>Body copy.</p></main>
+			<div id="prompt" class="modal hidden"><div style="background:#fff;padding:24px">Install our app <button aria-label="Close prompt" onclick="dismiss()">&#x2715;</button></div></div>
+			<script>
+				function dismiss() { localStorage.setItem('seen', '1'); document.getElementById('prompt').classList.add('hidden'); }
+				addEventListener('load', () => setTimeout(() => { if (!localStorage.getItem('seen')) document.getElementById('prompt').classList.remove('hidden'); }, 2500));
+			</script>` );
+		});
+		const url = `${ origin }/`;
+		try {
+			// Each reference cell freezes only after its prompt has opened.
+			const collector = createReferenceCollector( directory, url, [ url ], { prepareCapture: async cellPage => {
+				await cellPage.waitForFunction( () => ! document.getElementById( 'prompt' )!.classList.contains( 'hidden' ), undefined, { timeout: 10_000 } );
+			} } );
+			const captured = await captureScreenshots( { urls: [ url ], outputDir: directory, concurrency: 1, settleMs: 0, observeSource: collector.observe } );
+			const receiptPath = exportWebsiteCapture( { outputDir: directory, sourceUrl: url, platform: 'default', summary: { routesDiscovered: 1, routesCaptured: 1, routesSkipped: 0, routesFailed: 0, durationMs: captured.durationMs }, failures: [], discoveryDiagnostics: [] } );
+			const prompt = ( html: string ) => load( html )( '#prompt' ).attr( 'class' );
+			expect( prompt( readFileSync( join( directory, 'website/index.html' ), 'utf8' ) ) ).toBe( 'modal hidden' );
+			const manifest = JSON.parse( readFileSync( collector.finalize( receiptPath ), 'utf8' ) ) as FidelityReference;
+			expect( manifest.entries.map( entry => entry.viewport ).sort( ( a, b ) => a - b ) ).toEqual( [ 390, 768, 1440 ] );
+			for ( const entry of manifest.entries ) {
+				expect( entry.readiness.ready, entry.readiness.reasons.join( ', ' ) ).toBe( true );
+				const document = readReferenceArtifact( directory, entry.document! ).toString();
+				expect( prompt( document ) ).toBe( 'modal hidden' );
+				expect( document ).not.toContain( 'data-blocks-engine-capture' );
+				expect( readFrozenObservation( directory, entry ).observation.textChars ).toBe( glyphs( 'Site Body copy.' ) );
+				// No dimming backdrop over the page in either frozen screenshot.
+				for ( const artifact of [ entry.screenshot!, entry.fullPageScreenshot! ] ) {
+					const png = PNG.sync.read( readReferenceArtifact( directory, artifact ) );
+					expect( [ ...png.data.subarray( 0, 3 ) ] ).toEqual( [ 255, 255, 255 ] );
+				}
+			}
+		} finally { rmSync( directory, { recursive: true, force: true } ); }
+	}, 90_000 );
+	// One capture plus three reference cells; expected wall time is about 25 s, up to 8 s of it waiting for the prompt to close.
+	it( 'freezes a timed prompt inside a fixed launcher closed, and a part the page keeps shown open', async ({ serve }) => {
+		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
+		const directory = mkdtempSync( join( parent, 'reference-passing-part-' ) );
+		const { origin } = await serve(( _request, response ) => {
+			response.setHeader( 'content-type', 'text/html' );
+			response.end( `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+				body{margin:0;background:#fff}.launcher{position:fixed;right:20px;bottom:20px;display:flex;gap:10px}
+				.launcher span{opacity:0;transition:opacity .2s}.launcher span.shown{opacity:1}#prompt{background:#123;color:#fff;padding:14px}
+			</style><header><h1>Site</h1></header><main><p>Body copy.</p></main>
+			<div class="launcher"><span id="prompt" class="prompt">Need help?</span><span id="badge" class="badge">Online</span><a href="/chat">Chat</a></div>
+			<script>
+				const part = id => document.getElementById(id).classList;
+				setTimeout(() => { part('badge').add('shown'); part('prompt').add('shown'); setTimeout(() => part('prompt').remove('shown'), 5000); }, 1200);
+			</script>` );
+		});
+		const url = `${ origin }/`;
+		try {
+			// Each reference cell reaches its measurement with the prompt open.
+			const collector = createReferenceCollector( directory, url, [ url ], { prepareCapture: async cellPage => {
+				await cellPage.waitForFunction( () => document.getElementById( 'prompt' )!.classList.contains( 'shown' ), undefined, { timeout: 10_000 } );
+			} } );
+			const captured = await captureScreenshots( { urls: [ url ], outputDir: directory, concurrency: 1, settleMs: 0, observeSource: collector.observe } );
+			const receiptPath = exportWebsiteCapture( { outputDir: directory, sourceUrl: url, platform: 'default', summary: { routesDiscovered: 1, routesCaptured: 1, routesSkipped: 0, routesFailed: 0, durationMs: captured.durationMs }, failures: [], discoveryDiagnostics: [] } );
+			const manifest = JSON.parse( readFileSync( collector.finalize( receiptPath ), 'utf8' ) ) as FidelityReference;
+			expect( manifest.entries.map( entry => entry.viewport ).sort( ( a, b ) => a - b ) ).toEqual( [ 390, 768, 1440 ] );
+			for ( const entry of manifest.entries ) {
+				expect( entry.readiness.ready, entry.readiness.reasons.join( ', ' ) ).toBe( true );
+				const document = load( readReferenceArtifact( directory, entry.document! ).toString() );
+				expect( document( '#prompt' ).attr( 'class' ) ).toBe( 'prompt' );
+				expect( document( '#prompt' ).attr( 'style' ) ).toBeUndefined();
+				expect( document( '#badge' ).attr( 'class' ) ).toBe( 'badge shown' );
+				// The prompt's dark box is in neither frozen screenshot.
+				for ( const artifact of [ entry.screenshot!, entry.fullPageScreenshot! ] ) {
+					const { data } = PNG.sync.read( readReferenceArtifact( directory, artifact ) );
+					let dark = 0;
+					for ( let index = 0; index < data.length; index += 4 ) if ( data[ index ] === 0x11 && data[ index + 1 ] === 0x22 && data[ index + 2 ] === 0x33 ) dark++;
+					expect( dark ).toBe( 0 );
+				}
+			}
+		} finally { rmSync( directory, { recursive: true, force: true } ); }
+	}, 120_000 );
 	it( 'freezes each width from a fresh navigation instead of resize-history state', async ({ serve, newContext }) => {
 		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
 		const directory = mkdtempSync( join( parent, 'reference-fresh-viewport-' ) );

@@ -10,6 +10,14 @@ describe( 'renderedHtml scaffolding removal', () => {
 		const $ = cheerio.load( renderedHtml( `<html><body><main><p>Body</p></main>${ markup }</body></html>` ) );
 		expect( $( '.footer-payment-icons' ) ).toHaveLength( kept );
 	} );
+
+	it( 'keeps the empty boxes of a footer landmark whatever they are named, except overlay mounts', () => {
+		const footer = ( name: string ) => `<footer><div class="${ name }-outer"><div class="${ name }-inner"><section id="${ name }-1"></section></div></div></footer>`;
+		for ( const name of [ 'band', 'footer' ] ) {
+			expect( renderedHtml( `<html><body><main><p>Body</p></main>${ footer( name ) }</body></html>` ) ).toContain( footer( name ) );
+		}
+		expect( renderedHtml( '<html><body><footer><p>End</p><div class="toast-root"></div></footer></body></html>' ) ).not.toContain( 'toast-root' );
+	} );
 } );
 
 it( 'drops runtime residue that renders nothing so shared chrome stays identical across pages', () => {

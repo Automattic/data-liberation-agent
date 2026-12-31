@@ -50,6 +50,14 @@ export const godaddyWmAdapter: PlatformAdapter = {
         id: 'godaddy-website-builder-badge', category: 'source-attribution',
         selector: '.wsb-element-image:has(a[href*="wsb_badge"]),a[href*="secureserver.net"][href*="wsb_badge"]',
       },
+      // Airo sites render a "Powered by" paragraph plus an SVG-only link whose
+      // host is the broken `www.null`; the brand is only in aria-label/SVG, so
+      // the provider credit rule misses it. Match GoDaddy's data-aid markers
+      // and the website-builder `isc=pwugc` tracking link.
+      {
+        id: 'godaddy-airo-powered-by', category: 'source-attribution',
+        selector: '[data-aid="FOOTER_POWERED_BY_AIRO_RENDERED"],[data-aid="FOOTER_POWERED_BY_AIRO_RENDERED_LINK"],a[href*="/websites/website-builder"][href*="isc=pwugc"]',
+      },
       ...providerCreditRules('godaddy', ['godaddy.com'], 'GoDaddy'),
     ],
     beforeSerialize: async (page) => {

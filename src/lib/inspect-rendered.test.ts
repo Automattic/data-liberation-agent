@@ -292,6 +292,53 @@ it('samples JS-discovered navigation and reports backend requests as unknown, ne
   expect(posts).toBe(0);
 }, 30_000);
 
+it('reports only the external origins named in page scripts, without submitting anything', async () => {
+  const submit = (host: string) => `document.getElementById('sign-in')?.addEventListener('submit', (event) => { event.preventDefault(); fetch('https://user:private-password@${host}/private-path?key=private-value', { method: 'POST', body: '{}' }); });`;
+  const url = await source('');
+  server.removeAllListeners('request');
+  server.on('request', (req, res) => {
+    if (req.method === 'POST') posts++;
+    if (req.url === '/app.js') { res.setHeader('content-type', 'text/javascript'); res.end(submit('external.example')); return; }
+    res.setHeader('content-type', req.url === '/sitemap.xml' ? 'application/xml' : 'text/html');
+    if (req.url === '/sitemap.xml') { res.end('<urlset/>'); return; }
+    if (req.url === '/plain') { res.end('<title>Plain</title><main>No scripts</main>'); return; }
+    res.end(`<!doctype html><title>Fixture</title><nav><a href="/plain">Plain</a></nav>
+      <form id="sign-in"><input type="email" name="email"><input type="password" name="password"><button>Sign in</button></form>
+      <script>${submit('collector.example')}</script>
+      <script type="module">${submit('module.example')}</script>
+      <script>${submit('removed.example')} document.currentScript.remove();</script>
+      <script>const late = document.createElement('script'); late.textContent = "window.late = 'https://" + "late.example/private-late'"; document.body.append(late);</script>
+      <script src="/app.js"></script>
+      <script type="application/ld+json">{"url":"https://data.example/"}</script>
+      <script type="importmap">{"imports":{"x":"https://map.example/x.js"}}</script>
+      <template><script>${submit('template.example')}</script></template>
+      <div id="host-badge"><script>${submit('host.example')}</script></div>
+      <div id="shadow-badge"><script>document.currentScript.parentElement.attachShadow({ mode: 'open' }).innerHTML = '<button>x</button>'; window.badge = 'https://shadow-host.example/';</script></div>`);
+  });
+  registerHost({
+    id: 'script-host',
+    detection: { httpSignals: [{ header: 'content-type', signal: 'fixture host' }] },
+    residue: [{ selector: '#host-badge', evidence: 'fixture badge' }, { selector: 'body > div', shadowSelector: 'button', evidence: 'fixture shadow badge' }],
+  });
+  try {
+    const result = await inspectSource(url, { sampleLimit: 2 });
+    const [page, plain] = result.rendered.samples;
+    expect(page.scriptDestinations).toEqual({
+      origins: ['https://collector.example', 'https://external.example', 'https://late.example', 'https://module.example', 'https://removed.example'],
+      truncated: false,
+    });
+    expect(page.capabilities).toContainEqual(expect.objectContaining({ capability: 'membership', count: 1 }));
+    // The document and its one script: reading destinations requested nothing else.
+    expect(page.requests).toBe(2);
+    expect(page.unknowns).toEqual([]);
+    expect(plain.scriptDestinations).toEqual({ origins: [], truncated: false });
+    expect(JSON.stringify(result)).not.toContain('private-');
+    expect(posts).toBe(0);
+  } finally {
+    unregisterHost('script-host');
+  }
+}, 30_000);
+
 it('fetches a rendered sample\'s assets with browser-like connection concurrency per origin', async () => {
   // Every rendered request is fetched by Node, not by Chromium, so Chromium's
   // own per-host connection limit never applies. A page with many stylesheets

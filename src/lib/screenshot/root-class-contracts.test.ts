@@ -1,5 +1,6 @@
 import { describe, expect, vi } from 'vitest';
 import { it } from '../../../test/browser.js';
+import { useShippedSettleWindows } from '../../../test/settle-windows.js';
 
 import * as cheerio from 'cheerio';
 import postcss from 'postcss';
@@ -167,6 +168,7 @@ describe( 'root class width contracts', () => {
 
 	// One browser pass: about ten seconds including unstable-width coverage.
 	it( 'exports measurement-gated author CSS that survives responsive document scoping', async ({ newPage }) => {
+			useShippedSettleWindows();
 
 		{
 			const page = await newPage( { viewport: { width: 1440, height: 900 } } );

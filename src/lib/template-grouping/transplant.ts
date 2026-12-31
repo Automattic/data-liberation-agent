@@ -3,9 +3,11 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as cheerio from 'cheerio';
 import type { AnyNode, Element } from 'domhandler';
+import { ID_REFERENCE_ATTRIBUTES } from '../html-nodes.js';
 import { srcsetCandidates } from '../srcset.js';
 import { stylesheetSourceUrl } from '../screenshot/profile-stylesheet.js';
-import { elementDescriptor, styleBlocks, templateFingerprint, TEMPLATE_FINGERPRINT_VERSION, type TemplateStyleBlock, type TemplateStyleNormalization } from './fingerprint.js';
+import { transplantProduct } from './product-jsonld.js';
+import { elementDescriptor, isFeatureTestResidue, scriptDependencies, styleBlocks, templateFingerprint, TEMPLATE_FINGERPRINT_VERSION, type ScriptDependency, type TemplateStyleBlock, type TemplateStyleNormalization } from './fingerprint.js';
 import { TEMPLATE_CLUSTERS_SCHEMA } from '../diagnostics/schemas.js';
 import type { DiagnosticCode, TemplateGateCode } from '../diagnostics/codes.js';
 
@@ -20,7 +22,9 @@ import type { DiagnosticCode, TemplateGateCode } from '../diagnostics/codes.js';
  * anchored on its nearest identified ancestor (`id`, then `data-testid`) plus
  * a short path below it, and that anchor is resolved in `D_R` by identity —
  * builder runtimes rebuild the DOM around ids, so server positions never
- * survive. Each member is admitted only through cheap per-member gates. A member that fails a gate never ships as derived: it
+ * survive. A canonical-matched Product can change independently of body slots.
+ * Its explicit cart key follows only a single aligned, unchanged Buy control.
+ * Each member is admitted only through cheap per-member gates. A member that fails a gate never ships as derived: it
  * escalates to the browser pipeline or is omitted by budget with a reason.
  */
 
@@ -43,7 +47,7 @@ export interface MemberGate {
 }
 
 export type MemberDerivation =
-	| { ok: true; html: string; stats: SlotStats; unobservedSlots: number }
+	| { ok: true; html: string; stats: SlotStats; unobservedSlots: number; references: string[] }
 	| { ok: false; gate: MemberGate };
 
 const isElement = ( node: AnyNode ): node is Element => node.type === 'tag' || node.type === 'script' || node.type === 'style';
@@ -56,6 +60,33 @@ const INLINE_ELEMENTS = new Set( [ 'a', 'abbr', 'b', 'bdi', 'bdo', 'br', 'cite',
 
 /** Attributes whose difference is authored content, per §3.1. */
 const SLOT_ATTRIBUTES = [ 'href', 'src', 'srcset', 'sizes', 'datetime', 'alt', 'id', 'class', 'aria-current' ] as const;
+
+/**
+ * A value that names a file or an address: absolute, rooted or dot-relative,
+ * or ending in a file name. A lightbox link keeps its full image in such an
+ * attribute (`data-href`), under any name its script chose.
+ */
+const REFERENCE = /^(?:https?:)?\/\/\S|^\.{0,2}\/\S|[^\s/]\.[a-z][a-z\d]{1,4}(?:[?#]\S*)?$/i;
+const namesReference = ( value: string ): boolean => {
+	const candidates = srcsetCandidates( value );
+	return REFERENCE.test( value.trim() ) || ( candidates.length > 0 && candidates.every( candidate => REFERENCE.test( candidate.url ) ) );
+};
+
+/**
+ * Attributes that name an element of the page: another element by its id, or
+ * a link target by its name. A post number in them is the member's own, as it
+ * is in the `id` they point to.
+ */
+const namesElement = ( element: Element, attribute: string ): boolean => ID_REFERENCE_ATTRIBUTES.includes( attribute ) || ( attribute === 'name' && element.name === 'a' );
+
+/** Other attributes that name one resource, link or element in `H_R` and another, or none, in `H_M`. */
+function referenceDiffs( rep: Element, member: Element ): Array< { attribute: string; value: string } > {
+	return [ ...new Set( [ ...Object.keys( rep.attribs ), ...Object.keys( member.attribs ) ] ) ].flatMap( attribute => {
+		if ( attribute === 'style' || attribute.startsWith( 'on' ) || ( SLOT_ATTRIBUTES as readonly string[] ).includes( attribute ) ) return [];
+		const values = [ rep.attribs[ attribute ] ?? '', member.attribs[ attribute ] ?? '' ];
+		return values[ 0 ] !== values[ 1 ] && ( namesElement( rep, attribute ) || values.every( value => value === '' || namesReference( value ) ) ) ? [ { attribute, value: values[ 1 ]! } ] : [];
+	} );
+}
 
 /**
  * Head slots: `<title>`, description, canonical, and the Open Graph, Twitter
@@ -85,9 +116,10 @@ const normalizedWhitespace = ( value: string ): string => value.replace( /\s+/g,
  * and friends), so an annotated element is still the source's element and
  * keeps its position. A node capture inserted shifts the path below its
  * anchor; the anchor's tag and text check then escalates the member.
+ * Feature-test residue a light render may carry is not the source's.
  */
 const slotChildren = ( element: Element ): Element[] =>
-	element.children.filter( ( node ): node is Element => isElement( node ) && ! SKIPPED_ELEMENTS.has( node.name ) );
+	element.children.filter( ( node ): node is Element => isElement( node ) && ! SKIPPED_ELEMENTS.has( node.name ) && ! isFeatureTestResidue( node ) );
 
 /** The element's text including inline children, normalized; attributes ignored. */
 const inlineText = ( element: Element ): string => {
@@ -109,8 +141,11 @@ interface Slot {
 	 * `subtree`: the member's child nodes, text included, replace the anchor's.
 	 * `text`: the member's own text nodes replace the anchor's, one for one, so
 	 * inline children (links, emphasis) stay in place and are walked as slots.
+	 * `reference`: attributes outside `SLOT_ATTRIBUTES` (`referenceDiffs`). Scripts
+	 * write such attributes too, so one follows the member only where capture
+	 * kept the server's value, and never decides whether the member derives.
 	 */
-	kind: 'element' | 'subtree' | 'text' | 'attribute';
+	kind: 'element' | 'subtree' | 'text' | 'attribute' | 'reference';
 	/** Member-side replacement: outer or inner HTML, own text nodes, or attribute map. */
 	replacement: string | string[] | Array< { attribute: string; value: string } >;
 	/** Bytes the member contributed; verification sampling orders members by this. */
@@ -365,6 +400,8 @@ function findServerSlots( repElement: Element, memberElement: Element, slots: Sl
 		attributeBytes += memberStyleUrls.join( '' ).length;
 	}
 	if ( attributeDiffs.length ) slots.push( { ...at, kind: 'attribute', replacement: attributeDiffs, bytes: attributeBytes } );
+	const references = referenceDiffs( repElement, memberElement );
+	if ( references.length ) slots.push( { ...at, kind: 'reference', replacement: references, bytes: 0 } );
 	const repChildren = slotChildren( repElement );
 	const memberChildren = slotChildren( memberElement );
 	const repOwn = ownTextNodes( repElement ).map( node => node.data );
@@ -547,10 +584,26 @@ function applySlot( $: cheerio.CheerioAPI, node: Element, slot: Slot ): boolean 
 	return true;
 }
 
+const CART_BUTTONS = 'button[data-add-cart], button[data-add-to-cart]';
+
+/** Only the page's sole standalone Buy control can identify its Product. */
+function cartButton( $: cheerio.CheerioAPI ): Element | undefined {
+	const records = $( 'script[type]' ).filter( ( _, node ) => /^application\/ld\+json(?:\s*;|\s*$)/i.test( node.attribs.type.trim() ) );
+	if ( records.length !== 1 ) return;
+	const buttons = $( CART_BUTTONS );
+	if ( buttons.length !== 1 || ! buttons.is( 'main button[type="button"][data-add-cart]:not([data-add-to-cart])' ) ) return;
+	if ( buttons.closest( 'form, nav, header, footer, aside, article, template' ).length || buttons.is( '[form], [disabled]' ) ) return;
+	return buttons.attr( 'data-add-cart' )?.trim() ? buttons.get( 0 ) as Element : undefined;
+}
+
 /** The identity a head-slot element is paired by, or null outside the transplant scope. */
 const headSlotKey = ( element: Element ): string | null => {
 	if ( element.name === 'link' ) {
-		return ( element.attribs.rel ?? '' ).split( /\s+/ ).some( value => value.toLowerCase() === 'canonical' ) ? 'link:canonical' : null;
+		const relations = ( element.attribs.rel ?? '' ).toLowerCase().split( /\s+/ );
+		if ( relations.includes( 'canonical' ) ) return 'link:canonical';
+		// A translation of this page. Alternates without a language (feeds) stay the representative's.
+		const language = ( element.attribs.hreflang ?? '' ).trim().toLowerCase();
+		return language && relations.includes( 'alternate' ) ? `link:alternate:${ language }` : null;
 	}
 	if ( element.name !== 'meta' ) return null;
 	const key = ( element.attribs.property ?? element.attribs.name ?? '' ).toLowerCase();
@@ -572,6 +625,26 @@ function headSlots( $: cheerio.CheerioAPI ): Map< string, Element[] > {
 }
 
 /**
+ * The cluster key admits a member whose script URLs differ from the
+ * representative's only in per-load tokens. Those tokens were issued to the
+ * representative's page load, so the derived document takes the member's own:
+ * same script, paired by order when a document loads it more than once.
+ */
+function withMemberScriptTokens( html: string, representative: readonly ScriptDependency[], member: readonly ScriptDependency[] ): string {
+	const own = new Map< string, string >();
+	const remaining = [ ...member ];
+	for ( const { identity, tokens } of representative ) {
+		if ( ! tokens.length ) continue;
+		const index = remaining.findIndex( script => script.identity === identity );
+		const [ counterpart ] = index < 0 ? [] : remaining.splice( index, 1 );
+		tokens.forEach( ( token, position ) => { if ( counterpart && ! own.has( token ) ) own.set( token, counterpart.tokens[ position ]! ); } );
+	}
+	if ( ! own.size ) return html;
+	// One pass, so swaps never chain. A JWT holds no pattern character but its dots.
+	return html.replace( new RegExp( [ ...own.keys() ].map( token => token.replaceAll( '.', '\\.' ) ).join( '|' ), 'g' ), token => own.get( token )! );
+}
+
+/**
  * Derive one member's processed document from the representative's.
  *
  * Gates run in order; the first failure names the gate and escalates the
@@ -588,6 +661,8 @@ export function deriveMemberDocument( input: {
 	repProcessedHtml: string;
 	/** The member's server HTML (`H_M`), of the same cluster key. */
 	memberServerHtml: string;
+	/** What the slot pair is, for the gate's reason: server documents (default) or light renders. */
+	documents?: 'server' | 'rendered';
 	/**
 	 * The server pair the cluster was grouped by, when the slot pair is another
 	 * identity's documents (a source serving the phone its own server document).
@@ -633,13 +708,15 @@ export function deriveMemberDocument( input: {
 			} } : {} ),
 		};
 	}
+	const documents = input.documents ?? 'server';
 	const keyDocuments = input.clusterKeyDocuments ?? { repServerHtml: input.repServerHtml, memberServerHtml: input.memberServerHtml };
+	const references: string[] = [];
 	const finish = ( html: string, stats: SlotStats, unobservedSlots: number ): MemberDerivation => {
-		const derivedHtml = withMemberFeaturedImage( html, input.featuredImages );
+		const derivedHtml = withMemberFeaturedImage( withMemberScriptTokens( html, repScripts, memberScripts ), input.featuredImages, { representativeUrl: input.baseUrl, memberServerHtml: input.memberServerHtml } );
 		const rewritten = input.rewriteDerivedMedia ? input.rewriteDerivedMedia( { ...input, derivedHtml } ) : derivedHtml;
 		return rewritten === undefined
 			? { ok: false, gate: { code: 'runtime_media_unmapped', reason: 'member runtime media unavailable or unresolved in light render' } }
-			: { ok: true, html: rewritten, stats, unobservedSlots };
+			: { ok: true, html: rewritten, stats, unobservedSlots, references };
 	};
 	const keyOf = ( html: string ): string => {
 		let normalized = input.contentSlotSelector ? withEmptySlot( html, input.contentSlotSelector ) : html;
@@ -661,11 +738,13 @@ export function deriveMemberDocument( input: {
 	// the representative's server document: an A/B variant or a rotating hash in
 	// a head asset diverges exactly here.
 	if ( clusterKey !== repKey ) {
-		return { ok: false, gate: { code: 'cluster_key_mismatch', reason: 'the member server document no longer matches its cluster fingerprint' } };
+		return { ok: false, gate: { code: 'cluster_key_mismatch', reason: `the member ${ documents } document no longer matches its cluster fingerprint` } };
 	}
 	const repServer = cheerio.load( input.repServerHtml );
 	const repProcessed = cheerio.load( input.repProcessedHtml );
 	const member = cheerio.load( input.memberServerHtml );
+	const repScripts = scriptDependencies( repProcessed, input.baseUrl, input.styleNormalization );
+	const memberScripts = scriptDependencies( member, input.baseUrl, input.styleNormalization );
 	const repBody = repServer( 'body' ).get( 0 ) as Element | undefined;
 	const memberBody = member( 'body' ).get( 0 ) as Element | undefined;
 	const processedBody = repProcessed( 'body' ).get( 0 ) as Element | undefined;
@@ -714,7 +793,28 @@ export function deriveMemberDocument( input: {
 	if ( mountGate ) return { ok: false, gate: mountGate };
 	const slots: Slot[] = [];
 	findServerSlots( repBody, memberBody, slots );
-	if ( ! slots.length ) {
+	const productChanged = transplantProduct( repServer, repProcessed, member, input.baseUrl );
+	if ( productChanged ) {
+		const original = cartButton( repServer );
+		const captured = cartButton( repProcessed );
+		// An extra member button can replace the entire parent as a subtree,
+		// bypassing attribute mapping and introducing competing purchase keys.
+		if ( original && captured && member( CART_BUTTONS ).length > 1 ) {
+			return { ok: false, gate: { code: 'slot_anchor_unmapped', reason: 'one captured cart button has multiple member candidates' } };
+		}
+		const source = cartButton( member );
+		if ( original && captured && source && original.attribs[ 'data-add-cart' ] === captured.attribs[ 'data-add-cart' ] ) {
+			// IDs are themselves member content. Pair the two server buttons by
+			// their structural path, reserving representative IDs for capture.
+			const anchor = slotAnchor( original, repBody, new Map() );
+			const processedAnchor = capturedAnchor( original, repBody, anchorCounts, unwrapped );
+			if ( processedAnchor && resolveAnchor( processedBody, processedAnchor, node => node === captured ) === captured &&
+				resolveAnchor( memberBody, anchor, node => node === source ) === source ) {
+				captured.attribs[ 'data-add-cart' ] = source.attribs[ 'data-add-cart' ];
+			}
+		}
+	}
+	if ( ! slots.length && ! productChanged ) {
 		// Nothing to transplant: the member is the representative byte for byte
 		// in content. That is a legitimate derived member with zero slots.
 		return finish( islands.length ? restoreIslands() : input.repProcessedHtml, { slots: 0, subtreeSlots: 0 }, 0 );
@@ -744,14 +844,15 @@ export function deriveMemberDocument( input: {
 	let unobservedSlots = 0;
 	const mapped: Array< { slot: Slot; anchor: SlotAnchor; node: Element } > = [];
 	for ( const { slot, anchor } of located ) {
-		const matchesText = ( candidate: Element ): boolean => slot.kind === 'attribute' || anchorText( candidate, mounts ) === anchorText( slot.repNode );
+		const matchesText = ( candidate: Element ): boolean => slot.kind === 'attribute' || slot.kind === 'reference' || anchorText( candidate, mounts ) === anchorText( slot.repNode );
 		const resolvable = capturedAnchor( slot.repNode, repBody, anchorCounts, unwrapped );
 		const node = resolvable && resolveAnchor( processedBody, resolvable, candidate => candidate.name === slot.repNode.name && matchesText( candidate ) );
 		if ( ! node || node.name !== slot.repNode.name ) {
+			if ( slot.kind === 'reference' ) continue;
 			return { ok: false, gate: { code: 'slot_anchor_unmapped', reason: `slot at ${ describeAnchor( anchor ) } has no matching anchor in the representative's captured document` } };
 		}
 		if ( ! matchesText( node ) ) {
-			return { ok: false, gate: { code: 'slot_anchor_unmapped', reason: `slot at ${ describeAnchor( anchor ) } carries different text in the representative's captured document than in its server document` } };
+			return { ok: false, gate: { code: 'slot_anchor_unmapped', reason: `slot at ${ describeAnchor( anchor ) } carries different text in the representative's captured document than in its ${ documents } document` } };
 		}
 		if ( slot.kind === 'subtree' || slot.kind === 'element' ) {
 			subtreeSlots++;
@@ -767,6 +868,18 @@ export function deriveMemberDocument( input: {
 		mapped.push( { slot, anchor, node } );
 	}
 	for ( const { slot, anchor, node } of mapped ) {
+		if ( slot.kind === 'reference' ) {
+			for ( const { attribute, value } of slot.replacement as Array< { attribute: string; value: string } > ) {
+				const captured = resolveUrl( node.attribs[ attribute ] ?? '', input.baseUrl );
+				if ( captured !== resolveUrl( slot.repNode.attribs[ attribute ] ?? '', input.baseUrl ) ) continue;
+				if ( value === '' ) delete node.attribs[ attribute ];
+				else {
+					node.attribs[ attribute ] = value;
+					if ( ! namesElement( node, attribute ) ) references.push( ...srcsetCandidates( value ).map( candidate => candidate.url ) );
+				}
+			}
+			continue;
+		}
 		if ( ! applySlot( repProcessed, node, slot ) ) {
 			return { ok: false, gate: { code: 'slot_anchor_unmapped', reason: `slot at ${ describeAnchor( anchor ) } has a different text layout in the representative's captured document` } };
 		}
@@ -808,14 +921,17 @@ export function deriveMemberDocument( input: {
 		else repProcessed( 'head' ).append( replacements.map( node => member.html( node ) ).join( '' ) );
 		originals.remove();
 	}
-	return finish( restoreIslands(), { slots: slots.length, subtreeSlots }, unobservedSlots );
+	return finish( restoreIslands(), { slots: mapped.length, subtreeSlots }, unobservedSlots );
 }
 
 /**
  * Every rendering of the representative's featured image, as a URL (any
  * rendition query kept) or URL-encoded in inline data, becomes the member's.
+ * A link to the representative that the member's own server document also
+ * carries (a recent-posts card in shared chrome, say) is the representative's
+ * card on every page, so its image stays.
  */
-export function withMemberFeaturedImage( html: string, images: { representative?: string; member?: string } | undefined ): string {
+export function withMemberFeaturedImage( html: string, images: { representative?: string; member?: string } | undefined, context?: { representativeUrl: string; memberServerHtml: string } ): string {
 	const from = images?.representative?.split( '?' )[ 0 ];
 	const to = images?.member?.split( '?' )[ 0 ];
 	if ( ! from || ! to || from === to ) return html;
@@ -823,7 +939,39 @@ export function withMemberFeaturedImage( html: string, images: { representative?
 	// A URL ends where its path ends: `banner.jpg` must not match `banner.jpg2`.
 	// Encoded, it ends at an escape (`%22`, `%3F`) instead of a raw delimiter.
 	const replaced = ( text: string, a: string, b: string, pathCharacters: string ) => text.replace( new RegExp( `${ escape( a ) }(?![${ pathCharacters }])`, 'g' ), b );
-	return replaced( replaced( html, from, to, '\\w.~/%-' ), encodeURIComponent( from ), encodeURIComponent( to ), '\\w.~-' );
+	const swap = ( text: string ) => replaced( replaced( text, from, to, '\\w.~/%-' ), encodeURIComponent( from ), encodeURIComponent( to ), '\\w.~-' );
+	if ( ! context ) return swap( html );
+	const representative = routeOf( context.representativeUrl, context.representativeUrl );
+	const linksToRepresentative = ( text: string ) => [ ...text.matchAll( ANCHOR ) ].filter( match => routeOf( hrefOf( match[ 1 ]! ), context.representativeUrl ) === representative );
+	if ( ! linksToRepresentative( context.memberServerHtml ).length ) return swap( html );
+	// Anchors do not nest, so each one ends at the next `</a>`.
+	let result = '';
+	let cursor = 0;
+	for ( const match of linksToRepresentative( html ) ) {
+		if ( match.index! < cursor ) continue;
+		const close = html.indexOf( '</a>', match.index! );
+		const end = close < 0 ? html.length : close + 4;
+		result += swap( html.slice( cursor, match.index ) ) + html.slice( match.index, end );
+		cursor = end;
+	}
+	return result + swap( html.slice( cursor ) );
+}
+
+const ANCHOR = /<a\b([^>]*)>/gi;
+
+function hrefOf( attributes: string ): string | undefined {
+	return /\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec( attributes )?.slice( 1 ).find( value => value !== undefined );
+}
+
+/** Host and path of a link, with `index.html` and a trailing slash dropped. */
+function routeOf( href: string | undefined, baseUrl: string ): string | undefined {
+	if ( href === undefined ) return undefined;
+	try {
+		const url = new URL( href.replace( /&amp;/g, '&' ), baseUrl );
+		return url.host + url.pathname.replace( /\/index\.html?$/i, '' ).replace( /\/+$/, '' );
+	} catch {
+		return undefined;
+	}
 }
 
 /** The document with every element matching the content slot emptied. */
@@ -876,7 +1024,7 @@ function equivalentFluidStyles( left: string[], right: string[] ): boolean {
 
 /**
  * Compare a derived member against its real browser capture, on the six
- * acceptance checks of #784 phase 1: text, links, images, skeleton, fluid
+ * acceptance checks of #784 phase 1: text, links (reference attributes included), images, skeleton, fluid
  * rules and head styles. Runs offline, no browser: the checks diff the two
  * processed documents with the same normalization capture applies.
  */
@@ -980,9 +1128,22 @@ export function compareDerivedWithCapture( input: {
 		const { skeleton: hash } = templateFingerprint( $.html(), input.baseUrl, undefined, undefined, input.runtimeStateClasses );
 		return hash;
 	};
+	// An attribute that names the member's own file, address or element in its server
+	// document, and still does in its real capture, must do so in the derived
+	// document. One a script rewrote in the capture proves nothing.
+	const referencesFollow = (): boolean => {
+		if ( input.repServerHtml === undefined || input.memberServerHtml === undefined ) return true;
+		const [ repBody, memberBody ] = [ input.repServerHtml, input.memberServerHtml ].map( html => cheerio.load( html )( 'body' ).get( 0 ) as Element );
+		const slots: Slot[] = [];
+		findServerSlots( repBody!, memberBody!, slots );
+		const expected = slots.flatMap( slot => slot.kind === 'reference' ? slot.replacement as Array< { attribute: string; value: string } > : [] ).filter( ( { value } ) => value !== '' );
+		const holds = ( $: cheerio.CheerioAPI, { attribute, value }: { attribute: string; value: string } ) => $( 'body, body *' ).toArray()
+			.some( element => resolveUrl( ( element as Element ).attribs[ attribute ] ?? '', input.baseUrl ) === resolveUrl( value, input.baseUrl ) );
+		return expected.every( reference => holds( derived, reference ) || ! holds( real, reference ) );
+	};
 	const checks = {
 		text: documentText( derived ) === documentText( real ),
-		links: collect( derived, 'a[href]', 'href' ).join( '\n' ) === collect( real, 'a[href]', 'href' ).join( '\n' ),
+		links: collect( derived, 'a[href]', 'href' ).join( '\n' ) === collect( real, 'a[href]', 'href' ).join( '\n' ) && referencesFollow(),
 		images: images( derived ) === images( real ),
 		skeleton: skeleton( derived ) === skeleton( real ),
 		headStyles: styles( derived, derivedInline ).join( '\n' ) === styles( real, realInline ).join( '\n' ) &&

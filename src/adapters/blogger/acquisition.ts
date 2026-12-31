@@ -1,6 +1,7 @@
 import * as cheerio from 'cheerio';
 import type { HttpAcquisitionProfile, HttpDocumentContext, PreparedHttpDocument } from '../../platform/acquisition.js';
 import { detection } from './detection.js';
+import { dropPhoneRenditionLinks } from './phone-rendition.js';
 
 const DESKTOP_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const MOBILE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
@@ -74,6 +75,8 @@ export function prepareBloggerDocument(html: string, context: HttpDocumentContex
 		}
 		if (isExecutable(type)) node.remove();
 	});
+
+	dropPhoneRenditionLinks($, context.finalUrl);
 
 	$('details').each((_, element) => {
 		const details = $(element);

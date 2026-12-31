@@ -1,6 +1,6 @@
 import { documentRequestUrl, normalizedUrl } from '../url/route-key.js';
 import type { SiteRouteScope } from '../../platform/types.js';
-import { routeInScope, scopedRouteKey, validateRouteScope } from '../url/route-scope.js';
+import { RouteSpellings, routeInScope, scopedRouteKey, validateRouteScope } from '../url/route-scope.js';
 import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, routeBudgetReason } from '../route-budget.js';
 import type { CanonicalRouteAlias } from '../route-aliases.js';
 import { actionUrlExclusion, platformRuntimeExclusion } from '../url/action-url.js';
@@ -10,6 +10,9 @@ import { onSiteOrigin } from './same-origin.js';
 
 /** A link target that names a resource, never a page: owned by media or resource acquisition, not route capture. */
 export const NON_DOCUMENT_URL = 'non_document_url' as const satisfies DiagnosticCode;
+
+/** Why a route whose server response was read is no page of its own. */
+export type NonPage = Pick<FrontierDiagnostic, 'code' | 'reason'>;
 
 export interface LinkedPageLimits {
 	maxPages?: number;
@@ -44,14 +47,17 @@ export class LinkedFrontier {
 	private readonly routeIdentities = new Map<string, string>();
 	private readonly capturePageLimit?: number;
 	private readonly templateSample?: (url: string) => string | undefined;
+	private readonly nonPage?: (url: string) => NonPage | undefined;
 
-	constructor(limits: LinkedPageLimits & {capturePageLimit?: number; templateSample?: (url: string) => string | undefined} = {}, now = Date.now(), private readonly routeScope?: SiteRouteScope,
+	constructor(limits: LinkedPageLimits & {capturePageLimit?: number; templateSample?: (url: string) => string | undefined; nonPage?: (url: string) => NonPage | undefined} = {}, now = Date.now(), private readonly routeScope?: SiteRouteScope,
 		/** Routes dropped before capture because their rel=canonical is another inventory route. */
 		private aliases: ReadonlyMap<string, string> = new Map(),
 		private aliasRecords: readonly CanonicalRouteAlias[] = [],
-		private readonly runtime?: { sourceUrl: string; runtimePaths?: readonly string[] }) {
+		private readonly runtime?: { sourceUrl: string; runtimePaths?: readonly string[] },
+		private readonly spellings = new RouteSpellings(routeScope)) {
 		this.capturePageLimit = limits.capturePageLimit;
 		this.templateSample = limits.templateSample;
+		this.nonPage = limits.nonPage;
 		if (routeScope) validateRouteScope(routeScope);
 		this.limits = {
 			maxPages: limits.maxPages ?? 256,
@@ -65,7 +71,7 @@ export class LinkedFrontier {
 	}
 
 	registerAliases( aliases: readonly CanonicalRouteAlias[] ): void {
-		this.aliases = new Map( [ ...this.aliases, ...aliases.map( ( { url, canonicalUrl } ) => [ scopedRouteKey( url, this.routeScope ), scopedRouteKey( canonicalUrl, this.routeScope ) ] as const ) ] );
+		this.aliases = new Map( [ ...this.aliases, ...aliases.map( ( { url, canonicalUrl } ) => [ this.spellings.of( url ), this.spellings.of( canonicalUrl ) ] as const ) ] );
 		this.aliasRecords = [ ...this.aliasRecords, ...aliases ];
 	}
 
@@ -79,7 +85,7 @@ export class LinkedFrontier {
 		// A scheme-only variant of a linked route (http:// of an https entry) is
 		// that route: key it on the entry origin so it never becomes a new page.
 		if (ownership === 'linked' && this.runtime) url = documentRequestUrl(onSiteOrigin(url, this.runtime.sourceUrl)?.href ?? url);
-		url = scopedRouteKey(url, this.routeScope);
+		url = this.spellings.of(url);
 		// A link to a route whose server-HTML canonical is another inventory route
 		// counts as a link to that route: the capture holds its document, so the
 		// alias never spends budget and its canonical carries the evidence.
@@ -98,10 +104,15 @@ export class LinkedFrontier {
 			this.omit(url, NON_DOCUMENT_URL, 'URL identifies a non-document resource');
 			return false;
 		}
-		const owner = this.routeIdentities.get(normalizedUrl(url));
+		const nonPage = this.nonPage?.(url);
+		if (nonPage) {
+			this.omit(url, nonPage.code, nonPage.reason);
+			return false;
+		}
+		const owner = this.routeIdentities.get(this.identity(url));
 		// Only a redirect replacing its own identity (for example /a -> /a/)
 		// may bypass identity membership. Another admitted route owns its target.
-		const replacesSelf = ownership === 'alias' && redirectFrom !== undefined && owner === scopedRouteKey(redirectFrom, this.routeScope);
+		const replacesSelf = ownership === 'alias' && redirectFrom !== undefined && owner === redirectFrom;
 		if ((owner !== undefined && !replacesSelf) || this.depths.has(url) || (ownership === 'linked' && this.required.has(url))) return false;
 		this.required.add(url);
 		// The caller's route budget bounds every new route: adapter inventory and
@@ -135,9 +146,13 @@ export class LinkedFrontier {
 			const row = this.diagnostics[i]!;
 			if (row.url === url && (row.code === 'linked_page_budget_exhausted' || row.code === ROUTE_OMITTED_BY_BUDGET || row.code === ROUTE_OMITTED_BY_TEMPLATE_SAMPLING)) this.diagnostics.splice(i, 1);
 		}
-		this.routeIdentities.set(normalizedUrl(url), url);
+		this.routeIdentities.set(this.identity(url), url);
 		this.depths.set(url, depth);
 		return true;
+	}
+
+	private identity(url: string): string {
+		return normalizedUrl(scopedRouteKey(url, this.routeScope));
 	}
 
 	private omit(url: string, code: DiagnosticCode, reason: string): void {

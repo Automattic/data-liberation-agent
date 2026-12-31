@@ -70,6 +70,7 @@ describe.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('data-liberation <url> 
       complete: true,
       entrypointCaptured: true,
       missingRoutes: [],
+      missingRoutesTotal: 0,
       routesCaptured: 2,
       routesSkipped: 0,
       routesFailed: 0,
@@ -88,12 +89,12 @@ describe.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('data-liberation <url> 
   }, 240_000);
 
   it('exits non-zero with the JSON error shape and empty stdout when the entrypoint is not captured', async () => {
-    const url = await serve((_request, response) => { response.statusCode = 404; response.setHeader('Content-Type', 'text/html'); response.end('<h1>Not found</h1>'); });
+    const url = await serve((_request, response) => { response.statusCode = 401; response.setHeader('Content-Type', 'text/html'); response.end('<h1>Login required</h1>'); });
     const result = await runCli([url, '--json', '--output', outputBase(), '--trusted-origin', url, ...FAST]);
     expect(result.code).toBe(1);
     expect(result.stdout).toBe('');
     const error = JSON.parse(result.stderr.trim().split('\n').at(-1)!);
-    expect(error).toMatchObject({ error: expect.stringContaining('HTTP 404'), code: 'entrypoint_not_captured', evidence: { sourceUrl: url } });
+    expect(error).toMatchObject({ error: expect.stringContaining('HTTP 401'), code: 'entrypoint_not_captured', evidence: { sourceUrl: url, cause: 'login_required' } });
   }, 240_000);
 
   it('rejects --json with --serve or --checkpoint before any request', async () => {
@@ -101,7 +102,7 @@ describe.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('data-liberation <url> 
       const result = await runCli(['https://example.invalid/', '--json', flag]);
       expect(result.code).toBe(1);
       expect(result.stdout).toBe('');
-      expect(JSON.parse(result.stderr.trim())).toEqual({ error: expect.stringContaining(`--json cannot be combined with ${flag}`) });
+      expect(JSON.parse(result.stderr.trimEnd().split('\n').at(-1)!)).toEqual({ error: expect.stringContaining(`--json cannot be combined with ${flag}`) });
     }
   }, 60_000);
 });

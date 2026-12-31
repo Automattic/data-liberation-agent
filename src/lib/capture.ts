@@ -13,6 +13,8 @@
  *   section media   asset verification and section media (capture/section-media.ts)
  *   derivation      template-cluster derivation and the HTTP fallback for
  *                   budget omissions (capture/template-derivation.ts)
+ *   box-tree widths widths a page's script denied the live capture, observed on
+ *                   the saved document (capture/rearranged-widths.ts)
  *   outcome         diagnostics and counters; with `checkpoint`, a resumable
  *                   receipt instead of an export (capture/outcome.ts)
  *   export          `website/` and the amended receipt (capture/export-site.ts)
@@ -32,6 +34,7 @@ import type { MissingRoute } from './capture-usability.js';
 import type { RouteDiagnostic } from './capture-export-routes.js';
 import type { RouteLimit } from './route-budget.js';
 import { sourceRequestContext, SourceRequestGovernors } from './source-request-governor.js';
+import { withInPlaceViews } from './screenshot/in-place-views.js';
 import { assertEntrypointHasContent } from './source-content.js';
 import { runBrowserPass } from './capture/browser-pass.js';
 import { captureRunConfig, type CaptureRunConfig } from './capture/config.js';
@@ -43,6 +46,7 @@ import { CaptureProgressClock } from './capture/progress.js';
 import { discoverRoutes, selectRoutes, type RoutePlan } from './capture/route-plan.js';
 import { collectSectionMedia } from './capture/section-media.js';
 import { deriveTemplateRoutes } from './capture/template-derivation.js';
+import { observeRearrangedWidths } from './capture/rearranged-widths.js';
 
 export interface CaptureProgress {
 	unit?: 'routes' | 'documents';
@@ -181,7 +185,7 @@ export interface CaptureOptions {
 	 * profiles and each lost profile is a `route_profile_capture_timeout` (and,
 	 * at export, `route_profile_uncaptured`) row. Default: derived from
 	 * `timeBudgetMs` and the admitted concurrency, never below
-	 * `ROUTE_DEADLINE_MIN_MS` (10 min); without `timeBudgetMs`, that floor
+	 * `ROUTE_DEADLINE_MIN_MS` (15 min); without `timeBudgetMs`, that floor
 	 * applies on its own. `0` disables the deadline.
 	 */
 	routeDeadlineMs?: number;
@@ -322,12 +326,16 @@ export async function captureWebsite(
 	// acquisition and each redirect hop — sees exactly that set through the
 	// capture context. Malformed entries reject here, before any work starts.
 	normalizeTrustedOrigins( options.trustedOrigins );
-	const governors = new SourceRequestGovernors();
+	const config = await captureRunConfig( options );
+	const governors = new SourceRequestGovernors({ captureDeadline: config.browser.timeBudget?.abandonAt });
 	return sourceRequestContext.run(governors, async () => {
-		try { return await runWithTrustedOrigins( options.trustedOrigins, () => runCaptureWebsite( options, dependencies, governors ) ); }
+		try { return await runWithTrustedOrigins( options.trustedOrigins, () => withInPlaceViews( () => runCaptureWebsite( config, dependencies, governors ) ) ); }
 		finally {
 			const attribution = governors.attribution();
-			process.stderr.write(`[source-requests] ${JSON.stringify(governors.stats())} attribution=${JSON.stringify(attribution.origins.map(({ origin, totals }) => ({ origin, totals })))}\n`);
+			const stats = governors.stats();
+			const waits = stats.flatMap(({ origin, throttleWaitMs }) => throttleWaitMs === undefined ? [] : [{ origin, throttleWaitMs }]);
+			if (waits.length) process.stderr.write(`[timing] source throttle recovery ${JSON.stringify(waits)}\n`);
+			process.stderr.write(`[source-requests] ${JSON.stringify(stats)} attribution=${JSON.stringify(attribution.origins.map(({ origin, totals }) => ({ origin, totals })))}\n`);
 			// Diagnostics must never turn an otherwise successful capture into a failure.
 			try {
 				mkdirSync(options.outputDir, { recursive: true });
@@ -338,11 +346,10 @@ export async function captureWebsite(
 }
 
 async function runCaptureWebsite(
-	options: CaptureOptions,
+	config: CaptureRunConfig,
 	dependencies: CaptureDependencies,
 	governors: SourceRequestGovernors
 ): Promise< CaptureResult > {
-	const config = await captureRunConfig( options );
 	const progress = new CaptureProgressClock( config.startedAt, config.onProgress );
 	const source = await resolveEntrySource( config.entry, dependencies, governors );
 	const discovered = await discoverRoutes( config.routes, source, governors, progress );
@@ -351,8 +358,9 @@ async function runCaptureWebsite(
 	if ( config.acquisition === 'http' ) return captureOverHttp( config, source, plan, governors, progress );
 
 	const pass = await runBrowserPass( config.browser, source, plan, governors, progress );
-	const mediaStartedAt = await collectSectionMedia( config.media, source, pass, governors, progress );
+	const mediaStartedAt = await collectSectionMedia( config.media, source, plan, pass, governors, progress );
 	const derivation = await deriveTemplateRoutes( config.derivation, source, plan, pass, governors, mediaStartedAt );
+	await observeRearrangedWidths( config.media );
 	const exportStartedAt = Date.now();
 	progress.emit( { phase: 'finalizing', current: pass.screenshotResult.captured, total: pass.screenshotResult.urls.length } );
 	const outcome = summarizeCapture( config.completion, source, plan, pass, derivation, governors );

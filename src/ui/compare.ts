@@ -11,13 +11,15 @@ import { summariseFindings } from '../lib/fidelity/self-consistency.js';
 
 export async function runCompare(
 	directory: string,
-	options: { screenshots?: boolean; candidateUrl?: string; motionContract?: MotionContract; profiles?: string[]; stage?: import('../lib/fidelity/reference.js').FidelityStage; log?: (message: string) => void; write?: (message: string) => void } = {}
+	options: { screenshots?: boolean; candidateUrl?: string; candidateRoutes?: Record<string, string>; sourceObservations?: string; motionContract?: MotionContract; profiles?: string[]; stage?: import('../lib/fidelity/reference.js').FidelityStage; log?: (message: string) => void; write?: (message: string) => void } = {}
 ): Promise< FidelityReport > {
 	const write = options.write ?? ((message: string) => { process.stdout.write(message); });
 	const report = await checkFidelity( {
 		directory,
 		screenshots: options.screenshots,
 		candidateUrl: options.candidateUrl,
+		candidateRoutes: options.candidateRoutes,
+		sourceObservations: options.sourceObservations,
 		motionContract: options.motionContract,
 		stage: options.stage,
 		profiles: options.profiles,
@@ -39,7 +41,8 @@ export async function runCompare(
 	}
 
 	// Tier two, over the sampled routes.
-	for ( const item of report.pending ?? [] ) write( `${ item.stage } ${ item.route } ${ item.profile ? `${ item.profile } ` : '' }${ item.viewport }px ${ item.state } UNPROVEN: ${ item.reason }\n` );
+	for ( const [ route, url ] of Object.entries( report.candidateRoutes ?? {} ) ) write( `${ route } compared at mapped candidate URL ${ url }\n` );
+	for ( const item of report.pending ?? [] ) write( `${ item.stage } ${ item.route } ${ item.profile ? `${ item.profile } ` : '' }${ ( item.affectedViewports ?? [ item.viewport ] ).join( ', ' ) }px ${ item.state } UNPROVEN: ${ item.reason }\n` );
 	for ( const score of report.scores ) {
 		const mark = score.pass ? 'ok' : 'FAIL';
 		write( `${ score.stage ?? report.stage ?? 'drift' } ${ score.route } ${ score.profile ? `${ score.profile } ` : '' }${ score.viewport }px ${ score.state ?? 'baseline' } ${ mark }` );
@@ -57,7 +60,7 @@ export async function runCompare(
 		? `, ${ report.routesCleanupUnproven.length } not compared because their capture cleanup is unproven (${ report.routesCleanupUnproven.join( ', ' ) })`
 		: '';
 	const scope = `${ consistency.routes } route(s) checked offline, ${ report.routes.length } of ${ report.routesAvailable } in ${ report.stage ?? 'drift' } scope${ unproven }`;
-	if ( report.coverage ) write( `Coverage: ${ report.coverage.measured }/${ report.coverage.required } required cells; ${( report.pending ?? [] ).length} pending; ${ report.coverage.unknowns.join( '; ' ) }\n` );
+	if ( report.coverage ) write( `Coverage: ${ report.coverage.measured }/${ report.coverage.required } required cells; ${ report.coverage.required - report.coverage.measured - ( report.coverage.observedOutcomes ?? 0 ) } pending; ${ report.coverage.unknowns.join( '; ' ) }\n` );
 	write(
 		report.pass
 			? `Passed: ${ scope }, against ${ report.sourceUrl }\n`

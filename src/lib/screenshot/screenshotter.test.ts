@@ -59,6 +59,7 @@ vi.mock('./runtime-memory.js', () => ({
 // Collection ownership is covered with real DOMs in collection-capture.test.ts.
 // The generic evaluate fallback below returns design tokens, not region arrays;
 // it must not accidentally stand in for collection discovery.
+vi.mock( './scroll-state-capture.js', () => ( { captureScrollStates: vi.fn().mockResolvedValue( undefined ) } ) );
 vi.mock('./collection-capture.js', () => ({
 	captureCollections: vi.fn().mockResolvedValue([]),
 }));
@@ -87,7 +88,7 @@ function makeGoodPage(gotoStatus: number | ((url: string) => number) = 200) {
     close: vi.fn().mockResolvedValue(undefined),
     route: vi.fn().mockResolvedValue(undefined),
     unroute: vi.fn().mockResolvedValue(undefined),
-    mainFrame: vi.fn().mockReturnValue({}),
+    mainFrame: vi.fn().mockReturnValue({ childFrames: () => [] }),
     frames: vi.fn().mockReturnValue([]),
     context: vi.fn().mockReturnValue({ addInitScript: vi.fn().mockResolvedValue(undefined), newCDPSession: vi.fn().mockResolvedValue({
       on: vi.fn(),
@@ -134,8 +135,10 @@ function makeGoodPage(gotoStatus: number | ((url: string) => number) = 200) {
       const s = String(fn);
       // DOM-free fixture: no runtime viewport writes.
       if (s.includes('viewportReactive')) return false;
+      if (s.includes('baseUrl: document.baseURI')) return { url: page.url(), baseUrl: page.url() };
       // DOM-free fixture: there are no icon glyphs.
       if (s.includes('glyphs.push')) return [];
+      if (s.includes('swap.still')) return [];
       if (s.includes('document.documentElement.classList')) return { width: 1440, html: [], body: [] };
       // This transport fixture has no native animations; browser behavior is
       // exercised by native-view-timelines.test.ts with real Chromium.
@@ -226,8 +229,9 @@ describe('captureScreenshots', () => {
 			const breakdowns = lines.filter( line => line.startsWith( '[timing] route-phases ' ) );
 			expect( breakdowns ).toHaveLength( 2 );
 			for ( const line of breakdowns ) {
-				const { url, ...phases } = JSON.parse( line.slice( '[timing] route-phases '.length ) );
+				const { url, documents, ...phases } = JSON.parse( line.slice( '[timing] route-phases '.length ) );
 				expect( url ).toMatch( /^https:\/\/example\.com\/[ab]$/ );
+				expect( documents ).toEqual( { loads: {}, reused: {} } );
 				expect( phases ).toHaveProperty( 'other' );
 				const total = Object.values( phases ).reduce( ( sum: number, ms ) => sum + Number( ms ), 0 );
 				const routeLine = lines.find( item => item.startsWith( '[timing] route ' ) && item.endsWith( url ) );
@@ -592,7 +596,7 @@ describe('captureScreenshots', () => {
     }
   });
 
-  it('snapshots the initial document before learning and captures the prepared visual reference before final serialization', async () => {
+  it('snapshots the initial document before learning and projects the learned evidence before the full-page raster', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ss-'));
     const pages: ReturnType<typeof makeGoodPage>[] = [];
     try {
@@ -624,7 +628,7 @@ describe('captureScreenshots', () => {
       const finalSerialization = pages[0].evaluate.mock.invocationCallOrder.filter(
         (_: number, index: number) => String(pages[0].evaluate.mock.calls[index][0]).includes('DOCTYPE'),
       ).at(-1);
-      expect(pages[0].screenshot.mock.invocationCallOrder[0]).toBeLessThan(finalSerialization!);
+      expect(finalSerialization!).toBeLessThan(pages[0].screenshot.mock.invocationCallOrder[0]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -777,9 +781,11 @@ describe('captureScreenshots', () => {
         p.evaluate = vi.fn().mockImplementation(async (fn: unknown) => {
           const s = String(fn);
           if (s.includes('glyphs.push')) return [];
+          if (s.includes('swap.still')) return [];
           if (s.includes('DOCTYPE')) return { html: '<html><body>hello</body></html>', findings: [] };
           if (s.includes('__dlaCleanup')) return { url: 'https://example.com/short', viewport: 1440, removed: 0, records: [], truncated: false, failures: [], residual: 0 };
           if (s.includes('document.documentElement.classList')) return { width: 1440, html: [], body: [] };
+          if (s.includes('baseUrl: document.baseURI')) return { url: p.url(), baseUrl: p.url() };
           if (s.includes('scrollHeight')) return 500;
           // site-analysis evaluate
           if (s.includes('tokenRules')) return { backgrounds: [], typography: {}, components: {}, document: { title: '', metaDescription: '', openGraph: {}, jsonLd: [], htmlBytes: 0 }, media: [], tokenRules: [] };

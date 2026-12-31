@@ -29,7 +29,7 @@ export interface RuntimeStyleWrites {
 	written( element: Element ): boolean;
 	/** Script registered something that can react to a viewport change. */
 	viewportReactive(): boolean;
-	/** Distinct inline transforms written without an intervening viewport resize or scroll. */
+	/** Distinct inline transforms written after layout settled, without an intervening viewport resize or scroll. Corrections made while the page loads are layout. A finished fade-in entrance is not motion. */
 	movingTransform( element: Element ): boolean;
 	/** Drain and begin/end style-mutation evidence for a height-only probe. */
 	heightProbe( active: boolean ): Element[];
@@ -38,6 +38,12 @@ export interface RuntimeStyleWrites {
 	 * the first resize. A sheet inserted at another width reads as empty.
 	 */
 	loadSheets(): { width: number; sheets: Array< [ HTMLStyleElement, string ] > } | null;
+	/**
+	 * Capture copied a sheet's applied rules into its text. If that text was
+	 * still the load-time text, the copy becomes the load-time record: the old
+	 * text never held rules the source added with `insertRule`.
+	 */
+	sheetTextSynced( style: HTMLStyleElement, before: string, after: string ): void;
 }
 
 export function observeRuntimeStyleWrites(): void {
@@ -46,7 +52,21 @@ export function observeRuntimeStyleWrites(): void {
 	const styled = new WeakSet< Node >();
 	const inserted = new WeakSet< Node >();
 	const movingTransforms = new WeakSet< Element >();
-	let transforms = new WeakMap< Element, string >();
+	// Moved only while partly transparent: an entrance, once it is fully opaque.
+	const fadingTransforms = new WeakSet< Element >();
+	const translucent = ( style: CSSStyleDeclaration ) => style.opacity !== '' && Number( style.opacity ) < 1;
+	let transforms = new WeakMap< Element, { value: string; settled: boolean } >();
+	// First writes whose layout has not settled yet, awaiting a timer.
+	let settling: Array< { settled: boolean } > = [];
+	// Native timer: sources and later capture trackers may replace the global.
+	const later = window.setTimeout.bind( window );
+	/** How long a relayout may keep correcting an element after its first write. */
+	const layoutSettleMs = 100;
+	/** How long after `load` a page may still correct its first layout for a font or image that just arrived. */
+	const loadSettleMs = 1000;
+	// Corrections made while the page loads are layout however far apart they
+	// are. The first resize ends this too, for a page whose `load` never fires.
+	let loading = document.readyState !== 'complete';
 	let transformWidth = innerWidth;
 	let transformHeight = innerHeight;
 	let transformScrollX = scrollX;
@@ -60,15 +80,30 @@ export function observeRuntimeStyleWrites(): void {
 	let loadSheets: Array< [ HTMLStyleElement, string ] > | null = null;
 	const bornElsewhere = new Set< HTMLStyleElement >();
 	window.addEventListener( 'resize', () => {
+		loading = false;
 		loadSheets ??= [ ...document.querySelectorAll( 'style' ) ].map( style => [ style, style.textContent ?? '' ] );
 	}, { once: true } );
+	// A timer, not a timestamp: passes in one task or frame stay one layout
+	// however long a busy main thread takes to run them.
+	const settle = () => {
+		if ( loading || ! settling.length ) return;
+		const written = settling;
+		settling = [];
+		later( () => {
+			record( observer.takeRecords() );
+			for ( let index = 0; index < written.length; index++ ) written[ index ]!.settled = true;
+		}, layoutSettleMs );
+	};
 	const record = ( mutations: MutationRecord[] ) => {
 		// Start a new observation window on resize, before its delayed handlers
-		// write geometry. The first write is layout; another distinct transform
-		// at this same viewport is motion, not a width sample. A scroll-linked
-		// transform (parallax) is a function of the scroll offset, so capture's
-		// own lazy-load sweep starts a new window too: only a rewrite at the same
-		// viewport and offset is time-driven motion.
+		// write geometry. The first write is layout, and so are the corrections
+		// a multi-pass layout makes right after it (place, measure, place again)
+		// or while the page is still loading;
+		// a distinct transform at this same viewport once that has settled is
+		// motion, not a width sample. A scroll-linked transform (parallax) is a
+		// function of the scroll offset, so capture's own lazy-load sweep starts a
+		// new window too: only a rewrite at the same viewport and offset is
+		// time-driven motion.
 		if ( innerWidth !== transformWidth || innerHeight !== transformHeight ||
 			scrollX !== transformScrollX || scrollY !== transformScrollY ) {
 			transforms = new WeakMap();
@@ -90,19 +125,28 @@ export function observeRuntimeStyleWrites(): void {
 					const next = mutations.slice( index + 1 ).find( entry => entry.type === 'attributes' && entry.target === mutation.target );
 					declaration.cssText = next ? next.oldValue ?? '' : mutation.target.getAttribute( 'style' ) ?? '';
 					const value = declaration.transform;
+					const fading = translucent( declaration );
 					declaration.cssText = mutation.oldValue ?? '';
 					if ( declaration.transform !== value ) {
 						const previous = transforms.get( mutation.target );
-						if ( previous !== undefined && previous !== value ) movingTransforms.add( mutation.target );
-						transforms.set( mutation.target, value );
+						if ( previous ) {
+							if ( previous.settled && previous.value !== value ) ( fading ? fadingTransforms : movingTransforms ).add( mutation.target );
+							previous.value = value;
+						} else {
+							const written = { value, settled: false };
+							transforms.set( mutation.target, written );
+							settling.push( written );
+						}
 					}
 				}
 				if ( mutation.target instanceof Element ) heightProbe?.add( mutation.target );
 			}
 			else if ( ready ) mutation.addedNodes.forEach( node => inserted.add( node ) );
 		}
+		settle();
 	};
 	const observer = new MutationObserver( record );
+	window.addEventListener( 'load', () => later( () => { loading = false; record( observer.takeRecords() ); }, loadSettleMs ), { once: true } );
 	observer.observe( document, { subtree: true, childList: true, attributes: true, attributeFilter: [ 'style' ], attributeOldValue: true } );
 	document.addEventListener( 'DOMContentLoaded', () => { record( observer.takeRecords() ); ready = true; }, { once: true } );
 
@@ -145,7 +189,8 @@ export function observeRuntimeStyleWrites(): void {
 		},
 		movingTransform( element ) {
 			record( observer.takeRecords() );
-			return movingTransforms.has( element );
+			return movingTransforms.has( element ) ||
+				( fadingTransforms.has( element ) && translucent( ( element as HTMLElement ).style ) );
 		},
 		viewportReactive() {
 			// Handler properties read as null (or undefined where unsupported) until set.
@@ -161,6 +206,10 @@ export function observeRuntimeStyleWrites(): void {
 		loadSheets() {
 			record( observer.takeRecords() );
 			return loadSheets && { width: loadWidth, sheets: [ ...loadSheets, ...[ ...bornElsewhere ].map( style => [ style, '' ] as [ HTMLStyleElement, string ] ) ] };
+		},
+		sheetTextSynced( style, before, after ) {
+			const entry = loadSheets?.find( ( [ recorded ] ) => recorded === style );
+			if ( entry && entry[ 1 ] === before ) entry[ 1 ] = after;
 		},
 	};
 	Object.defineProperty( window, key, { configurable: true, value: tracker } );

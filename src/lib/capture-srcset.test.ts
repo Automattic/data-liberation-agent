@@ -55,7 +55,7 @@ it('maps real browser responses at multiple viewports before exporting', async (
 		const references = [$('img').attr('src')!, ...srcsetReferences($('img').attr('srcset') ?? ''), ...srcsetReferences($('source').attr('srcset') ?? '')];
 		for (const reference of references) {
 			expect(reference).not.toMatch(/^https?:/);
-			expect(existsSync(join(outputDir, 'website', reference.replace(/^\//, '')))).toBe(true);
+			expect(existsSync(join(outputDir, 'website', reference.replace(/^\//, '').replace(/[?#].*$/, '')))).toBe(true);
 		}
 	} finally {
 
@@ -114,7 +114,7 @@ it('captures representative srcset renditions and exports resolvable references'
 		expect(references.length).toBeGreaterThan(0);
 		for (const reference of references) {
 			expect(reference).not.toMatch(/^https?:/);
-			expect(existsSync(join(outputDir, 'website', reference.replace(/^\//, ''))), reference).toBe(true);
+			expect(existsSync(join(outputDir, 'website', reference.replace(/^\//, '').replace(/[?#].*$/, ''))), reference).toBe(true);
 		}
 	} finally {
 

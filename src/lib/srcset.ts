@@ -1,3 +1,5 @@
+import { cssUrlTokens, decodeCssUrl, rewriteCssUrlReferences } from './css-url-escapes.js';
+
 /**
  * Rendered-source evidence on an `<img>` inside an art-directed `<picture>`:
  * the file the browser rendered (`currentSrc`) at the viewport this document
@@ -94,6 +96,37 @@ export function rewriteSrcset( value: string, replace: ( url: string ) => string
 	return result + value.slice( offset );
 }
 
+/** Chromium satisfies srcset selection from any candidate it already holds,
+ * preferring the densest cached one. Candidates the source named by distinct
+ * URLs but that localize to one portable file are therefore all "cached" once
+ * that file loads, and the browser picks the largest descriptor where the
+ * source picked by viewport (#2640). Give each such local candidate its own
+ * URL, keyed by its descriptor, so the portable file stays shared while
+ * selection keeps the source's descriptor semantics. Remote and single-use
+ * candidates are untouched. `value` may be HTML-escaped. */
+export function distinguishSharedSrcsetCandidates( value: string ): string {
+	const tokens = parseSrcset( value );
+	const isLocal = ( url: string ) => /^\/(?!\/)/.test( url );
+	const counts = new Map< string, number >();
+	for ( const { url } of tokens ) if ( isLocal( url ) ) counts.set( url, ( counts.get( url ) ?? 0 ) + 1 );
+	if ( ! [ ...counts.values() ].some( count => count > 1 ) ) return value;
+	const descriptors = new Map( tokens.map( token => [ token.start, token.descriptors.join( '' ) || '1x' ] ) );
+	let result = '';
+	let offset = 0;
+	for ( const token of tokens ) {
+		let url = token.url;
+		if ( ( counts.get( url ) ?? 0 ) > 1 ) {
+			const hash = url.indexOf( '#' );
+			const [ path, fragment ] = hash < 0 ? [ url, '' ] : [ url.slice( 0, hash ), url.slice( hash ) ];
+			const separator = ! path.includes( '?' ) ? '?' : value.includes( '&amp;' ) ? '&amp;' : '&';
+			url = `${ path }${ separator }srcset=${ descriptors.get( token.start ) }${ fragment }`;
+		}
+		result += value.slice( offset, token.start ) + url;
+		offset = token.end;
+	}
+	return result + value.slice( offset );
+}
+
 // Some lazy image runtimes put a descriptor-bearing list in src itself.
 export function isSrcsetShaped( value: string ): boolean {
 	return /\s+\d+(?:\.\d+)?[wx](?=\s*(?:,|$))/i.test( value );
@@ -112,7 +145,12 @@ function splitImageSetLayers( value: string ): string[] {
 	let layer = '';
 	let open = 0;
 	let quote = '';
-	for ( const character of value ) {
+	for ( let offset = 0; offset < value.length; offset++ ) {
+		const character = value[ offset ];
+		if ( character === '\\' && offset + 1 < value.length ) {
+			layer += character + value[ ++offset ];
+			continue;
+		}
 		if ( quote ) {
 			layer += character;
 			if ( character === quote ) quote = '';
@@ -134,8 +172,10 @@ function splitImageSetLayers( value: string ): string[] {
 
 /** A URL token (quoted, url()-wrapped, or bare) out of one image-set layer. */
 function imageSetLayerUrl( layer: string ): string | undefined {
-	const layerMatch = /^\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]+))\s*\)|([^\s,('"]+))/i.exec( layer );
-	const url = layerMatch?.[ 1 ] ?? layerMatch?.[ 2 ] ?? layerMatch?.[ 3 ] ?? layerMatch?.[ 4 ] ?? layerMatch?.[ 5 ] ?? layerMatch?.[ 6 ];
+	const value = layer.trimStart();
+	const layerMatch = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^\s,('"]+))/.exec( value );
+	const raw = layerMatch?.[ 1 ] ?? layerMatch?.[ 2 ] ?? layerMatch?.[ 3 ];
+	const url = /^url\(/i.test( value ) ? cssUrlTokens( value ).next().value?.url : raw && decodeCssUrl( raw );
 	return url && ! /^(?:blob|data):/i.test( url ) ? url : undefined;
 }
 
@@ -148,6 +188,7 @@ export function imageSetSites( content: string ): ImageSetSite[] {
 		let end = openParen;
 		for ( let offset = openParen; offset < content.length; offset++ ) {
 			const character = content[ offset ];
+			if ( character === '\\' ) { offset++; continue; }
 			if ( quote ) {
 				if ( character === quote ) quote = '';
 			} else if ( character === '"' || character === "'" ) quote = character;
@@ -192,26 +233,6 @@ export function stripImageSetCandidates( content: string, drop: ( url: string ) 
 	return result + content.slice( offset );
 }
 
-/** CSS URLs use their own delimiters. In quoted values parentheses belong to
- * the URL; capture-state JSON may backslash-escape and HTML-encode the quotes. */
-export function rewriteCssUrlReferences(
-	content: string,
-	replaceUrl: ( url: string ) => string,
-	replaceOther: ( content: string ) => string = text => text
-): string {
-	const urls = /\burl\(\s*(?:(\\?(?:&quot;|&#34;|&#x22;|&apos;|&#39;|&#x27;|["']))([\s\S]*?)\1|([^\s)'"]+))\s*\)/gi;
-	let result = '';
-	let offset = 0;
-	for ( const match of content.matchAll( urls ) ) {
-		result += replaceOther( content.slice( offset, match.index ) );
-		const value = match[ 2 ] ?? match[ 3 ];
-		const start = match[ 0 ].length - match[ 0 ].match( /\s*\)$/ )![ 0 ].length - ( match[ 1 ]?.length ?? 0 ) - value.length;
-		result += match[ 0 ].slice( 0, start ) + replaceUrl( value ) + match[ 0 ].slice( start + value.length );
-		offset = match.index! + match[ 0 ].length;
-	}
-	return result + replaceOther( content.slice( offset ) );
-}
-
 /** Protect resource attribute URL tokens from a general HTML/CSS/script replacement
  * pass. The callback for other content retains the caller's own policy. */
 export function rewriteMediaReferences(
@@ -236,4 +257,33 @@ export function rewriteMediaReferences(
 		offset = match.index + match[ 0 ].length;
 	}
 	return result + rewriteOther( content.slice( offset ) );
+}
+
+/** Shortest side a rendition request names; smaller integers are quality, crop or version tokens. */
+const MIN_RENDITION_SIZE = 16;
+
+/**
+ * How many times denser `denser` is than `base` when the two URLs name the same
+ * image at the same crop: they agree everywhere except in at least two integers
+ * (the requested width and height), each exactly the same whole multiple. A
+ * source runtime requests such a file per device pixel ratio, for one CSS box.
+ * Undefined when the URLs prove no such relation (another image, crop or
+ * quality), so a numbered sibling file is never read as a denser rendition.
+ */
+export function renditionDensity( base: string, denser: string ): number | undefined {
+	const split = ( url: string ) => url.split( /(\d+)/ );
+	const left = split( base ), right = split( denser );
+	if ( left.length !== right.length ) return undefined;
+	let density: number | undefined;
+	let scaled = 0;
+	for ( const [ index, part ] of left.entries() ) {
+		if ( part === right[ index ] ) continue;
+		// split() with a capture group alternates literal and digit parts.
+		if ( index % 2 === 0 || Number( part ) < MIN_RENDITION_SIZE ) return undefined;
+		const ratio = Number( right[ index ] ) / Number( part );
+		if ( ! Number.isInteger( ratio ) || ratio < 2 || ratio > 4 || ( density !== undefined && ratio !== density ) ) return undefined;
+		density = ratio;
+		scaled++;
+	}
+	return scaled >= 2 ? density : undefined;
 }

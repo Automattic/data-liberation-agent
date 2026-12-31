@@ -79,8 +79,8 @@ export interface PlatformDetection {
 export interface Platform {
 	/** Opaque, stable, unique id (e.g. 'wix', 'godaddy-wm', 'acme-builder'). */
 	id: string;
-	/** Adapter-owned document namespaces on a shared origin. Omitted means the whole site; never an asset policy. */
-	routeScope?( sourceUrl: string ): SiteRouteScope;
+	/** Adapter-owned document namespaces on a shared origin. Omitted or undefined means the whole site; never an asset policy. */
+	routeScope?( sourceUrl: string ): SiteRouteScope | undefined;
 	/** Segment-bounded path prefixes on the source origin that are runtime, never site documents. */
 	runtimePaths?: string[];
 	/** Source-origin telemetry to abort before network admission. Strings are pathname prefixes;
@@ -124,8 +124,8 @@ export interface Platform {
 	nonContentAttributes?: readonly string[];
 	/** Runtime-only class token patterns ignored by template fingerprints and verification. Anchor patterns to match whole tokens. */
 	runtimeStateClasses?: readonly RegExp[];
-	/** Content the platform publishes as structured data (a feed or API). Template-cluster
-	 * capture derives members from it instead of fetching each member's page (#1701). */
+	/** Content the platform publishes as structured data (a feed or API) for route discovery
+	 * and portable export. When enabled, template clusters can also derive members from it. */
 	structuredContent?: StructuredContentSource;
 	/** Read-only selectors identifying platform-owned application surfaces. */
 	inspection?: CapabilityRule[];
@@ -187,11 +187,20 @@ export interface CatalogBrand {
 
 export interface StructuredContentEnumeration {
 	entries: StructuredContentEntry[];
+	/** Capture-local image aliases and download preferences learned from the catalog. */
+	imageAcquisition?: ImageAcquisition;
 	/** Every catalog category the source lists, including those without captured pages. */
 	categories?: CatalogCategory[];
 	/** Every catalog brand a product names with its listing route. */
 	brands?: CatalogBrand[];
 	diagnostics: Array< { code: DiagnosticCode; url: string; reason: string } >;
+}
+
+export interface ImageAcquisition {
+	/** Extends the adapter's image resolver with catalog alias identities. */
+	resolveOriginal: NonNullable< Platform['resolveImageOriginal'] >;
+	/** Try this address first for the resolved original; fall back to the original URL. */
+	preferredUrl: ( original: string ) => string | undefined;
 }
 
 /**
@@ -236,8 +245,15 @@ export interface SiteRouteScope {
 	pathPrefixes: string[];
 	/** Segment-bounded document namespaces excluded from the allowed prefixes; never an asset policy. */
 	excludedPathPrefixes?: string[];
-	/** Platform query parameters that never select a different document (e.g. referral tags on every link). */
+	/** Platform query parameters that never select a different document (e.g. referral tags on every link);
+	 * a `name=value` entry ignores the parameter only with that exact value. */
 	ignoredQueryParams?: string[];
+	/** The platform reads `+` in a path as a space, so `%20` and `+` spell one route; keys use `+`.
+	 * Capture requests the first spelling the source published, so this does not claim the server answers both. */
+	plusIsSpaceInPath?: boolean;
+	/** Paths that, with no query left after `ignoredQueryParams`, are another view of the given path's
+	 * route: links to them resolve to that route, and they are never captured on their own. */
+	pathAliases?: Record< string, string >;
 }
 
 /** Options accepted by {@link registerPlatform}. */

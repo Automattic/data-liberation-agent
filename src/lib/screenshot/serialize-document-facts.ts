@@ -17,6 +17,8 @@
 // sweep and serialization. Entrance poses are stamped in the same task, under
 // the motion hold, because an autoplaying slide can rotate out of a pose read
 // any earlier. Runtime class additions are also read before these trial writes.
+// The snapshot keeps the original classes of scroll-relocated chrome once
+// the source has restored its parent; the live classes are left alone.
 // The trial writes (dropped runtime hooks, loaded image sources,
 // rendered ratios, lazy backgrounds, text boundaries, paragraph repair) are
 // visible to the source only inside this task and are restored before it
@@ -64,6 +66,8 @@ export interface SerializeDocumentOptions {
 	initialScrollClassAttribute: string;
 	runtimeStateClassesAttribute: string;
 	currentSourceAttribute: string;
+	/** The durable URL of a `blob:` image's stored bytes (session-images.ts). */
+	sessionImageAttribute: string;
 	iframeEvidenceAttributes: { src: string; width: string; height: string };
 	/** The server-delivered document, or '' when unavailable. */
 	serverHtml: string;
@@ -85,6 +89,7 @@ export interface SerializeDocumentProbe {
 	firstUrl( srcset: string ): string;
 	detachRuntimeHooks?(): Restore;
 	omitRuntimeOverlays?( serverHtml: string ): { omitted: string[]; restore: Restore };
+	adoptRevealingClasses?( element: HTMLElement, peerClasses: string[] ): void;
 	writeImageEvidence?( currentSourceAttribute: string ): { restoreSources: Restore; restoreRatios: Restore };
 	revealLazyBackgrounds?(): Restore;
 	insertTextBoundaries?(): Restore;
@@ -156,6 +161,7 @@ export function installSerializeTrials( probe: SerializeDocumentProbe ): void {
 	// declared, and that CSS hides entirely now, is runtime chrome rather than
 	// page content: leave it out of the copy, then restore it so later
 	// probes still see the live page. Without the server document, keep it.
+	// A node a script moved here from elsewhere in the page is content too: keep it.
 	// Only a container is an overlay shell: a childless hidden node (a stats
 	// pixel, an inert placeholder) is left to source cleanup's own policy.
 	probe.omitRuntimeOverlays = ( serverHtml ) => {
@@ -164,10 +170,11 @@ export function installSerializeTrials( probe: SerializeDocumentProbe ): void {
 		if ( serverHtml && document.body ) {
 			const key = ( element: Element ) => `${ element.localName }#${ element.id }`;
 			const declared = new Set( Array.from( new DOMParser().parseFromString( serverHtml, 'text/html' ).body.children, key ) );
+			const strayed = ( window as typeof window & { __dlaEntrances?: { strayed?: Element[] } } ).__dlaEntrances?.strayed ?? [];
 			const shown = ( element: Element ) => element.checkVisibility( { checkOpacity: true, checkVisibilityCSS: true } );
 			for ( const element of Array.from( document.body.children ) ) {
 				if ( element.namespaceURI !== 'http://www.w3.org/1999/xhtml' || /^(?:script|style|link|meta|template|noscript)$/.test( element.localName ) ) continue;
-				if ( !element.firstElementChild || declared.has( key( element ) ) || shown( element ) || Array.from( element.querySelectorAll( '*' ) ).some( shown ) ) continue;
+				if ( !element.firstElementChild || declared.has( key( element ) ) || strayed.includes( element ) || shown( element ) || Array.from( element.querySelectorAll( '*' ) ).some( shown ) ) continue;
 				detached.push( { element, next: element.nextSibling } );
 				omitted.push( key( element ) );
 				element.remove();
@@ -175,15 +182,34 @@ export function installSerializeTrials( probe: SerializeDocumentProbe ): void {
 		}
 		return { omitted, restore: () => { for ( const { element, next } of detached.reverse() ) document.body.insertBefore( element, next ); } };
 	};
+	// Adopt only those loaded-peer tokens that measurably reveal this element
+	// without changing its box, whichever stylesheet holds the reveal rule.
+	probe.adoptRevealingClasses = ( element, peerClasses ) => {
+		const before = decide.revealBoxSignature( getComputedStyle( element ) );
+		// Measure end states: a reveal transition would still read its start value.
+		const inline = element.style.cssText;
+		element.style.setProperty( 'transition', 'none', 'important' );
+		for ( const token of peerClasses.filter( ( candidate ) => ! element.classList.contains( candidate ) ) ) {
+			element.classList.add( token );
+			const style = getComputedStyle( element );
+			if ( decide.isHiddenStyle( style ) || decide.revealBoxSignature( style ) !== before ) element.classList.remove( token );
+		}
+		element.style.cssText = inline;
+	};
 	// A lazy loader leaves the 1x1 GIF, or a density list, in the src attribute
 	// while the loaded file is currentSrc (or a data-* / source srcset). An
 	// art-directed <picture> records which candidate this viewport rendered, in
 	// its authored spelling. An authored auto ratio is frozen to the rendered
 	// box so a localized image with different intrinsic dimensions won't resize it.
 	probe.writeImageEvidence = ( currentSourceAttribute ) => {
-		const restoredImages: Array< { image: HTMLImageElement; previous: string | null } > = [];
+		const restoredImages: Array< { image: HTMLImageElement; previous: string | null; classes: string | null; style: string | null } > = [];
 		const currentSourceImages: Array< { image: HTMLImageElement; previous: string | null } > = [];
 		const restoredAspectRatios: Array< { image: HTMLImageElement; previous: string; priority: string } > = [];
+		// Read before any source is rewritten: a loader that only writes srcset
+		// leaves its placeholder in src, so a loaded image can be rewritten too.
+		const loaded = Array.from( document.querySelectorAll( 'img' ) )
+			.filter( ( image ) => image.classList.length > 0 && image.complete && image.naturalWidth > 1 && ! decide.isHiddenStyle( getComputedStyle( image ) ) )
+			.map( ( image ) => Array.from( image.classList ) );
 		for ( const image of document.querySelectorAll( 'img' ) ) {
 			const picture = image.closest( 'picture' );
 			const renderedSource = picture?.querySelector( 'source' ) ? probe.durable( image.currentSrc ) : '';
@@ -216,8 +242,16 @@ export function installSerializeTrials( probe: SerializeDocumentProbe ): void {
 				pictureSrcset: image.closest( 'picture' )?.querySelector( 'source[srcset]' )?.getAttribute( 'srcset' ) ?? null,
 			}, probe.durable, probe.firstUrl );
 			if ( ! next ) continue;
-			restoredImages.push( { image, previous: image.getAttribute( 'src' ) } );
+			restoredImages.push( { image, previous: image.getAttribute( 'src' ), classes: image.getAttribute( 'class' ), style: image.getAttribute( 'style' ) } );
 			image.setAttribute( 'src', next );
+		}
+		// The loader also fades an image in once its file arrives. The copy already
+		// holds the file, so a waiting image takes the class of a loaded peer that
+		// carries every class it has.
+		for ( const { image } of restoredImages ) {
+			if ( image.classList.length === 0 || ! decide.isHiddenStyle( getComputedStyle( image ) ) ) continue;
+			const peer = loaded.find( ( classes ) => Array.from( image.classList ).every( ( token ) => classes.includes( token ) ) );
+			if ( peer ) probe.adoptRevealingClasses!( image, peer );
 		}
 		return {
 			restoreSources: () => {
@@ -225,9 +259,11 @@ export function installSerializeTrials( probe: SerializeDocumentProbe ): void {
 					if ( previous === null ) image.removeAttribute( currentSourceAttribute );
 					else image.setAttribute( currentSourceAttribute, previous );
 				}
-				for ( const { image, previous } of restoredImages.reverse() ) {
-					if ( previous === null ) image.removeAttribute( 'src' );
-					else image.setAttribute( 'src', previous );
+				for ( const { image, previous, classes, style } of restoredImages.reverse() ) {
+					for ( const [ name, value ] of [ [ 'src', previous ], [ 'class', classes ], [ 'style', style ] ] as const ) {
+						if ( value === null ) image.removeAttribute( name );
+						else if ( image.getAttribute( name ) !== value ) image.setAttribute( name, value );
+					}
 				}
 			},
 			restoreRatios: () => {
@@ -260,22 +296,10 @@ export function installSerializeSnapshot( probe: SerializeDocumentProbe ): void 
 			if ( ! next ) continue;
 			restored.push( { element, previous: element.getAttribute( 'style' ), classes: element.getAttribute( 'class' ), status: element.getAttribute( 'data-ll-status' ) } );
 			element.style.setProperty( 'background-image', `url("${ next.replace( /"/g, '%22' ) }")` );
-			// Adopt only those loaded-peer tokens that measurably reveal this element
-			// without changing its box, whichever stylesheet holds the reveal rule.
 			if ( ! decide.isHiddenStyle( getComputedStyle( element ) ) ) continue;
 			const peer = loaded.find( ( candidate ) => candidate.classes.some( ( token ) => element.classList.contains( token ) ) );
 			if ( ! peer ) continue;
-			const before = decide.revealBoxSignature( getComputedStyle( element ) );
-			// Measure end states: a reveal transition would still read its start value.
-			const transition = [ element.style.getPropertyValue( 'transition' ), element.style.getPropertyPriority( 'transition' ) ] as const;
-			element.style.setProperty( 'transition', 'none', 'important' );
-			for ( const token of peer.classes.filter( ( candidate ) => ! element.classList.contains( candidate ) ) ) {
-				element.classList.add( token );
-				const style = getComputedStyle( element );
-				if ( decide.isHiddenStyle( style ) || decide.revealBoxSignature( style ) !== before ) element.classList.remove( token );
-			}
-			if ( transition[ 0 ] ) element.style.setProperty( 'transition', transition[ 0 ], transition[ 1 ] );
-			else element.style.removeProperty( 'transition' );
+			probe.adoptRevealingClasses!( element, peer.classes );
 			if ( element.getAttribute( 'class' ) !== restored[ restored.length - 1 ].classes ) element.setAttribute( 'data-ll-status', peer.status );
 		}
 		return () => {
@@ -330,11 +354,33 @@ export function installSerializeSnapshot( probe: SerializeDocumentProbe ): void 
 		const root = document.documentElement;
 		const rootClasses = runtimeClasses.get( root );
 		if ( rootClasses ) snapshot.setAttribute( options.runtimeStateClassesAttribute, rootClasses );
+		const entrances = ( window as typeof window & { __dlaEntrances?: { restoredScrollClasses?( element: Element ): string | null | undefined } } ).__dlaEntrances;
 		const saved = snapshot.querySelectorAll( '*' );
 		root.querySelectorAll( '*' ).forEach( ( node, index ) => {
+			const copy = saved[ index ]!;
 			const classes = runtimeClasses.get( node );
-			if ( classes ) saved[ index ]!.setAttribute( options.runtimeStateClassesAttribute, classes );
+			if ( classes ) copy.setAttribute( options.runtimeStateClassesAttribute, classes );
+			const restored = entrances?.restoredScrollClasses?.( node );
+			if ( restored !== undefined && ! copy.hasAttribute( options.initialScrollClassAttribute ) ) {
+				copy.setAttribute( options.initialScrollClassAttribute, JSON.stringify( restored ) );
+			}
 		} );
+		// A paged slider's pixel offset holds only at the capture width.
+		const paged = new Map< Element, Array< { copy: HTMLElement; transform: string; width: number } > >();
+		root.querySelectorAll( '*' ).forEach( ( node, index ) => {
+			if ( ! ( node instanceof HTMLElement ) || ! node.parentElement || ! /^translate/i.test( node.style.transform ) ) return;
+			const width = node.getBoundingClientRect().width;
+			const slides = paged.get( node.parentElement ) ?? [];
+			// A scaled or rotated box no longer measures the slide's own width.
+			slides.push( { copy: saved[ index ] as HTMLElement, transform: node.style.transform, width: Math.abs( width - node.offsetWidth ) < 1 ? width : 0 } );
+			paged.set( node.parentElement, slides );
+		} );
+		for ( const slides of paged.values() ) {
+			decide.slidePageOffsets( slides ).forEach( ( offset, index ) => {
+				const { style } = slides[ index ]!.copy;
+				if ( offset ) style.setProperty( 'transform', offset, style.getPropertyPriority( 'transform' ) );
+			} );
+		}
 		// Keep authored reset defaults in markup and observed properties in a
 		// typed inert contract. Neither fact may be substituted for the other.
 		const observeControl = probe.helper< typeof observeNativeControlState >( sources.observeNativeControlState );
@@ -359,7 +405,13 @@ export function installSerializeSnapshot( probe: SerializeDocumentProbe ): void 
 			if ( kept.length ) node.setAttribute( options.runtimeStateClassesAttribute, kept.join( ' ' ) );
 			else node.removeAttribute( options.runtimeStateClassesAttribute );
 		}
-		// The copy is always serialized in standards mode; record a quirks-mode source.
+		// A `blob:` image's bytes were stored before serialization; the copy
+		// references that file, never the session-only object URL.
+		for ( const image of snapshot.querySelectorAll( `img[${ options.sessionImageAttribute }]` ) ) {
+			image.setAttribute( 'src', image.getAttribute( options.sessionImageAttribute )! );
+			image.removeAttribute( options.sessionImageAttribute );
+		}
+		// WordPress renders in standards mode; Blocks Engine restates the quirks of a source marked here.
 		if ( document.compatMode === 'BackCompat' ) snapshot.setAttribute( 'data-blocks-engine-capture-compat-mode', 'BackCompat' );
 		// Source cleanup hides a match the runtime re-rendered after its removal.
 		// Leave it out. This runs last: the walks above pair nodes by position.
@@ -379,7 +431,8 @@ export async function serializeDocument( probe: SerializeDocumentProbe, options:
 	// Entrance poses are read in the serializing task, under the motion hold:
 	// read any earlier, an autoplaying slide can rotate out of the pose it
 	// is stamped with before the document is serialized.
-	( window as typeof window & { __dlaEntrances?: { stamp(): void } } ).__dlaEntrances?.stamp();
+	const entrances = ( window as typeof window & { __dlaEntrances?: { stamp(): void; withoutCutShortMarks?(): () => void } } ).__dlaEntrances;
+	entrances?.stamp();
 	// Independent computed-style sentinels from the styled baseline, before
 	// any serialization-only DOM trials. Never validate evidence against itself.
 	const sentinelProperties = [ 'position', 'display', 'font-family', 'margin-top' ];
@@ -398,6 +451,7 @@ export async function serializeDocument( probe: SerializeDocumentProbe, options:
 	// describe one fully stamped tree (#1924).
 	if ( options.captureBoxes ) probe.helper< typeof assignNodeIds >( probe.sources.assignNodeIds )( document, options.nodeIdAttribute );
 	const restoreParagraphs = probe.repairParagraphDescendants!();
+	const restoreCutShortMarks = entrances?.withoutCutShortMarks?.();
 	try {
 		const snapshot = document.documentElement.cloneNode( true ) as HTMLElement;
 		const findings = probe.portSnapshot!( snapshot, options, runtimeClasses );
@@ -437,8 +491,11 @@ export async function serializeDocument( probe: SerializeDocumentProbe, options:
 				if ( height > 0 && lineHeight > 0 ) saved.setAttribute( 'data-blocks-engine-capture-text-lines', JSON.stringify( [ height, lineHeight ] ) );
 			}
 		}
-		return { html: `<!DOCTYPE html>${ snapshot.outerHTML }`, boxNodes, findings, omittedOverlays: overlays.omitted, omittedStyles: ( window as typeof window & { __dlaOmittedRuntimeStyles?: Array<{ bytes: number; rules: number }> } ).__dlaOmittedRuntimeStyles ?? [] };
+		// A quirks-mode source keeps its layout rules only in a document without a doctype.
+		const doctype = document.compatMode === 'BackCompat' ? '' : '<!DOCTYPE html>';
+		return { html: `${ doctype }${ snapshot.outerHTML }`, boxNodes, findings, omittedOverlays: overlays.omitted, omittedStyles: ( window as typeof window & { __dlaOmittedRuntimeStyles?: Array<{ bytes: number; rules: number }> } ).__dlaOmittedRuntimeStyles ?? [] };
 	} finally {
+		restoreCutShortMarks?.();
 		restoreParagraphs();
 		restoreBoundaries();
 		images.restoreSources();

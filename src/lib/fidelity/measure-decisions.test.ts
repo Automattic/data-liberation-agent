@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import type { AnimationFact } from '../viewport-entrances.js';
 import {
 	completeMeasurement,
 	decidePageFacts,
 	fallbackFacesSettled,
 	identifiedImages,
+	imageHashRequests,
 	imageHashSources,
 	imageIdentity,
 	linkTargets,
@@ -11,13 +13,14 @@ import {
 	measuredImages,
 	observedImages,
 	paintedBackgrounds,
+	paintedVectors,
+	paintedRegion,
 	perceptualHash,
 	responsiveAnimations,
 	typographyStyles,
 	unresolvedFragments,
 	visibleTextChars,
 	widestImage,
-	type AnimationFact,
 	type DocumentFacts,
 	type ImageFact,
 	type PageFacts,
@@ -84,6 +87,35 @@ describe( 'image identity', () => {
 		expect( imageHashSources( images ) ).toEqual( [ payload ] );
 	} );
 
+	it.each( [
+		[ 'cover, centred', { objectFit: 'cover', objectPosition: '50% 50%' }, {}, { x: 0, y: 0.25, width: 1, height: 0.5 } ],
+		[ 'cover, at the top', { objectFit: 'cover', objectPosition: '50% 0%' }, {}, { x: 0, y: 0, width: 1, height: 0.5 } ],
+		[ 'cover, offset in pixels', { objectFit: 'cover', objectPosition: '0px -20px' }, {}, { x: 0, y: 0.1, width: 1, height: 0.5 } ],
+		[ 'fill', { objectFit: 'fill', objectPosition: '50% 50%' }, {}, { x: 0, y: 0, width: 1, height: 1 } ],
+		[ 'contain', { objectFit: 'contain', objectPosition: '50% 50%' }, {}, { x: 0, y: 0, width: 1, height: 1 } ],
+		[ 'filled, half clipped by a frame', { objectFit: 'fill', objectPosition: '50% 50%' }, { width: 100 }, { x: 0, y: 0, width: 0.5, height: 1 } ],
+		[ 'not decoded', { objectFit: 'cover', objectPosition: '50% 50%', width: 0 }, {}, null ],
+		[ 'clipped away', { objectFit: 'fill', objectPosition: '50% 50%' }, { width: 0 }, null ],
+	] )( 'finds the painted part of a file: %s', ( _label, picture, visible, expected ) => {
+		const content = { x: 10, y: 20, width: 200, height: 100 };
+		expect( paintedRegion( { ...content, ...visible }, { width: 400, height: 400, content, ...picture } ) ).toEqual( expected );
+	} );
+
+	it( 'fetches a file once, with every part of it that is painted', () => {
+		const content = { x: 0, y: 0, width: 200, height: 100 };
+		const picture = { width: 400, height: 400, content, objectFit: 'cover', objectPosition: '50% 50%' };
+		const images = measuredImages( [ image( { ...content, picture } ), image( { ...content, picture } ), image( { ...content, picture: { ...picture, objectFit: 'fill' } } ) ], 900 );
+		const [ request, ...rest ] = imageHashRequests( images );
+		expect( rest ).toEqual( [] );
+		expect( request.regions ).toHaveLength( 2 );
+		const inverse = grays.map( value => 255 - value );
+		const hashed = identifiedImages( images, [ request.src ], [ { assetHash: 'abc', grays, regionGrays: [ grays, inverse ] } ] );
+		expect( hashed.map( entry => entry.paintedHash ) ).toEqual( [ '00000000ffffffff', '00000000ffffffff', 'ffffffff00000000' ] );
+		expect( observedImages( hashed )[ 0 ] ).not.toHaveProperty( 'region' );
+		// A flat part matches any other flat part, so it names no picture.
+		expect( identifiedImages( images, [ request.src ], [ { assetHash: 'abc', grays, regionGrays: [ Array( 64 ).fill( 9 ), inverse ] } ] )[ 0 ] ).not.toHaveProperty( 'paintedHash' );
+	} );
+
 	it( 'normalizes the loaded key and keeps distinct declared renditions', () => {
 		const [ identified ] = identifiedImages( measuredImages( [ image( {
 			src: 'https://example.com/a.jpg',
@@ -115,6 +147,19 @@ describe( 'backgrounds', () => {
 		[ 'backgrounds only', [], [ { width: 80 } ], 80 ],
 	] )( 'widest image: %s', ( _label, images, backgrounds, expected ) => {
 		expect( widestImage( images, backgrounds ) ).toBe( expected );
+	} );
+
+	// An importer can save an inline SVG as an image file: the source's SVG
+	// and the copy's <img> must measure as the same widest image.
+	it( 'counts a visible inline SVG above the floor as the widest image', () => {
+		const vectors = paintedVectors( [
+			{ x: 10.4, y: 0, width: 423.2, height: 174, hidden: false },
+			{ x: 0, y: 0, width: 600, height: 300, hidden: true },
+			{ x: 0, y: 0, width: 36, height: 40, hidden: false },
+		] );
+		expect( vectors ).toEqual( [ { x: 10, y: 0, width: 423, height: 174 } ] );
+		expect( widestImage( [], [], vectors ) ).toBe( 423 );
+		expect( widestImage( [ { width: 423 } ], [] ) ).toBe( widestImage( [], [], vectors ) );
 	} );
 } );
 
@@ -156,14 +201,23 @@ describe( 'typography', () => {
 } );
 
 describe( 'visibleTextChars', () => {
+	it( 'ignores zero-width format characters', () => {
+		expect( visibleTextChars( 'Read more\u200b', [] ) ).toBe( visibleTextChars( 'Read more', [] ) );
+	} );
+
 	it.each( [
-		[ 'plain stream', 'Hello   world', [], 11 ],
+		[ 'plain stream', 'Hello   world', [], 'Helloworld'.length ],
+		[ 'separators between boxes', 'Real Estate\nTech\nFounder', [], 'RealEstateTechFounder'.length ],
 		[ 'clipped node removed', 'Skip Hello', [ { text: 'Skip', clipped: true } ], 5 ],
-		[ 'only the occurrence in order is removed', 'Hi there Hi', [ { text: 'Hi', clipped: false }, { text: 'Hi', clipped: true } ], 8 ],
-		[ 'closed select shows its label', 'Pick One Two Three', [ { text: 'One\nTwo\nThree', clipped: false, replacement: 'Two' } ], 8 ],
+		[ 'only the occurrence in order is removed', 'Hi there Hi', [ { text: 'Hi', clipped: false }, { text: 'Hi', clipped: true } ], 'Hithere'.length ],
+		[ 'closed select shows its label', 'Pick One Two Three', [ { text: 'One\nTwo\nThree', clipped: false, replacement: 'Two' } ], 'PickTwo'.length ],
+		[ 'painted input label consumes no innerText', 'Send', [ { text: null, clipped: false, replacement: 'Send' }, { text: 'Send', clipped: true } ], 4 ],
+		[ 'clipped input label is not inserted', 'Send', [ { text: null, clipped: true, replacement: 'Send' }, { text: 'Send', clipped: false } ], 4 ],
+		[ 'input label between unseparated runs', 'AB', [ { text: 'A', clipped: false }, { text: null, clipped: false, replacement: 'X' }, { text: 'B', clipped: false } ], 'AXB'.length ],
+		[ 'empty normalized input label adds nothing', 'AB', [ { text: 'A', clipped: false }, { text: null, clipped: false, replacement: ' \u200b ' }, { text: 'B', clipped: false } ], 'AB'.length ],
 		[ 'capitalized node matched caselessly', 'Hello World', [ { text: 'world', clipped: true, caseless: true } ], 5 ],
-		[ 'case-sensitive by default', 'Hello World', [ { text: 'world', clipped: true } ], 11 ],
-		[ 'whitespace-only node ignored', 'A B', [ { text: '  ', clipped: true } ], 3 ],
+		[ 'case-sensitive by default', 'Hello World', [ { text: 'world', clipped: true } ], 'HelloWorld'.length ],
+		[ 'whitespace-only node ignored', 'A B', [ { text: '  ', clipped: true } ], 2 ],
 	] )( '%s', ( _label, text, nodes, chars ) => {
 		expect( visibleTextChars( text, nodes ) ).toBe( chars );
 	} );
@@ -198,6 +252,8 @@ describe( 'linkTargets', () => {
 		[ 'a[name] target', [ { href: '#legacy', rendered: true } ], [ { fragment: 'legacy', resolved: true, targets: 1, rendered: true } ], [] ],
 		[ 'duplicated target', [ { href: '#dup', rendered: true } ], [ { fragment: 'dup', resolved: true, targets: 2, rendered: true } ], [] ],
 		[ 'unresolved, rendered by a later link', [ { href: '#gone', rendered: false }, { href: '#gone', rendered: true } ], [ { fragment: 'gone', resolved: false, targets: 0, rendered: true } ], [] ],
+		[ 'only tabs link to it', [ { href: '#intro', rendered: true, tab: true }, { href: '#intro', rendered: true, tab: true } ], [ { fragment: 'intro', resolved: true, targets: 1, rendered: true, tab: true } ], [] ],
+		[ 'a tab and an ordinary link', [ { href: '#intro', rendered: true, tab: true }, { href: '#intro', rendered: true, tab: false } ], [ { fragment: 'intro', resolved: true, targets: 1, rendered: true, tab: false } ], [] ],
 		[ 'index.html names this document', [ { href: '/docs/index.html?q=1#intro', rendered: true } ], [ { fragment: 'intro', resolved: true, targets: 1, rendered: true } ], [ '/docs/index.html' ] ],
 		[ 'fragment on another query is another page', [ { href: '/docs/#intro', rendered: true } ], [], [] ],
 		[ 'fragment on another page', [ { href: '/about#team', rendered: true } ], [], [ '/about' ] ],
@@ -219,17 +275,22 @@ describe( 'decidePageFacts → completeMeasurement', () => {
 		innerHeight: 900,
 		images: [ image() ],
 		backgrounds: [ { x: 0, y: 0, width: 640, height: 300, backgroundImage: 'url(hero.jpg)', hidden: false } ],
+		vectors: [],
+		menuButtons: [],
 		typography: [],
 		fontFaceRules: [],
 		fontFaces: [],
 		textNodes: [],
 		bodyText: ' Title  text ',
+		drawnText: '',
 		title: 'Home',
-		animationsBefore: [ { key: 0, name: 'b', time: '0', state: 'paused', clock: true }, { key: 1, name: 'a', time: '0', state: 'paused', clock: true } ],
+		animations: [ 'b', 'a' ],
+		animationsBefore: [],
 		animationsAfter: null,
 		location: 'https://example.com/',
 		links: [ { href: '#gone', rendered: true } ],
 		anchors: [],
+		tabPanels: [ 'team' ],
 	};
 	const document: DocumentFacts = {
 		entranceTransitions: [ 'hero opacity' ],
@@ -248,11 +309,11 @@ describe( 'decidePageFacts → completeMeasurement', () => {
 		const measured = completeMeasurement( decisions, { sources: [ 'https://example.com/a.jpg' ], hashes: [ null ] }, [ 'gone' ], document );
 		expect( Object.keys( measured ) ).toEqual( [
 			'title', 'textChars', 'widestImage', 'images', 'backgrounds', 'typography', 'animations', 'responsiveAnimations',
-			'entranceTransitions', 'entranceLosses', 'entranceUnrevealed', 'docWidth', 'docHeight', 'quirks', 'overflow', 'hashTargets', 'internalPaths',
+			'entranceTransitions', 'entranceLosses', 'entranceUnrevealed', 'docWidth', 'docHeight', 'quirks', 'overflow', 'hashTargets', 'tabPanels', 'internalPaths',
 		] );
 		expect( measured ).toMatchObject( {
 			title: 'Home',
-			textChars: 10,
+			textChars: 9,
 			widestImage: 640,
 			animations: [ 'a', 'b' ],
 			responsiveAnimations: [],
@@ -260,6 +321,7 @@ describe( 'decidePageFacts → completeMeasurement', () => {
 			entranceUnrevealed: [ 'hero: replay unavailable' ],
 			overflow: true,
 			hashTargets: [ { fragment: 'gone', resolved: true, targets: 0, rendered: true } ],
+			tabPanels: [ 'team' ],
 			internalPaths: [],
 		} );
 		expect( decisions.hashTargets[ 0 ].resolved ).toBe( false );

@@ -40,6 +40,14 @@ or replay proof: missing terminal switches, cancellations, ambiguous observers,
 unobserved startup contexts, changed keyframes/timing, or unsupported phases.
 Visible losses fail the motion check even when animation-name coverage passes.
 
+A coarse lazy-load sweep can skip the narrow scroll range that meets a target's
+intersection threshold. Capture and frozen comparison give still-pending CSS
+entrance targets a bounded, centered visit before restoring the baseline pose.
+The source or portable observer still owns play; capture does not advance an
+unstarted entrance's clock when normalizing other animations. Existing captures
+that recorded only a loss remain unready until they are recaptured: replay
+cannot reconstruct the missing terminal state.
+
 Custom roots, pseudo-element targets, nonzero-phase imperative resumes and
 resource-dependent keyframes remain unproven. Ordinary infinite ambience stays
 authored CSS and is outside this finite entrance contract. Inactive source-device
@@ -50,6 +58,18 @@ page. Same-name ordinal positions cannot identify an effect: completion/removal
 of an earlier sibling otherwise falsely reports a still-paused sibling as
 scroll-responsive. Public animation-name multiplicity remains the cross-document
 coverage check; lifecycle signatures and losses provide independent action proof.
+
+A page can settle without the script that plays its entrances ever starting. Such
+a load looks finished, so capture checks for rendered finite animations still
+paused at their first frame while no observer was attached to any of them. It
+waits up to five seconds, then loads the page once more in a fresh context. If
+the second load holds them too, the page is captured as it is and reported as
+`viewport_entrances_unwatched`; after two such pages the run stops reloading.
+
+A reference cell makes the same check, because its own load can miss the script
+that capture's load ran. Unless the capture page played no CSS entrance either,
+the cell is loaded once more; a second load that still holds them is accepted
+with a readiness diagnostic.
 
 ## Script entrances
 
@@ -68,7 +88,14 @@ script animation that holds its end pose by fill is committed to inline style.
 CSS animations are only moved to their end on the clock; nothing is written for
 them.
 
-A scroll-scrubbed style (#1158) that ever moves while scrolling and resizing have
-both stopped is time-driven, so its in-view pose is never stamped over its rest
-pose. A return to an earlier pose counts as scroll evidence only when a scroll
+Endless motion spends that budget and no more. Elements whose inline opacity has
+only risen and is still rising when it ends are unfinished entrances: they alone
+get one bounded extension, and any that outlast it are reported as
+`script_entrance_pending` instead of being saved silently.
+
+One animation tick may write several inline properties. Those records count as
+one pose change; only a later batch returning to an earlier pose is scroll-scrub
+evidence. A scroll-scrubbed style (#1158) that ever moves while scrolling and
+resizing have both stopped is time-driven, so its in-view pose is never stamped
+over its rest pose. A return to an earlier pose counts as scroll evidence only when a scroll
 caused it, never when a resize remount did.

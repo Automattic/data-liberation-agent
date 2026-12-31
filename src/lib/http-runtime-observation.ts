@@ -30,7 +30,7 @@ export async function observeHttpCaptureRegions( options: {
 			const variant = options.profile.variants.find( candidate => candidate.id === document.variant )!;
 			const context = await withTimeout( browser.newContext( {
 				viewport: { width: document.variant === options.roles.mobile ? 390 : 1440, height: 900 },
-				userAgent: new Headers( variant.headers ).get( 'user-agent' ) ?? undefined, ...SOURCE_CONTEXT_POLICY, serviceWorkers: 'block',
+				userAgent: new Headers( variant.headers ).get( 'user-agent' ) ?? undefined, ...SOURCE_CONTEXT_POLICY,
 			} ), 10_000, 'runtime context create', late => { void late.close().catch( () => {} ); } );
 			try {
 				const observation = await withTimeout( ( async () => {

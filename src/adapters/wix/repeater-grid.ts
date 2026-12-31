@@ -13,9 +13,11 @@
 // edge, as many columns as fit. So the script is stopped before the sweep and
 // the list is declared as `repeat(auto-fill, minmax(<item width>, 1fr))`,
 // which the importer turns into a native grid layout with the same column
-// count at every width. Two things differ from the script: the spare width
-// goes to the columns instead of being split around them (`justify-content`),
-// and rows line up instead of each column stacking on its own.
+// count at every width. The script splits the spare width around the columns.
+// `justify-content` cannot say that here, because `1fr` columns leave nothing
+// to distribute, so the padding takes the spare width instead: what is left is
+// exactly the columns that fit. One thing still differs from the script: rows
+// line up instead of each column stacking on its own.
 //
 import type { Page } from 'playwright';
 
@@ -25,6 +27,23 @@ export interface WixRepeaterReading {
 	verticalGap: string | null;
 	/** Rendered width of each item, in px. */
 	itemWidths: number[];
+	/** The script's `justify-content`: where it puts the width the columns leave over. */
+	justifyContent?: string | null;
+	/** How much wider the repeater is than its container, in px: Wix pulls it out by its edge gaps. */
+	overhang?: number;
+}
+
+/**
+ * The inline padding that leaves exactly the columns the script fits, centred:
+ * the edge gap plus half the width left over. Percentages resolve against the
+ * container, hence `overhang`. The half pixel keeps rounding from costing a column.
+ */
+function centredPadding( itemWidth: number, gap: number, items: number, overhang: number ): string {
+	const px = ( value: number ) => `${ Math.round( value * 100 ) / 100 }px`;
+	const column = itemWidth + 2 * gap;
+	const available = overhang === 0 ? '100%' : `100% + ${ px( overhang ) }`;
+	const used = `clamp(${ px( column ) }, round(down, ${ available }, ${ px( column ) }), ${ px( items * column ) })`;
+	return `calc(${ px( gap ) } + max(0px, (${ available } - ${ used }) / 2 - 0.5px))`;
 }
 
 const gapPixels = ( value: string | null ): number | null => value !== null && /^\d+$/.test( value.trim() ) ? parseInt( value, 10 ) : null;
@@ -45,7 +64,7 @@ export function wixRepeaterGridStyle( reading: WixRepeaterReading ): Record< str
 		'display': 'grid',
 		'grid-template-columns': `repeat(auto-fill, minmax(${ width }px, 1fr))`,
 		'gap': `${ 2 * vertical }px ${ 2 * horizontal }px`,
-		'padding': `${ vertical }px ${ horizontal }px`,
+		'padding': `${ vertical }px ${ reading.justifyContent === 'center' ? centredPadding( width, horizontal, reading.itemWidths.length, reading.overhang ?? 0 ) : `${ horizontal }px` }`,
 		'align-items': 'start',
 	};
 }
@@ -60,6 +79,12 @@ export async function staticWixRepeaters( page: Page ): Promise< number > {
 		horizontalGap: repeater.getAttribute( 'horizontal-gap' ),
 		verticalGap: repeater.getAttribute( 'vertical-gap' ),
 		itemWidths: [ ...repeater.children ].map( item => item.getBoundingClientRect().width ),
+		justifyContent: repeater.getAttribute( 'justify-content' ),
+		overhang: ( () => {
+			const container = repeater.parentElement!;
+			const { paddingLeft, paddingRight } = getComputedStyle( container );
+			return repeater.getBoundingClientRect().width - ( container.clientWidth - parseFloat( paddingLeft ) - parseFloat( paddingRight ) );
+		} )(),
 	} ) ) );
 	const styles = readings.map( wixRepeaterGridStyle );
 	if ( styles.every( style => style === null ) ) return 0;

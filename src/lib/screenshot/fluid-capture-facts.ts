@@ -9,7 +9,7 @@
 // the same task) and return plain facts. `fluid-capture-decisions.ts` turns
 // those facts into observations and verdicts in Node.
 //
-import type { FluidBaselineState } from './fluid-baseline-facts.js';
+import type { FluidBaselineState, FluidTranslation } from './fluid-baseline-facts.js';
 import type { FluidLearnedDeclaration, FluidRestStartFacts, FluidRestTiming } from './fluid-capture-decisions.js';
 import type { RuntimeStyleWrites } from './runtime-style-writes.js';
 import type { ViewportWork } from './viewport-work.js';
@@ -24,7 +24,7 @@ export interface FluidMeasurementFacts {
 	literal: string;
 	relative: boolean;
 	inset: { top: number; left: number } | null;
-	translation: { x: number; y: number } | null;
+	translation: FluidTranslation | null;
 	/** A uniform 2D scale factor, or null when the transform is anything else. */
 	scale: number | null;
 	/** The parent's client box, or null without a parent element. */
@@ -81,8 +81,10 @@ export interface FluidFinalGeometryFacts {
 	relative: boolean;
 	/** The element exists and carries a uniform 2D scale. */
 	scaled: boolean;
-	/** The element exists and its literal transform is a pure translation. */
+	/** The element exists and its literal transform is a translation, with at most a rotation after it. */
 	translated: boolean;
+	/** That rotation, when there is one. */
+	rotation?: string;
 }
 
 /** Read the capture-width transform and position of each learned owner. */
@@ -98,6 +100,7 @@ export function collectFluidFinalGeometryFacts( state: FluidBaselineState, ids: 
 			relative: element !== null && state.readGeometry( element ).position === 'relative',
 			scaled: element !== null && state.uniformScale( element ) !== null,
 			translated: state.translation( id ) !== null,
+			rotation: state.translation( id )?.rotation,
 		} );
 	}
 	return facts;
@@ -113,7 +116,9 @@ export function collectFluidFinalGeometryFacts( state: FluidBaselineState, ids: 
  */
 export function tagFluidElements( state: FluidBaselineState, { attribute, properties, prefix }: { attribute: string; properties: string[]; prefix: string } ): number {
 	let index = 0;
-	for ( const element of document.querySelectorAll< HTMLElement >( '[style]' ) ) {
+	// An adapter that states an element's geometry at every width owns it. A fit
+	// of what the script writes while the page resizes would override it.
+	for ( const element of document.querySelectorAll< HTMLElement >( '[style]:not([data-blocks-engine-capture-fluid-stated])' ) ) {
 		const ignorePadding = element.hasAttribute( 'data-blocks-engine-capture-fluid-ignore-padding' );
 		element.removeAttribute( 'data-blocks-engine-capture-fluid-ignore-padding' );
 		// Match the declarations the measurement pass can actually learn.
@@ -204,10 +209,10 @@ export function collectFluidMovingTransforms( state: FluidBaselineState, { attri
 	return [ ...moving ];
 }
 
-/** The capture-width pure translation of each id, or null when gone or not a translation. */
-export function collectFluidTranslations( state: FluidBaselineState, ids: string[] ): Array< { id: string; translation: { x: number; y: number } | null } > {
+/** The capture-width translation of each id, or null when gone or not a translation. */
+export function collectFluidTranslations( state: FluidBaselineState, ids: string[] ): Array< { id: string; translation: FluidTranslation | null } > {
 	// Index the array: a legacy library can replace Array.prototype methods.
-	const facts: Array< { id: string; translation: { x: number; y: number } | null } > = [];
+	const facts: Array< { id: string; translation: FluidTranslation | null } > = [];
 	for ( let index = 0; index < ids.length; index++ ) facts.push( { id: ids[ index ]!, translation: state.translation( ids[ index ]! ) } );
 	return facts;
 }
@@ -222,6 +227,8 @@ export interface FluidVerificationFacts {
 	frozenWidths: number[];
 	/** Indexes of container fits replaced by their sampled-size rules. */
 	sampled: number[];
+	/** Indexes of regimes whose percentage reproduces the capture width. */
+	regimes: number[];
 	/** The inline value each entry now carries, by index. */
 	appliedCss: string[];
 }
@@ -241,6 +248,7 @@ export function applyFluidDeclarations(
 	let frozenCount = 0;
 	const frozenWidths: number[] = [];
 	const sampledEntries: number[] = [];
+	const regimes: number[] = [];
 	// Accepted rules stay applied while later entries are measured; the
 	// capture-owned stylesheet written after this loop replaces them.
 	const probes: HTMLStyleElement[] = [];
@@ -251,6 +259,13 @@ export function applyFluidDeclarations(
 		const entry = entries[ index ]!;
 		const element = state.element( entry.id );
 		if ( ! element ) continue;
+		if ( entry.regime !== undefined ) {
+			// A shrink-to-fit parent collapses the percentage, and a capture width
+			// outside its regime never matches it: both keep the viewport rules.
+			const width = element.getBoundingClientRect().width;
+			element.style.setProperty( entry.property, entry.regime.percentage );
+			if ( Math.abs( element.getBoundingClientRect().width - width ) <= tolerance ) regimes.push( index );
+		}
 		if ( entry.segmentedCss !== null ) {
 			// The rules live in a stylesheet keyed by the persistent
 			// attribute, so the runtime's inline pixels must go — an
@@ -316,7 +331,7 @@ export function applyFluidDeclarations(
 		frozenCount++;
 	}
 	for ( const probe of probes ) probe.remove();
-	return { reverted: revertedCount, frozen: frozenCount, frozenWidths, sampled: sampledEntries, appliedCss: entries.map( entry => entry.css ) };
+	return { reverted: revertedCount, frozen: frozenCount, frozenWidths, sampled: sampledEntries, regimes, appliedCss: entries.map( entry => entry.css ) };
 }
 
 /** One inline length marked as a viewport-height candidate, at the capture height. */
@@ -497,6 +512,7 @@ export async function beginFluidRest(
 	// One serialized geometry record per tagged element, keyed by its id, so
 	// rest can be judged per element (see `perpetual` below).
 	const transforms = new Map< string, string >();
+	const relaid = new Set< string >();
 	const movingTransforms = run.movingTransforms ??= new Set< string >();
 	const snapshot = () => {
 		state.reconcile();
@@ -510,8 +526,14 @@ export async function beginFluidRest(
 			const id = element.getAttribute( attribute ) ?? '';
 			// Repeated authored transform reads at this unchanged viewport
 			// distinguish script motion from a stable width-driven translation.
+			// The first change is layout: a delayed (debounced) resize handler
+			// replaces the previous width's translation once. Only a second
+			// distinct transform at this viewport is motion.
 			const previous = transforms.get( id );
-			if ( previous !== undefined && previous !== style.transform ) movingTransforms.add( id );
+			if ( previous !== undefined && previous !== style.transform ) {
+				if ( relaid.has( id ) ) movingTransforms.add( id );
+				relaid.add( id );
+			}
 			transforms.set( id, style.transform );
 			return [ id, JSON.stringify( [ id,
 				properties.map( property => pixel( style.getPropertyValue( property ) ) ), custom,
@@ -687,7 +709,7 @@ export function readFluidRestStart( state: FluidBaselineState ): FluidRestStartF
 export async function awaitFluidRest(
 	state: FluidBaselineState,
 	{ reuse, lazy, settleMs }: { reuse: boolean; lazy: boolean; settleMs: number }
-): Promise< { swept: boolean; ended: 'quiet' | 'deadline' } > {
+): Promise< { swept: boolean; ended: 'quiet' | 'deadline'; unanswered: boolean } > {
 	const run = state as FluidRestState;
 	const rest = run.rest!;
 	const { work, timing } = rest;
@@ -742,10 +764,16 @@ export async function awaitFluidRest(
 		const currentContent = rest.content();
 		const changedImages = [ ...currentContent.sources ].filter( ( [ image, source ] ) =>
 			source !== sweptContent.sources.get( image ) && ! rest.renditionSwap( image ) && ! rest.isAppended( image ) );
+		// `currentSrc` stays empty until the image's size is known. Its first
+		// value is the load the sweep started, not a replacement to visit.
+		const started = ( image: HTMLImageElement, source: string ) => {
+			const [ prior, ...declared ] = JSON.parse( sweptContent.sources.get( image ) ?? '[]' );
+			return prior === '' && JSON.stringify( declared ) === JSON.stringify( JSON.parse( source ).slice( 1 ) );
+		};
 		const currentHeight = rest.capturedHeight();
 		visitedHeight = Math.max( visitedHeight, currentHeight );
 		if ( lazy && ( rest.revealedPending( currentContent, sweptContent ) ||
-			changedImages.some( ( [ image ] ) => ! image.complete && rest.offscreenLazy( image ) ) || currentHeight > sweptHeight ) ) {
+			changedImages.some( ( [ image, source ] ) => ! image.complete && rest.offscreenLazy( image ) && ! started( image, source ) ) || currentHeight > sweptHeight ) ) {
 			// Finite delayed resize/image work can introduce another offscreen
 			// tail after the first sweep. Observe it before declaring readiness.
 			sweptContent = currentContent;
@@ -792,5 +820,5 @@ export async function awaitFluidRest(
 	// last sweep actually observed is what they compare against.
 	if ( lazy ) run.swept = { height: visitedHeight, content: sweptContent };
 	run.rest = undefined;
-	return { swept, ended };
+	return { swept, ended, unanswered: work.pending() > 0 };
 }

@@ -27,6 +27,7 @@ async function open( { newPage }: Pick<BrowserFixtures, 'newPage'>, browser: Bro
 	await page.route( `${ ORIGIN }/**`, ( route ) => {
 		const path = new URL( route.request().url() ).pathname;
 		const file = /^\/icons\/([a-z-]+\.(avif|webp|png))$/.exec( path );
+		if ( path === '/icons/late.png' ) return route.abort();
 		if ( file ) return route.fulfill( { contentType: TYPES[ file[ 2 ] ], body: readFileSync( join( FIXTURES, file[ 1 ] ) ) } );
 		return route.fulfill( {
 			contentType: 'text/html',
@@ -60,7 +61,8 @@ describe( 'rendered glyph colour', () => {
 			</footer>`
 		);
 		const result = await recordGlyphColors( page );
-		expect( result ).toEqual( { candidates: 9, sampled: 9, recorded: 9 } );
+		// The AVIF (three times) and the PNG (twice) are each one glyph.
+		expect( result ).toEqual( { candidates: 9, sampled: 6, recorded: 9 } );
 		expect( Object.fromEntries( await page.evaluate( ( attribute ) =>
 			Array.from( document.querySelectorAll( `[${ attribute }]` ) ).map( ( node ) => [ node.id || node.querySelector( '[id]' )?.id || node.closest( '[id]' )?.id, node.getAttribute( attribute ) ] ), GLYPH_COLOR_ATTRIBUTE ) ) ).toEqual( {
 			avif: BLUE, webp: BLUE, png: BLUE, picture: BLUE, svg: BLUE, background: BLUE, faded: BLUE, current: '#ffffff', 'below-fold': BLUE,
@@ -95,7 +97,7 @@ describe( 'rendered glyph colour', () => {
 	} );
 
 	it( 'samples at most the per-document bound, in document order', async ({ browser, newPage }) => {
-		const icons = Array.from( { length: 30 }, ( _, index ) => `<a href="/${ index }"><img id="icon-${ index }" src="/icons/glyph.png" width="16" height="16" alt=""></a>` ).join( '' );
+		const icons = Array.from( { length: 30 }, ( _, index ) => `<a href="/${ index }"><img id="icon-${ index }" src="/icons/glyph.png?${ index }" width="16" height="16" alt=""></a>` ).join( '' );
 		const page = await open({ newPage },  browser, icons );
 		expect( await recordGlyphColors( page, { maxGlyphs: 24 } ) ).toEqual( { candidates: 30, sampled: 24, recorded: 24 } );
 		const colors = await recorded( page );
@@ -129,7 +131,7 @@ describe( 'rendered glyph colour', () => {
 
 	it( 'gives a shared glyph the same colour on every route, in either capture order (#924)', async ({ browser, newPage }) => {
 		// Document A reaches the shared glyph only after `maxGlyphs` distinct fillers.
-		const fillers = Array.from( { length: 3 }, ( _, index ) => `<a href="/${ index }"><img id="filler-${ index }" src="/icons/glyph.png" width="16" height="16" alt=""></a>` ).join( '' );
+		const fillers = Array.from( { length: 3 }, ( _, index ) => `<a href="/${ index }"><img id="filler-${ index }" src="/icons/glyph.png?${ index }" width="16" height="16" alt=""></a>` ).join( '' );
 		const shared = `<footer><a href="https://social.example/brand">${ SVG_GLYPH( BLUE ) }</a></footer>`;
 		const capture = async ( { browser, newPage }: Pick<BrowserFixtures, 'browser' | 'newPage'>, body: string, cache: GlyphColorCache ) => {
 			const page = await open({ newPage },  browser, body );
@@ -177,6 +179,38 @@ describe( 'rendered glyph colour', () => {
 		} finally {
 			rmSync( dir, { recursive: true, force: true } );
 		}
+	} );
+
+	it( 'knows a glyph by what it paints, however its element is written', async ({ browser, newPage }) => {
+		const cache = new GlyphColorCache();
+		const first = await open({ newPage }, browser, '<a href="/brand"><img id="one" class="a" src="/icons/glyph.avif" width="24" height="24" style="object-fit:cover" alt="Brand"></a>' );
+		expect( await recordGlyphColors( first, {}, cache ) ).toEqual( { candidates: 1, sampled: 1, recorded: 1 } );
+		await first.close();
+		// Another route spells the same glyph differently and has no time to sample.
+		const second = await open({ newPage }, browser,
+			`<a href="/brand"><img alt="Brand" style="object-fit: cover;" class="b" id="two" height="24" width="24" src="/icons/glyph.avif"></a>
+			<a href="/brand" style="filter:invert(1)"><img id="recoloured" src="/icons/glyph.avif" width="24" height="24" style="object-fit:cover" alt="Brand"></a>` );
+		expect( await recordGlyphColors( second, { budgetMs: 0 }, cache ) ).toEqual( { candidates: 2, sampled: 0, recorded: 1 } );
+		expect( await second.locator( '#two' ).getAttribute( GLYPH_COLOR_ATTRIBUTE ) ).toBe( BLUE );
+		expect( await second.locator( '#recoloured' ).getAttribute( GLYPH_COLOR_ATTRIBUTE ) ).toBeNull();
+		await second.close();
+	} );
+
+	it( 'does not take a glyph that has not painted for one without a colour', async ({ browser, newPage }) => {
+		const cache = new GlyphColorCache();
+		const icon = '<a href="/brand"><img id="icon" src="/icons/late.png" width="24" height="24" alt=""></a>';
+		const early = await open({ newPage }, browser, icon );
+		expect( await recordGlyphColors( early, {}, cache ) ).toEqual( { candidates: 1, sampled: 0, recorded: 0 } );
+		const pending = await capturePageHtml( early );
+		await early.close();
+		const late = await newPage( { viewport: { width: 800, height: 600 }, deviceScaleFactor: 2 } );
+		await late.route( `${ ORIGIN }/**`, ( route ) => new URL( route.request().url() ).pathname === '/icons/late.png'
+			? route.fulfill( { contentType: 'image/png', body: readFileSync( join( FIXTURES, 'glyph.png' ) ) } )
+			: route.fulfill( { contentType: 'text/html', body: icon } ) );
+		await late.goto( `${ ORIGIN }/` );
+		expect( await recordGlyphColors( late, {}, cache ) ).toEqual( { candidates: 1, sampled: 1, recorded: 1 } );
+		expect( cache.resolveHtml( pending ) ).toContain( `${ GLYPH_COLOR_ATTRIBUTE }="${ BLUE }"` );
+		await late.close();
 	} );
 
 	it( 'mirrors the Blocks Engine monochrome test', () => {

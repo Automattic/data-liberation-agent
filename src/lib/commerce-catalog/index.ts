@@ -32,7 +32,7 @@ import { safeFetch } from '../media-fetch/safe-fetch.js';
 import { productsFromCards } from './cards.js';
 import { productsFromJsonLd } from './json-ld.js';
 import { productsFromMicrodata } from './microdata.js';
-import { slugify } from './normalize.js';
+import { productSlug, productUrl, slugify } from './normalize.js';
 import { enumerateShopifyCatalog, type CatalogFetchJson } from './shopify.js';
 import { enumerateWooCommerceCatalog } from './woocommerce.js';
 import {
@@ -88,7 +88,8 @@ function score( product: CommerceProduct ): number {
 
 function namesProduct( product: CommerceProduct ): boolean {
 	try {
-		return decodeURIComponent( new URL( product.source_url ).pathname ).replace( /\/$/, '' ).toLowerCase().endsWith( `/${ product.slug.toLowerCase() }` );
+		return decodeURIComponent( new URL( product.source_url ).pathname ).replace( /\/$/, '' ).toLowerCase().endsWith( `/${ product.slug.toLowerCase() }` ) ||
+			productSlug( product.source_url, product.name ) === product.slug;
 	} catch { return false; }
 }
 
@@ -157,13 +158,18 @@ export async function buildCommerceCatalog( options: BuildCommerceCatalogOptions
 		}
 		shopifyMarkers ||= SHOPIFY_MARKERS.test( html );
 		wooMarkers ||= WOOCOMMERCE_MARKERS.test( html );
+		const before = sampled.length;
 		try { sampled.push( ...productsFromJsonLd( html, page.url ) ); } catch ( error ) {
 			omissions.push( { reason: 'json_ld_failed', detail: `${ page.url }: ${ error instanceof Error ? error.message : String( error ) }` } );
 		}
 		try { sampled.push( ...productsFromMicrodata( html, page.url ) ); } catch ( error ) {
 			omissions.push( { reason: 'microdata_failed', detail: `${ page.url }: ${ error instanceof Error ? error.message : String( error ) }` } );
 		}
-		try { sampled.push( ...productsFromCards( html, page.url ) ); } catch ( error ) {
+		// A product page's own purchase panel is not a second product: a card
+		// without a link of its own there carries the page's URL.
+		const own = productUrl( page.url );
+		const declared = sampled.slice( before ).some( product => product.source_url === own && namesProduct( product ) );
+		try { sampled.push( ...productsFromCards( html, page.url ).filter( card => ! declared || card.source_url !== own ) ); } catch ( error ) {
 			omissions.push( { reason: 'cards_failed', detail: `${ page.url }: ${ error instanceof Error ? error.message : String( error ) }` } );
 		}
 	}

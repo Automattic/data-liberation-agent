@@ -51,7 +51,7 @@ export interface EnumerateBloggerPostsOptions {
 }
 
 export function parseBloggerFeed(xml: string, origin: string, kind: 'post' | 'page' = 'post'): ParsedBloggerFeed {
-	const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '', removeNSPrefix: true, parseTagValue: false, isArray: name => name === 'entry' || name === 'link' || name === 'category' || name === 'author' });
+	const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '', removeNSPrefix: true, parseTagValue: false, htmlEntities: true, isArray: name => name === 'entry' || name === 'link' || name === 'category' || name === 'author' });
 	const parsedFeed = parser.parse(xml).feed;
 	if (parsedFeed === undefined) throw new Error('Response contains no Atom feed');
 	const feed = typeof parsedFeed === 'object' && parsedFeed !== null ? parsedFeed as Record<string, unknown> : {};

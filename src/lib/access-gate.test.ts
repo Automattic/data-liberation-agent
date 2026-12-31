@@ -40,7 +40,8 @@ const pages: Record< string, string > = {
 	'/': shell( 'Home | Owner HOA', `<h1>Welcome neighbours</h1><p>${ 'Owner home content. '.repeat( 20 ) }</p>` ),
 	// The server answers the members-only route with the site shell; the
 	// runtime then swaps everything for the blocking members gate.
-	'/dues': shell( 'Owner HOA', '<p>Loading</p>', `setTimeout(()=>{document.getElementById('SITE_CONTAINER').innerHTML='<div data-testid="siteMembersDialogBlockingLayer">'+${ JSON.stringify( membersDialog ) }+'</div>'},50);` ),
+	// Its title starts with the page's name without naming the page.
+	'/dues': shell( 'Dues Paying HOA', '<p>Loading</p>', `setTimeout(()=>{document.getElementById('SITE_CONTAINER').innerHTML='<div data-testid="siteMembersDialogBlockingLayer">'+${ JSON.stringify( membersDialog ) }+'</div>'},50);` ),
 };
 
 // The fixture's own runtime script spells the dialog out; assert on the document.
@@ -85,13 +86,13 @@ it( 'captures a members-only route as an editable placeholder over the public si
 	expect( gated ).toContain( 'This page was members-only on your Wix site, so its content couldn’t be copied. Add the content here, or protect this page with a password.' );
 	expect( gated ).not.toContain( 'Owner home content.' );
 	// Named by its menu label, not by the gate's site-wide title.
-	expect( gated ).toMatch( /<title>Dues \| Owner HOA<\/title>/ );
+	expect( gated ).toMatch( /<title>Dues \| Dues Paying HOA<\/title>/ );
 	expect( gated ).toMatch( /<h1[^>]*>Dues<\/h1>/ );
 	// The page's own menu entry is current; the footer link does not name it.
 	expect( gated ).toMatch( /<nav>.*<a href="\/dues"[^>]*aria-current="page"/s );
 	// Share metadata names this page, and the root page's summary and image are not reused.
-	expect( gated ).toContain( '<meta name="twitter:title" content="Dues | Owner HOA">' );
-	expect( gated ).toContain( '<meta property="og:title" content="Dues | Owner HOA">' );
+	expect( gated ).toContain( '<meta name="twitter:title" content="Dues | Dues Paying HOA">' );
+	expect( gated ).toContain( '<meta property="og:title" content="Dues | Dues Paying HOA">' );
 	for ( const leaked of [ 'Welcome to the home page', 'Home page summary', '/home.jpg' ] ) expect( gated ).not.toContain( leaked );
 
 	// A public page with the login opened over it keeps its content and title.
@@ -200,7 +201,7 @@ it( 'keeps the note when the shell runtime re-renders its content root after the
 	expect( html ).not.toContain( 'Owner home content' );
 	expect( html ).toContain( 'id="SITE_HEADER"' );
 	expect( html ).toContain( 'id="SITE_FOOTER"' );
-	expect( html ).toMatch( /<title>Dues \| Owner HOA<\/title>/ );
+	expect( html ).toMatch( /<title>Dues \| Dues Paying HOA<\/title>/ );
 }, 240_000 );
 
 it( 'puts the shell’s own current menu item at rest on the placeholder route, including builder state markers', async () => {

@@ -15,6 +15,14 @@
 // `<video controls poster>` with the rendition that fits the rendered box
 // and the portable byte limit, and the rendition's intrinsic size.
 //
+// At rest the source shows the poster with the runtime's play button over
+// it and no control bar. Imported sites carry no script, so the native
+// `<video controls>` stays the control: a click on the video plays it. The
+// play button the source painted stays as decorative markup that lets clicks
+// through, and a capture stylesheet hides the native control panel while the
+// player is neither hovered nor focused, swapping it for the overlay
+// otherwise.
+//
 // A background video is a different contract: `<wix-video class="… bgVideo …">`
 // keeps its `<video muted loop autoplay playsinline>` and publishes the same
 // renditions as a flat quality list (`qualities[]`, CDN-relative URLs) with no
@@ -22,15 +30,43 @@
 // it chose — often a 1080p file larger than a portable media file may be. At
 // serialization that `src` alone is re-pointed at a portable rendition; the
 // background semantics, classes, styles and poster are left as authored.
+//
+// An older player component runs the Playable library: a plain `<video>` under
+// `wixui-video-player`, with no record of its renditions on the page. The one
+// URL it names carries the quality in its path, and the CDN answers for the
+// other published qualities at the same path. Only a file too large to export
+// is re-pointed, at the largest quality that is not.
 
 import type { Page } from 'playwright';
+import { DEFAULT_MAX_FILE_BYTES } from '../../lib/export-file-limit.js';
 import { MAX_PORTABLE_MEDIA_BYTES } from '../../lib/portable-media-limits.js';
-import { closingConnection } from '../../lib/browser-kit/api-request-connection.js';
 
 const VIDEO_MARKER = 'data-blocks-engine-capture-wix-video';
+/** Class on a player root whose source play affordance was kept. */
+const PLAYER_CLASS = 'data-blocks-engine-capture-wix-video-player';
+/** Class on a kept, decorative overlay (the source's play button). */
+const OVERLAY_CLASS = 'data-blocks-engine-capture-wix-video-overlay';
+const PLAYER_CSS_ID = 'data-blocks-engine-capture-wix-video-css';
+/**
+ * At rest the player shows the source's overlay and no native control panel;
+ * on hover or focus the native controls replace the overlay. A focused video
+ * (it takes focus when clicked) keeps the overlay hidden while it plays.
+ * The overlay rule matches at rest, which serialization requires to keep a
+ * stylesheet the page added (see page-serialization.ts).
+ */
+const PLAYER_CSS =
+	`.${ PLAYER_CLASS } .${ OVERLAY_CLASS }{pointer-events:none}` +
+	`.${ PLAYER_CLASS }:not(:hover):not(:focus-within) video::-webkit-media-controls-panel{display:none}` +
+	`.${ PLAYER_CLASS }:hover .${ OVERLAY_CLASS },.${ PLAYER_CLASS }:focus-within .${ OVERLAY_CLASS }{visibility:hidden}`;
 const HEAD_TIMEOUT_MS = 10_000;
 /** A background video's `qualities[].url` is relative to Wix's video CDN. */
 const WIX_VIDEO_CDN = 'https://video.wixstatic.com/';
+
+/** The Playable player's own `<video>`, which names one progressive file. */
+const PLAYABLE_VIDEO = '[class*="wixui-video-player"] [data-playable-hook] video[src]';
+/** A progressive file's path: `/video/<id>/<quality>p/mp4/file.mp4`. */
+const QUALITY_PATH = /^(\/video\/[^/]+\/)(\d{3,4})p(\/mp4\/file\.mp4)$/;
+const WIX_VIDEO_QUALITIES = [ 1080, 720, 480, 360 ];
 
 export interface WixVideoRendition {
 	url: string;
@@ -135,8 +171,8 @@ export function wixVideoRecord( info: string, base?: string ): WixVideoRecord | 
  * The rendition a static copy should play: the smallest one at least as wide
  * as the rendered player, among those a portable website can carry. When none
  * of the wide-enough renditions fit, the widest one that does. A rendition
- * whose size could not be read stays eligible; the export applies its own
- * limits to the file it downloads.
+ * whose size could not be read stays eligible unless a smaller one is already
+ * too large; the export applies its own limits to the file it downloads.
  */
 export function selectWixVideoRendition(
 	renditions: readonly WixVideoRendition[],
@@ -145,22 +181,28 @@ export function selectWixVideoRendition(
 	maxBytes: number = MAX_PORTABLE_MEDIA_BYTES,
 ): WixVideoRendition | undefined {
 	const ordered = [ ...renditions ].sort( ( a, b ) => a.width - b.width || a.height - b.height );
-	const portable = ordered.filter( ( rendition ) => {
+	const tooLarge = ordered.findIndex( ( { url } ) => ( bytes.get( url ) ?? 0 ) > maxBytes );
+	const portable = ordered.filter( ( rendition, index ) => {
 		const size = bytes.get( rendition.url );
-		return size === undefined || size <= maxBytes;
+		return size === undefined ? tooLarge < 0 || index < tooLarge : size <= maxBytes;
 	} );
 	return portable.find( ( rendition ) => rendition.width >= renderedWidth ) ?? portable[ portable.length - 1 ];
 }
 
 async function renditionBytes( page: Page, url: string ): Promise< number | undefined > {
-	try {
-		const response = await page.request.head( url, { headers: closingConnection(), timeout: HEAD_TIMEOUT_MS, maxRetries: 0 } );
-		if ( ! response.ok() ) return undefined;
-		const length = Number( response.headers()[ 'content-length' ] );
-		return Number.isFinite( length ) && length > 0 ? length : undefined;
-	} catch {
-		return undefined;
+	// Each device document asks separately. One lost answer would give them
+	// different renditions of the same video, so ask a second time.
+	for ( let attempt = 0; attempt < 2; attempt++ ) {
+		try {
+			const response = await page.request.head( url, { timeout: HEAD_TIMEOUT_MS, maxRetries: 0 } );
+			if ( ! response.ok() ) continue;
+			const length = Number( response.headers()[ 'content-length' ] );
+			return Number.isFinite( length ) && length > 0 ? length : undefined;
+		} catch {
+			// Ask again, then leave the size unread.
+		}
 	}
+	return undefined;
 }
 
 interface CollectedWixVideo {
@@ -170,7 +212,8 @@ interface CollectedWixVideo {
 }
 
 /**
- * Replace each Wix video player with a static `<video controls poster>`.
+ * Replace each Wix video player with a static `<video controls poster>`,
+ * keeping the play button the source painted over it as a decorative overlay.
  * Returns how many players were replaced.
  */
 export async function portWixVideoPlayers( page: Page ): Promise< number > {
@@ -217,7 +260,17 @@ export async function portWixVideoPlayers( page: Page ): Promise< number > {
 		};
 	} );
 
-	return page.evaluate( ( { marker, replacements } ) => {
+	return page.evaluate( ( { marker, replacements, playerClass, overlayClass, cssId, css } ) => {
+		// Painted at capture: a leaf (graphic, image or text) with a box that
+		// is neither transparent nor hidden, itself or through an ancestor.
+		const painted = ( root: Element ) => [ root, ...root.querySelectorAll( '*' ) ].some( ( node ) => {
+			const leaf = node instanceof SVGSVGElement || node instanceof HTMLImageElement
+				|| [ ...node.childNodes ].some( ( child ) => child.nodeType === Node.TEXT_NODE && child.textContent?.trim() );
+			if ( ! leaf ) return false;
+			const box = node.getBoundingClientRect();
+			return box.width > 0 && box.height > 0
+				&& node.checkVisibility( { opacityProperty: true, visibilityProperty: true } );
+		} );
 		let replaced = 0;
 		for ( const element of document.querySelectorAll( `[${ marker }]` ) ) {
 			const replacement = replacements[ Number( element.getAttribute( marker ) ) ];
@@ -238,18 +291,49 @@ export async function portWixVideoPlayers( page: Page ): Promise< number > {
 			video.style.cssText = `display:block;width:100%;height:100%;object-fit:cover;object-position:${ replacement.focal.x }% ${ replacement.focal.y }%`;
 			// The runtime's play button, spinner and control bar sit over the
 			// video and answer to nothing once it is gone; the native controls
-			// replace them. Keep only the path from the player root to the video.
+			// replace them. Keep the path from the player root to the video, and
+			// what the source painted over it (the play button at rest) as a
+			// decorative overlay that lets clicks through to the video.
 			const root = element.closest( '[class*="wixui-video"]' );
+			let overlays = 0;
 			for ( let node: Element | null = element; node && node !== root; node = node.parentElement ) {
 				for ( const sibling of [ ...( node.parentElement?.children ?? [] ) ] ) {
-					if ( sibling !== node ) sibling.remove();
+					if ( sibling === node ) continue;
+					if ( ! painted( sibling ) ) {
+						sibling.remove();
+						continue;
+					}
+					// The button played the runtime's video; in the copy the
+					// video itself is the control, so the button is a picture.
+					let overlay = sibling;
+					for ( const button of [ ...sibling.querySelectorAll( 'button' ), ...( sibling.matches( 'button' ) ? [ sibling ] : [] ) ] ) {
+						const span = document.createElement( 'span' );
+						const className = button.getAttribute( 'class' );
+						if ( className ) span.setAttribute( 'class', className );
+						span.append( ...button.childNodes );
+						button.replaceWith( span );
+						if ( button === sibling ) overlay = span;
+					}
+					overlay.classList.add( overlayClass );
+					overlay.setAttribute( 'aria-hidden', 'true' );
+					( overlay as HTMLElement ).style.setProperty( 'pointer-events', 'none' );
+					overlays++;
 				}
 			}
 			element.replaceWith( video );
+			if ( overlays > 0 && root ) {
+				root.classList.add( playerClass );
+				if ( ! document.getElementById( cssId ) ) {
+					const style = document.createElement( 'style' );
+					style.id = cssId;
+					style.textContent = css;
+					document.head.append( style );
+				}
+			}
 			replaced++;
 		}
 		return replaced;
-	}, { marker: VIDEO_MARKER, replacements } );
+	}, { marker: VIDEO_MARKER, replacements, playerClass: PLAYER_CLASS, overlayClass: OVERLAY_CLASS, cssId: PLAYER_CSS_ID, css: PLAYER_CSS } );
 }
 
 interface CollectedBackgroundVideo {
@@ -305,4 +389,51 @@ export async function portWixBackgroundVideos( page: Page ): Promise< number > {
 		}
 		return updated;
 	}, { marker: VIDEO_MARKER, updates } );
+}
+
+/** The same video's URLs at each lower quality, largest first. */
+function lowerQualityUrls( src: string ): string[] {
+	const url = new URL( src );
+	const match = QUALITY_PATH.exec( url.pathname );
+	if ( ! match ) return [];
+	const [ , before, quality, after ] = match;
+	return WIX_VIDEO_QUALITIES.filter( ( lower ) => lower < Number( quality ) ).map( ( lower ) => {
+		const candidate = new URL( url );
+		candidate.pathname = `${ before }${ lower }p${ after }`;
+		return candidate.href;
+	} );
+}
+
+/**
+ * Re-point each Playable player whose file is over the per-file export limit
+ * at the largest lower quality within it. A quality is used only when the CDN
+ * confirms its size. Returns how many videos were updated.
+ */
+export async function portWixPlayableVideos( page: Page ): Promise< number > {
+	const sources = await page.evaluate( ( selector ) => [ ...new Set(
+		[ ...document.querySelectorAll< HTMLVideoElement >( selector ) ].map( ( video ) => video.src )
+	) ], PLAYABLE_VIDEO );
+	const replacements: Record< string, string > = {};
+	for ( const src of sources ) {
+		const lower = httpsUrl( src ) ? lowerQualityUrls( src ) : [];
+		if ( lower.length === 0 || ( await renditionBytes( page, src ) ?? 0 ) <= DEFAULT_MAX_FILE_BYTES ) continue;
+		for ( const url of lower ) {
+			const bytes = await renditionBytes( page, url );
+			if ( bytes === undefined || bytes > DEFAULT_MAX_FILE_BYTES ) continue;
+			replacements[ src ] = url;
+			break;
+		}
+	}
+	if ( Object.keys( replacements ).length === 0 ) return 0;
+
+	return page.evaluate( ( { selector, replacements } ) => {
+		let updated = 0;
+		for ( const video of document.querySelectorAll< HTMLVideoElement >( selector ) ) {
+			const src = replacements[ video.src ];
+			if ( ! src ) continue;
+			video.setAttribute( 'src', src );
+			updated++;
+		}
+		return updated;
+	}, { selector: PLAYABLE_VIDEO, replacements } );
 }

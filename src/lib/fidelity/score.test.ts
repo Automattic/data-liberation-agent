@@ -6,6 +6,7 @@ import { observePage } from './check.js';
 import { checkImageGeometry } from './rendered-contract-checks.js';
 import {
 	matchRenderedImages,
+	missingOnlyUnread,
 	normalizeImageKey,
 	scoreReport,
 	scoreViewport,
@@ -116,6 +117,19 @@ describe( 'scoreViewport', () => {
 		if ( fails ) expect( score.failures[ 0 ] ).toMatch( /same-page anchor\(s\) missing: #team/ );
 	} );
 
+	it.each( [
+		{ name: 'a tab for the same panel replaces a tab link', tab: true, tabPanels: [ 'team' ], fails: false },
+		{ name: 'an older observation cannot tell a tab link from another link', tab: undefined, tabPanels: [ 'team' ], fails: false },
+		{ name: 'the tab or its panel is gone', tab: true, tabPanels: [ 'other' ], fails: true },
+		{ name: 'an ordinary link to a panel is lost while its tab remains', tab: false, tabPanels: [ 'team' ], fails: true },
+	] )( 'scores a missing same-page link against the tabs of the copy: $name', ( { tab, tabPanels, fails } ) => {
+		const score = scoreViewport(
+			at( 1440, { hashTargets: [ { fragment: 'team', resolved: true, targets: 1, tab } ] } ),
+			at( 1440, { tabPanels } )
+		);
+		expect( score.failures ).toEqual( fails ? [ 'nav 1 same-page anchor(s) missing: #team' ] : [] );
+	} );
+
 	it( 'fails when a hash resolves in the copy but to more places than the source', () => {
 		const score = scoreViewport(
 			at( 1440, { hashTargets: [ { fragment: 'about', resolved: true, targets: 1 } ] } ),
@@ -179,6 +193,13 @@ describe( 'scoreViewport', () => {
 		expect( scoreViewport( at( 1440 ), at( 1440, { title: 'Other' } ) ).pass ).toBe( false );
 	} );
 
+	it( 'reads text drawn with CSS like text in the page, unless older evidence never counted it', () => {
+		const text = ( textChars: number, drawnTextChars?: number ) => at( 1440, { textChars, drawnTextChars } );
+		expect( scoreViewport( text( 9, 0 ), text( 8, 1 ) ).pass ).toBe( true );
+		expect( scoreViewport( text( 9, 0 ), text( 8, 0 ) ).pass ).toBe( false );
+		expect( scoreViewport( text( 8 ), text( 8, 1 ) ).pass ).toBe( true );
+	} );
+
 	it.each( [
 		{ name: 'empty source title, derived copy title', source: '', copy: 'About - Site', pass: true, note: true },
 		{ name: 'whitespace-only source title', source: '  \n ', copy: 'About - Site', pass: true, note: true },
@@ -236,6 +257,20 @@ describe( 'scoreViewport', () => {
 		expect( score.notes ).toContain( 'images 1 extra in copy (not a failure)' );
 	} );
 
+	it( 'calls images missing unless unread files could account for them', () => {
+		const read = ( image: RenderedImage ) => ( { ...image, assetHash: image.key, contentHash: null } );
+		const unread = ( image: RenderedImage ) => ( { ...image, assetHash: null, contentHash: null, unread: true as const } );
+		const source = [ 'a.jpg', 'b.jpg', 'c.jpg' ].map( ( key, index ) => img( key, 0, index * 300, 300, 200 ) );
+		const renamed = source.map( image => ( { ...image, key: `media-${ image.key }` } ) );
+		const count = ( left: RenderedImage[], right: RenderedImage[] ) => missingOnlyUnread( at( 390, { images: left } ), at( 390, { images: right } ) );
+		expect( count( source.map( read ), renamed.map( unread ) ) ).toBe( 3 );
+		expect( count( source.map( unread ), renamed.map( read ) ) ).toBe( 3 );
+		// Read files that differ are missing, and so are images nothing stands in for.
+		expect( count( source.map( read ), renamed.map( read ) ) ).toBe( 0 );
+		expect( count( source.map( read ), renamed.slice( 0, 1 ).map( unread ) ) ).toBe( 0 );
+		expect( count( source.map( unread ), [] ) ).toBe( 0 );
+	} );
+
 	it( 'tolerates one missing image for lazy-load or carousel drift', () => {
 		const source = [ img( 'hero.jpg', 0, 0, 1600, 600 ), img( 'footer-badge.png', 640, 2400, 320, 120 ) ];
 		const score = scoreViewport(
@@ -281,6 +316,61 @@ describe( 'scoreViewport', () => {
 		const score = scoreViewport( at( 1600, { images: gallery } ), at( 1600, { images: gallery.slice( 0, 1 ) } ) );
 		expect( score.pass ).toBe( false );
 		expect( score.failures[ 0 ] ).toMatch( /^images 2 of 3 missing/ );
+	} );
+
+	it( 'matches a renamed rendition whose perceptual hash differs by a resampling bit', () => {
+		// The destination serves the original under an alt-derived name while the
+		// source loaded a smaller rendition: no bytes or key are shared, and
+		// downscaling different resolutions to 8x8 flips a near-mean bit.
+		const source = [
+			{ ...img( 'abc_photo-mv2', 14, 992, 700, 933 ), contentHash: '84020f9fbf0f3f3d', assetHash: 'rendition-a' },
+			{ ...img( 'abc_wide-mv2', 727, 1938, 700, 467 ), contentHash: '0f07275f0f0f4303', assetHash: 'rendition-b' },
+		];
+		const copy: RenderedImage[] = [
+			{ ...img( 'look', 14, 992, 700, 933 ), contentHash: '84020d9fbf0f3f3d', assetHash: 'original-a' },
+			{ ...img( 'look', 727, 1938, 700, 467 ), contentHash: '0f07275f0f4f4303', assetHash: 'original-b' },
+		];
+		expect( matchRenderedImages( source, copy ).map( pair => copy.indexOf( pair.candidate ) ) ).toEqual( [ 0, 1 ] );
+		expect( scoreViewport( at( 1440, { images: source } ), at( 1440, { images: copy } ) ).failures ).toEqual( [] );
+	} );
+
+	it( 'does not pair perceptually near images that are far or ambiguous', () => {
+		const source = [ { ...img( 'a', 0, 0, 100, 100 ), contentHash: 'ffff0000ffff0000', assetHash: 's' } ];
+		const far = { ...img( 'b', 0, 0, 100, 100 ), contentHash: 'ffff0000ffff00ff', assetHash: 'c' };
+		expect( matchRenderedImages( source, [ far ] ) ).toEqual( [] );
+		// One bit and two bits away are different pictures too close to tell apart.
+		const near = { ...img( 'c', 0, 0, 100, 100 ), contentHash: 'ffff0000ffff0001', assetHash: 'd' };
+		const rival = { ...img( 'd', 0, 0, 100, 100 ), contentHash: 'ffff0000ffff0003', assetHash: 'e' };
+		expect( matchRenderedImages( source, [ near, rival ] ) ).toEqual( [] );
+		expect( matchRenderedImages( source, [ near ] ) ).toHaveLength( 1 );
+		// Nor is a copy image that two source pictures are about equally near.
+		const between = { ...img( 'e', 0, 0, 100, 100 ), contentHash: 'ffff0000ffff0003', assetHash: 'f' };
+		const neighbour = { ...img( 'g', 0, 0, 100, 100 ), contentHash: 'ffff0000ffff0007', assetHash: 't' };
+		expect( matchRenderedImages( [ ...source, neighbour ], [ between ] ) ).toEqual( [] );
+	} );
+
+	it( 'matches a rendition with another crop by the part of the file it paints', () => {
+		// The server cropped the source's file to its box; the copy crops the original in CSS.
+		const source = [ { ...img( 'abc-mv2', 0, 0, 289, 162 ), contentHash: 'ffff0000ffff0000', assetHash: 's', paintedHash: '00ff00ff00ff00ff' } ];
+		const original = { ...img( 'post', 0, 0, 289, 162 ), contentHash: '0f0f0f0f0f0f0f0f', assetHash: 'c', paintedHash: '00ff00ff00ff00fe' };
+		const other = { ...img( 'other', 300, 0, 289, 162 ), contentHash: 'f0f0f0f0f0f0f0f0', assetHash: 'd', paintedHash: 'ff00ff00ff00ff00' };
+		expect( matchRenderedImages( source, [ other, original ] ).map( pair => pair.candidate ) ).toEqual( [ original ] );
+		expect( matchRenderedImages( source, [ { ...original, paintedHash: source[ 0 ].paintedHash } ] ) ).toHaveLength( 1 );
+		expect( matchRenderedImages( source, [ other ] ) ).toEqual( [] );
+		// Two different pictures about equally near stay unpaired.
+		expect( matchRenderedImages( source, [ original, { ...other, paintedHash: '00ff00ff00ff00fc' } ] ) ).toEqual( [] );
+		// Older evidence has no painted hash.
+		expect( matchRenderedImages( source, [ { ...original, paintedHash: undefined } ] ) ).toEqual( [] );
+	} );
+
+	it( 'matches a picture the export saved under another upload\'s name', () => {
+		// Two uploads with equal bytes are one file in the copy. The source drew a narrow crop of each.
+		const source = [ img( 'first-mv2', 0, 0, 320, 480 ), img( 'second-mv2', 0, 500, 320, 960 ), img( 'second-mv2', 0, 1500, 320, 750 ) ];
+		const copy: ReturnType< typeof img >[] = source.map( image => ( { ...image, key: 'first-mv2', mergedNames: [ 'first-mv2', 'second-mv2' ] } ) );
+		expect( matchRenderedImages( source, copy ).map( pair => copy.indexOf( pair.candidate ) ) ).toEqual( [ 0, 1, 2 ] );
+		// Still one copy image each, and a file with no such record is another picture.
+		expect( matchRenderedImages( source, copy.slice( 0, 2 ) ) ).toHaveLength( 2 );
+		expect( matchRenderedImages( source, copy.map( ( { mergedNames: _merged, ...image } ) => image ) ) ).toHaveLength( 1 );
 	} );
 
 	it( 'uses exact resource bytes to distinguish same-named images with colliding perceptual hashes', () => {
@@ -374,6 +464,14 @@ describe( 'normalizeImageKey', () => {
 		expect( normalizeImageKey( '/wp-content/uploads/2026/08/hero-2.jpg' ) ).toBe( 'hero' );
 		expect( normalizeImageKey( 'https://a.example.com/img/hero-1024x576.jpg' ) ).toBe( 'hero' );
 		expect( normalizeImageKey( 'https://a.example.com/img/HERO-scaled.jpg' ) ).toBe( 'hero' );
+	} );
+
+	it( 'pairs a sized rendition with the original the copy saved', () => {
+		// Without a picture hash the name is the only identity left.
+		const source = [ 'plum-tart=w1400', 'fig-cake=w1400' ].map( ( name, index ) => img( normalizeImageKey( `https://images.example.com/${ name }` ), 15, 100 + index * 300, 360, 152 ) );
+		const copy = [ 'plum-tart-s0.webp', 'fig-cake-s0.webp' ].map( ( name, index ) => img( normalizeImageKey( `/media/${ name }` ), 15, 100 + index * 300, 360, 152 ) );
+		expect( scoreViewport( at( 390, { images: source } ), at( 390, { images: copy } ) ).failures ).toEqual( [] );
+		expect( normalizeImageKey( '/media/galaxy-s9.jpg' ) ).toBe( 'galaxy-s9' );
 	} );
 
 	it( 'survives a re-encoded, tilde-folded Wix media id', () => {

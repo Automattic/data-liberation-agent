@@ -1,18 +1,21 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as cheerio from 'cheerio';
-import { afterEach, describe, expect, it } from 'vitest';
-import { exportWebsiteCapture } from './capture-export.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { browserRouteCollectionContext, exportWebsiteCapture } from './capture-export.js';
+import { collectCapturedRoute } from './capture-export-collection.js';
+import { EXPORT_PUBLICATION_OWNED } from './export-publication.js';
 import { buildSourceFindings, writeSourceFindings } from './source-findings.js';
 import { isUsableCapture, missingRoutes } from './capture-usability.js';
 import {
 	DEFAULT_MAX_FILES, DEFAULT_MAX_TOTAL_BYTES, emptyExportBudgetExclusions, measureWebsite, planExportBudget,
-	recordFinalWebsiteSize, resolveExportTotalBudget, validateMaxFiles, validateMaxTotalBytes,
+	resolveExportTotalBudget, validateMaxFiles, validateMaxTotalBytes,
 } from './export-total-budget.js';
+import { enforceWebsiteBudget } from './media-queue.js';
 import { MediaStubStore } from './resume-state/index.js';
 import { TRANSPARENT_IMAGE_DATA_URL } from './portable-assets.js';
-import { BOX_TREE_SCHEMA } from './diagnostics/schemas.js';
+import { BOX_TREE_SCHEMA, INTERACTION_STATES_SCHEMA } from './diagnostics/schemas.js';
 
 const SOURCE = 'https://example.com/';
 const ABOUT = 'https://example.com/about';
@@ -79,6 +82,23 @@ interface Receipt {
 
 const receiptOf = ( outputDir: string ): Receipt => JSON.parse( readFileSync( join( outputDir, 'capture-receipt.json' ), 'utf8' ) ) as Receipt;
 
+function artifactFiles( outputDir: string ): Map< string, Buffer > {
+	const files = new Map< string, Buffer >();
+	const read = ( path: string ): void => {
+		for ( const child of readdirSync( join( outputDir, path ), { withFileTypes: true } ) ) {
+			const relative = `${ path }/${ child.name }`;
+			if ( child.isDirectory() ) read( relative );
+			else files.set( relative, readFileSync( join( outputDir, relative ) ) );
+		}
+	};
+	for ( const { path, kind } of EXPORT_PUBLICATION_OWNED ) {
+		if ( path === 'capture-receipt.json' || ! existsSync( join( outputDir, path ) ) ) continue;
+		if ( kind === 'directory' ) read( path );
+		else files.set( path, readFileSync( join( outputDir, path ) ) );
+	}
+	return files;
+}
+
 function exportWith( limits?: { maxTotalBytes?: number; maxFiles?: number } ): { outputDir: string; receipt: Receipt; website: ReturnType< typeof measureWebsite > } {
 	const outputDir = fixture();
 	exportWebsiteCapture( { outputDir, sourceUrl: SOURCE, platform: 'generic', summary, failures: [], ...( limits ? { limits } : {} ) } );
@@ -126,26 +146,40 @@ describe( 'export total budget (maxTotalBytes, maxFiles)', () => {
 				viewports: { desktop: { width: 1440, height: 900 } },
 				nodes: { heading: { children: [], viewports: { desktop: {
 					border_box: { x: 0, y: 0, width: 100, height: 20 },
-					used_styles: { 'font-family': 'Brand' + ' '.repeat( 30_000 ) },
+					used_styles: { 'font-family': 'Brand' + ' '.repeat( name === 'about' ? 40_000 : 30_000 ) },
 				} } } },
 			} ) );
 		}
-		const input = { outputDir, sourceUrl: SOURCE, platform: 'generic', summary, failures: [] };
+		// Keep the independent media limit reported in diagnostics constant.
+		const input = { outputDir, sourceUrl: SOURCE, platform: 'generic', summary, failures: [], limits: { portableMediaTotalBytes: 20_000 } };
 		exportWebsiteCapture( input );
 		const baseline = measureWebsite( join( outputDir, 'website' ) );
 		const sidecars = baseline.files.filter( file => file.path.startsWith( 'box-tree/' ) );
 		expect( sidecars ).toHaveLength( 3 );
-		const content = baseline.files.filter( file => ! file.path.startsWith( 'box-tree/' ) );
-		const maxTotalBytes = baseline.totalBytes - sidecars.reduce( ( sum, file ) => sum + file.bytes, 0 );
+		const baselineArtifacts = artifactFiles( outputDir );
+		const { exportBudget: _roomyBudget, ...baselineReceipt } = receiptOf( outputDir );
+		const dropped = sidecars.find( file => file.path === 'box-tree/about/index.json' )!;
+		baselineArtifacts.delete( `website/${ dropped.path }` );
+		const maxTotalBytes = baseline.totalBytes - dropped.bytes;
 
-		exportWebsiteCapture( { ...input, limits: { maxTotalBytes } } );
+		exportWebsiteCapture( { ...input, limits: { ...input.limits, maxTotalBytes } } );
 		const website = measureWebsite( join( outputDir, 'website' ) );
-		const receipt = receiptOf( outputDir );
-		expect( website.files ).toEqual( content );
-		expect( website.totalBytes ).toBeLessThanOrEqual( maxTotalBytes );
-		expect( receipt.routes.map( route => route.url ) ).toEqual( [ SOURCE, ABOUT, CONTACT ] );
-		expect( receipt.exportBudget ).toMatchObject( { withinBudget: true, droppedAssets: 0, droppedRoutes: 0, droppedBoxTrees: 3, passes: 2 } );
-		expect( budgetRows( receipt ) ).toEqual( [] );
+		const { exportBudget, ...receipt } = receiptOf( outputDir );
+		expect( website.files ).toEqual( baseline.files.filter( file => file !== dropped ) );
+		const actualArtifacts = artifactFiles( outputDir );
+		expect( [ ...actualArtifacts.keys() ].sort() ).toEqual( [ ...baselineArtifacts.keys() ].sort() );
+		for ( const [ path, bytes ] of baselineArtifacts ) expect( actualArtifacts.get( path ), path ).toEqual( bytes );
+		expect( receipt ).toEqual( baselineReceipt );
+		expect( exportBudget ).toMatchObject( { withinBudget: true, droppedAssets: 0, droppedRoutes: 0, droppedBoxTrees: 1, passes: 1, totalBytes: maxTotalBytes, files: baseline.files.length - 1 } );
+	} );
+
+	it( 'cleans up route snapshots when a build fails after collection', () => {
+		const outputDir = fixture();
+		expect( () => exportWebsiteCapture( {
+			outputDir, sourceUrl: SOURCE, platform: 'generic', summary, failures: [],
+			canonicalizeHtml: () => { throw new TypeError( 'fixture build failure' ); },
+		} ) ).toThrow( 'fixture build failure' );
+		expect( existsSync( join( outputDir, '.export-publication' ) ) ).toBe( false );
 	} );
 
 	it( 'drops the largest assets the entrypoint does not need first, reports them and ends under budget', () => {
@@ -261,7 +295,7 @@ describe( 'export total budget (maxTotalBytes, maxFiles)', () => {
 		expect( findings.usable ).toBe( isUsableCapture( { complete: false, entrypointCaptured: true, missingRoutes: missing, summary: input.summary } ) );
 
 		writeSourceFindings( outputDir, input );
-		recordFinalWebsiteSize( outputDir, join( outputDir, 'capture-receipt.json' ) );
+		enforceWebsiteBudget( outputDir, join( outputDir, 'capture-receipt.json' ) );
 		const final = receiptOf( outputDir ).exportBudget.final!;
 		const measured = measureWebsite( join( outputDir, 'website' ) );
 		expect( measured.files.map( file => file.path ) ).toContain( 'source-findings.json' );
@@ -420,12 +454,23 @@ describe( 'redundant srcset renditions first', () => {
 			const outputDir = tempDir( name );
 			for ( const path of [ 'html', 'resources/media', 'screenshots' ] ) mkdirSync( join( outputDir, path ), { recursive: true } );
 			writeFileSync( join( outputDir, 'html/homepage.html' ),
-				`<!doctype html><html><head><title>Renditions</title></head><body><h1>Renditions</h1>${ renditionHtml( 'photo', 320 ) }${ renditionHtml( 'other', 640 ) }<img src="${ unique }" alt="Hero"></body></html>` );
+				`<!doctype html><html><head><title>Renditions</title></head><body><h1>Renditions</h1>${ renditionHtml( 'photo', 320 ) }${ renditionHtml( 'other', 640 ) }<img src="${ unique }" alt="Hero"><button id="open">Open</button><a href="/about">About</a></body></html>` );
+			writeFileSync( join( outputDir, 'html/about.html' ), '<!doctype html><html><body><h1>About</h1></body></html>' );
 			for ( const prefix of [ 'photo', 'other' ] ) {
 				for ( const width of widths ) writeFileSync( join( outputDir, `resources/media/${ prefix }-${ width }.webp` ), Buffer.alloc( bytesOfWidth( width ), width % 200 + 3 + ( prefix === 'other' ? 17 : 0 ) ) );
 			}
 			writeFileSync( join( outputDir, 'resources/media/hero.png' ), Buffer.alloc( 8000, 9 ) );
-			writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries: { [ SOURCE ]: { html: 'html/homepage.html' } } } ) );
+			const panel = `<div id="panel" role="dialog"><img src="${ unique }" alt="Hero"></div>`;
+			writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries: {
+				[ SOURCE ]: { html: 'html/homepage.html', interactions: {
+					schema: INTERACTION_STATES_SCHEMA, sourceUrl: SOURCE, viewport: { width: 1440, height: 900 }, capturedAt: '',
+					states: [ {
+						status: 'captured', trigger: { selector: '#open', tag: 'button', id: 'open', ariaHaspopup: 'dialog', dataBindings: {} },
+						dialog: { selector: '#panel', tag: 'div', id: 'panel', role: 'dialog', ariaModal: true, html: panel, htmlBytes: Buffer.byteLength( panel ), htmlTruncated: false },
+					} ],
+				} },
+				[ ABOUT ]: { html: 'html/about.html' },
+			} } ) );
 			const resources = Object.fromEntries( [
 				...[ 'photo', 'other' ].flatMap( prefix => widths.map( width => [ rendition( `${ prefix }-${ width }` ), { path: `resources/media/${ prefix }-${ width }.webp`, contentType: 'image/webp' } ] ) ),
 				[ unique, { path: 'resources/media/hero.png', contentType: 'image/png' } ],
@@ -435,7 +480,7 @@ describe( 'redundant srcset renditions first', () => {
 		};
 		const exportOptions = ( outputDir: string, maxTotalBytes?: number ) => ( {
 			outputDir, sourceUrl: SOURCE, platform: 'generic',
-			summary: { routesDiscovered: 1, routesCaptured: 1, routesSkipped: 0, routesFailed: 0, routesOmitted: 0 },
+			summary: { routesDiscovered: 2, routesCaptured: 2, routesSkipped: 0, routesFailed: 0, routesOmitted: 0 },
 			failures: [] as Array< { url: unknown; error: unknown } >,
 			...( maxTotalBytes === undefined ? {} : { limits: { maxTotalBytes } } ),
 		} );
@@ -447,7 +492,29 @@ describe( 'redundant srcset renditions first', () => {
 		const maxTotalBytes = measureWebsite( join( baseline, 'website' ) ).totalBytes - droppedBytes;
 
 		const outputDir = fixture( 'liberation-rendition-budget-' );
-		exportWebsiteCapture( exportOptions( outputDir, maxTotalBytes ) );
+		const resolveDocumentSelection = vi.fn( () => undefined );
+		const options = { ...exportOptions( outputDir, maxTotalBytes ), resolveDocumentSelection };
+		exportWebsiteCapture( options );
+		expect( resolveDocumentSelection ).toHaveBeenCalledTimes( 2 );
+		expect( existsSync( join( outputDir, '.export-publication' ) ) ).toBe( false );
+
+		const precollectedDir = fixture( 'liberation-rendition-precollected-' );
+		const precollectedOptions = exportOptions( precollectedDir, maxTotalBytes );
+		const { entries, context } = browserRouteCollectionContext( precollectedOptions );
+		const collectedDir = tempDir( 'liberation-rendition-collected-' );
+		const precollectedRoutes = new Map( Object.entries( entries ).map( ( [ url, entry ], index ) => [ url, collectCapturedRoute( url, entry, context, html => {
+			const path = join( collectedDir, `${ index }.html` );
+			writeFileSync( path, html );
+			return path;
+		} ) ] ) );
+		const originals = structuredClone( precollectedRoutes );
+		const collectedPages = readdirSync( collectedDir ).map( path => ( { path, bytes: readFileSync( join( collectedDir, path ) ) } ) );
+		exportWebsiteCapture( { ...precollectedOptions, precollectedRoutes } );
+		expect( precollectedRoutes ).toEqual( originals );
+		for ( const { path, bytes } of collectedPages ) expect( readFileSync( join( collectedDir, path ) ) ).toEqual( bytes );
+		expect( artifactFiles( precollectedDir ) ).toEqual( artifactFiles( outputDir ) );
+		expect( receiptOf( precollectedDir ) ).toEqual( receiptOf( outputDir ) );
+		expect( receiptOf( outputDir ).exportBudget.passes ).toBe( 2 );
 
 		const websiteDir = join( outputDir, 'website' );
 		const html = readFileSync( join( websiteDir, 'index.html' ), 'utf8' );

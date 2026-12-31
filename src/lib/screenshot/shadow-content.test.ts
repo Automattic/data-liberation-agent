@@ -79,3 +79,73 @@ it.skipIf(process.env.SKIP_BROWSER_TESTS)('exports static open shadow rendering 
     rmSync(outputDir, { recursive: true, force: true });
   }
 }, 120_000);
+
+// One pipeline pass. A layout host whose shadow stylesheet lays out slotted
+// links in a row, with a hidden overflow slot, keeps that layout without JS.
+it.skipIf(process.env.SKIP_BROWSER_TESTS)('exports shadow-stylesheet layout around slotted interactive content', async ({ serve, newPage }) => {
+  const fixture = `<!doctype html><html><head><title>Shadow row</title><style>
+    body{margin:0} nav{height:70px;display:flex;align-items:center}
+    row-list{display:flex;flex-direction:column} li{display:flex;list-style:none}
+  </style></head><body><nav><row-list>
+    <li><a href="/one">One</a></li><li><a href="/two">Two</a></li><li><a href="/three">Three</a></li>
+    <li slot="more"><button type="button">More</button></li>
+  </row-list></nav>
+  <script>customElements.define('row-list', class extends HTMLElement {
+    connectedCallback(){this.attachShadow({mode:'open'}).innerHTML = '<link rel="stylesheet" href="/row-list.css"><ul part="list"><slot></slot><slot name="more" hidden><li><button>Fallback</button></li></slot></ul><div part="overflow"><slot name="overflow"></slot></div>'}
+  });</script></body></html>`;
+  const sheet = '[part=list]{display:flex;flex-wrap:nowrap;align-items:center;column-gap:16px;margin:0;padding:0;height:100%} [part=overflow]{display:none}';
+  const { server } = await serve((req, res) => {
+    res.setHeader('content-type', req.url === '/row-list.css' ? 'text/css' : 'text/html');
+    res.end(req.url === '/row-list.css' ? sheet : fixture);
+  });
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
+  mkdirSync('.tmp-test', { recursive: true });
+  const outputDir = mkdtempSync(join(process.cwd(), '.tmp-test/shadow-row-'));
+  try {
+    const result = await captureScreenshots({ urls: [url], primaryUrl: url, outputDir, concurrency: 1, deviceMode: 'reflow-only' });
+    expect(result.failed).toBe(0);
+    exportWebsiteCapture({ outputDir, sourceUrl: url, platform: 'default', summary: {
+      routesDiscovered: 1, routesCaptured: result.captured, routesSkipped: result.skipped,
+      routesFailed: result.failed, durationMs: result.durationMs,
+    }, failures: [] });
+    const html = readFileSync(join(outputDir, 'website/index.html'), 'utf8');
+    expect(html).not.toContain('customElements.define');
+    expect(html).not.toContain('Fallback');
+    const source = await newPage({ viewport: { width: 1440, height: 900 } });
+    const copy = await newPage({ viewport: { width: 1440, height: 900 }, javaScriptEnabled: false });
+    await source.goto(url);
+    await source.waitForFunction(() => document.querySelector('row-list')!.shadowRoot!.styleSheets.length === 1);
+    await copy.setContent(html);
+    const rendering = () => Array.from(document.querySelectorAll('row-list li'), item => {
+      const rect = item.getBoundingClientRect();
+      return { text: item.textContent!.trim(), x: Math.round(rect.x), y: Math.round(rect.y), visible: rect.height > 0 };
+    }).filter(item => item.text !== 'Fallback');
+    const expected = await source.evaluate(rendering);
+    // The source renders one row inside the 70px bar, with the More item hidden.
+    expect(expected.filter(item => item.visible).map(item => item.text)).toEqual(['One', 'Two', 'Three']);
+    expect(new Set(expected.filter(item => item.visible).map(item => item.y)).size).toBe(1);
+    expect(await copy.evaluate(rendering)).toEqual(expected);
+    // Slotted light content is the serializer's own copy, links and controls intact.
+    expect(await copy.locator('row-list a[href]').count()).toBe(3);
+    expect(await copy.locator('row-list button').allTextContents()).toEqual(['More']);
+    expect(await copy.locator('row-list [data-blocks-engine-node-id]').count()).toBeGreaterThan(0);
+    // Ported shadow nodes carry their live counterparts' identities, so the
+    // saved document still binds to the observed live tree (#2613).
+    const diagnostics = JSON.parse(readFileSync(join(outputDir, 'diagnostics.json'), 'utf8'));
+    expect(diagnostics.discoveryDiagnostics.filter((entry: { code: string }) => entry.code === 'box_tree_unproven')).toEqual([]);
+    expect(await copy.locator('row-list ul[part="list"][data-blocks-engine-node-id]').count()).toBe(1);
+    // The sidecar observes the ported list at every width, not only the capture one.
+    const listId = (await copy.locator('row-list ul[part="list"]').getAttribute('data-blocks-engine-node-id'))!;
+    const overflowId = (await copy.locator('row-list [part="overflow"]').getAttribute('data-blocks-engine-node-id'))!;
+    const hostId = (await copy.locator('row-list').getAttribute('data-blocks-engine-node-id'))!;
+    const tree = JSON.parse(readFileSync(join(outputDir, 'box-tree/homepage.json'), 'utf8'));
+    expect(tree.nodes[hostId].children).toEqual([listId, overflowId]);
+    expect(Object.keys(tree.nodes[listId].viewports).sort()).toEqual(Object.keys(tree.viewports).sort());
+    const manifest = JSON.parse(readFileSync(join(outputDir, 'screenshots/manifest.json'), 'utf8'));
+    const profileDiagnostics = Object.values(manifest.entries as Record<string, { profiles?: Record<string, { diagnostics?: Array<{ code: string }> }> }>)
+      .flatMap(entry => Object.values(entry.profiles ?? {}).flatMap(profile => profile.diagnostics ?? []));
+    expect(profileDiagnostics.filter(entry => entry.code.startsWith('box_tree'))).toEqual([]);
+  } finally {
+    rmSync(outputDir, { recursive: true, force: true });
+  }
+}, 120_000);

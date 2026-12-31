@@ -1,18 +1,27 @@
+import { wireCapturedComponents } from './static-components.js';
+import type { CapturedComponent } from './screenshot/component-states.js';
 import * as cheerio from 'cheerio';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { AnyNode, Element } from 'domhandler';
 import { nodePageHelpers } from './browser-kit/page-helpers.js';
-import { DROPDOWN_ANCESTOR_ATTRIBUTE_PATTERN, type CapturedDropdownAncestorState } from './screenshot/dropdown-ancestor-state.js';
+import { DROPDOWN_ANCESTOR_ATTRIBUTE_PATTERN, MAX_DROPDOWN_ANCESTOR_DEPTH, type CapturedDropdownAncestorState } from './screenshot/dropdown-ancestor-state.js';
+import { assembledDeviceDocuments, assembledDeviceGate, reconcileDeviceDocuments } from './device-reconciliation.js';
+import { parseCss, projectStylesheet, scopeCss } from './css-scope.js';
 import { wireCapturedCollections } from './static-collections.js';
 import { hasPhrasingContent } from './html-content-model.js';
 import { wireCapturedGalleries, wireGalleryDialog } from './static-galleries.js';
-import type {
-	CapturedDialogInteraction,
-	CapturedInitialDialog,
-	CapturedRouteNavigation,
-	InteractionStatesReport,
+import {
+	ROUTE_ANCHOR_GROUP,
+	type CapturedDialogInteraction,
+	type CapturedInitialDialog,
+	type CapturedRouteNavigation,
+	type InteractionStatesReport,
 } from './screenshot/interaction-capture.js';
 import type { DiagnosticCode } from './diagnostics/codes.js';
+import { RESPONSIVE_DESKTOP_ONLY_CLASS, RESPONSIVE_MOBILE_ONLY_CLASS } from './viewport-correspondence.js';
+
+/** Blocks Engine adopts at most this many triggers for one panel, and drops the whole group beyond it. */
+export const MAX_TRIGGERS_PER_PANEL = 8;
 
 // Base summary styling must lose to every author rule on the summary or
 // details — e.g. a responsive `md:hidden` hamburger, or the `display:flex` a
@@ -98,7 +107,7 @@ function onKey(event){if(event.key==='Escape'){var open=Array.prototype.slice.ca
 function ready(){document.addEventListener('click',onClick);document.addEventListener('keydown',onKey);window.addEventListener('resize',function(){triggers().forEach(apply);});triggers().forEach(apply);}
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();
 })();`;
-const LISTBOX_RUNTIME = `(function(){function all(selector,root){return Array.prototype.slice.call((root||document).querySelectorAll(selector));}function panel(trigger){var key=trigger.getAttribute('data-blocks-engine-capture-listbox-trigger');return key===null?null:document.querySelector('[data-blocks-engine-capture-listbox-panel="'+key+'"]');}function options(surface){return surface?all('[role="option"]',surface):[];}function close(trigger){var surface=panel(trigger);if(!surface)return;surface.hidden=true;trigger.setAttribute('aria-expanded','false');}function open(trigger){var surface=panel(trigger);if(!surface)return;surface.hidden=false;trigger.setAttribute('aria-expanded','true');}function select(trigger,option){var surface=panel(trigger);if(!surface)return;options(surface).forEach(function(item){item.setAttribute('aria-selected',item===option?'true':'false');});var label=option.getAttribute('aria-label')||option.textContent||'';trigger.textContent=label.trim();if(option.id)trigger.setAttribute('aria-activedescendant',option.id);close(trigger);trigger.focus();}function move(trigger,option,delta){var surface=panel(trigger),items=options(surface);if(!surface||!items.length)return;var index=items.indexOf(option);var next=items[Math.max(0,Math.min(items.length-1,index+delta))]||items[0];items.forEach(function(item){item.tabIndex=item===next?0:-1;});next.focus();}function ready(){all('[data-blocks-engine-capture-listbox-trigger]').forEach(function(trigger){var surface=panel(trigger);if(!surface)return;trigger.setAttribute('type','button');options(surface).forEach(function(option){option.tabIndex=-1;option.addEventListener('click',function(){select(trigger,option);});option.addEventListener('keydown',function(event){if(event.key==='Escape'){event.preventDefault();close(trigger);trigger.focus();}else if(event.key==='ArrowDown'){event.preventDefault();move(trigger,option,1);}else if(event.key==='ArrowUp'){event.preventDefault();move(trigger,option,-1);}else if(event.key==='Enter'||event.key===' '){event.preventDefault();select(trigger,option);}});});trigger.addEventListener('click',function(){if(trigger.getAttribute('aria-expanded')==='true')close(trigger);else open(trigger);});trigger.addEventListener('keydown',function(event){if(event.key==='Escape'){if(trigger.getAttribute('aria-expanded')==='true'){event.preventDefault();close(trigger);}return;}if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();open(trigger);move(trigger,options(panel(trigger))[0],event.key==='ArrowDown'?1:-1);}else if(event.key==='Enter'||event.key===' '){event.preventDefault();if(trigger.getAttribute('aria-expanded')!=='true')open(trigger);}});});}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();})();`;
+const LISTBOX_RUNTIME = `(function(){function field(trigger){return trigger.tagName==='INPUT';}function all(selector,root){return Array.prototype.slice.call((root||document).querySelectorAll(selector));}function panel(trigger){var key=trigger.getAttribute('data-blocks-engine-capture-listbox-trigger');return key===null?null:document.querySelector('[data-blocks-engine-capture-listbox-panel="'+key+'"]');}function options(surface){return surface?all('[role="option"]',surface):[];}function close(trigger){var surface=panel(trigger);if(!surface)return;surface.hidden=true;trigger.setAttribute('aria-expanded','false');}function open(trigger){var surface=panel(trigger);if(!surface)return;surface.hidden=false;trigger.setAttribute('aria-expanded','true');}function select(trigger,option){var surface=panel(trigger);if(!surface)return;options(surface).forEach(function(item){item.setAttribute('aria-selected',item===option?'true':'false');});var label=(option.getAttribute('aria-label')||option.textContent||'').trim();if(field(trigger))trigger.value=label;else trigger.textContent=label;if(option.id)trigger.setAttribute('aria-activedescendant',option.id);close(trigger);trigger.focus();}function move(trigger,option,delta){var surface=panel(trigger),items=options(surface);if(!surface||!items.length)return;var index=items.indexOf(option);var next=items[Math.max(0,Math.min(items.length-1,index+delta))]||items[0];items.forEach(function(item){item.tabIndex=item===next?0:-1;});next.focus();}function ready(){all('[data-blocks-engine-capture-listbox-trigger]').forEach(function(trigger){var surface=panel(trigger);if(!surface)return;if(!field(trigger))trigger.setAttribute('type','button');options(surface).forEach(function(option){option.tabIndex=-1;option.addEventListener('click',function(){select(trigger,option);});option.addEventListener('keydown',function(event){if(event.key==='Escape'){event.preventDefault();close(trigger);trigger.focus();}else if(event.key==='ArrowDown'){event.preventDefault();move(trigger,option,1);}else if(event.key==='ArrowUp'){event.preventDefault();move(trigger,option,-1);}else if(event.key==='Enter'||event.key===' '){event.preventDefault();select(trigger,option);}});});trigger.addEventListener('click',function(){if(trigger.getAttribute('aria-expanded')==='true')close(trigger);else open(trigger);});trigger.addEventListener('keydown',function(event){if(event.key==='Escape'){if(trigger.getAttribute('aria-expanded')==='true'){event.preventDefault();close(trigger);}return;}if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();open(trigger);move(trigger,options(panel(trigger))[0],event.key==='ArrowDown'?1:-1);}else if(event.key==='Enter'||(event.key===' '&&!field(trigger))){event.preventDefault();if(trigger.getAttribute('aria-expanded')!=='true')open(trigger);}});});}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();})();`;
 
 const CHOICE_GROUP_RUNTIME = `(function(){var configs=__DLA_CHOICE_CONFIG__;function configFor(group){return configs[group.getAttribute('data-blocks-engine-capture-choice-group')]||null;}function replay(group,index){var config=configFor(group),html=config&&config.transitions[String(index)];if(!html)return;var holder=document.createElement('div');holder.innerHTML=html;var replacement=holder.firstElementChild;if(!replacement)return;var key=group.getAttribute('data-blocks-engine-capture-choice-group');replacement.setAttribute('data-blocks-engine-capture-choice-group',key);group.replaceWith(replacement);var next=replacement.querySelector('[data-blocks-engine-capture-choice-index="'+index+'"]');if(next&&typeof next.focus==='function')next.focus();}function activate(event){var target=event.target;if(!(target instanceof Element))return;var choice=target.closest('[data-blocks-engine-capture-choice-index]');var group=choice&&choice.closest('[data-blocks-engine-capture-choice-group]');if(!choice||!group)return;var index=choice.getAttribute('data-blocks-engine-capture-choice-index');if(index===null)return;if(event.type==='keydown'){if(event.key!=='Enter'&&event.key!==' ')return;event.preventDefault();}replay(group,index);}function ready(){document.addEventListener('click',activate);document.addEventListener('keydown',activate);}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();})();`;
 
@@ -120,6 +129,52 @@ function activate(event){
   set(trigger,open);
 }
 document.addEventListener('click',activate);document.addEventListener('keydown',activate);
+})();`;
+
+// The disclosure runtime resolves a close control to the first trigger of its
+// panel, so a panel opened from a later one stays open. Its body is matched by
+// digest in Blocks Engine, so shared panels resolve the open trigger here, ahead
+// of it. A click on an open trigger closes its panel and restores its focus.
+const SHARED_PANEL_RUNTIME = `(function(){document.addEventListener('click',function(event){var close=event.target.closest&&event.target.closest('[data-blocks-engine-capture-dialog-close]');if(!close)return;var id=close.getAttribute('data-blocks-engine-capture-dialog-close');var trigger=Array.prototype.find.call(document.querySelectorAll('[data-blocks-engine-capture-dialog-trigger][aria-expanded="true"]'),function(item){return item.getAttribute('aria-controls')===id;});if(!trigger)return;event.preventDefault();event.stopImmediatePropagation();trigger.click();},true);})();`;
+
+// The menu can replace its children when it closes. Keep the disclosure
+// binding outside that subtree, so resize and dismissal see a stable owner.
+const MENU_DIALOG_RUNTIME = `(function(){
+var active;
+function expanded(button){return button.getAttribute('aria-expanded')==='true';}
+function visibleLauncher(button){
+  return button.getClientRects().length&&getComputedStyle(button).visibility==='visible';
+}
+function restoreFocus(){
+  if(active&&!expanded(active.control)){
+    var owner=active.owner;
+    if(!visibleLauncher(owner)){
+      owner=Array.prototype.find.call(document.querySelectorAll('[data-blocks-engine-capture-dialog-trigger]'),function(button){
+        return active.menus.indexOf(button.getAttribute('aria-controls'))!==-1&&visibleLauncher(button);
+      });
+    }
+    active=null;if(owner)owner.focus();
+  }
+}
+window.addEventListener('keydown',restoreFocus);
+window.addEventListener('click',function(event){
+  restoreFocus();
+  var item=event.target.closest&&event.target.closest('button[role="menuitem"]');
+  var menu=item&&item.closest('[data-blocks-engine-capture-dialog-panel]');
+  if(!menu||!item.id)return;
+  var owner=Array.prototype.find.call(document.querySelectorAll('[data-blocks-engine-capture-dialog-trigger]'),function(button){return button.getAttribute('aria-controls')===menu.id&&expanded(button);});
+  if(!owner)return;
+  var menus;
+  var control=Array.prototype.find.call(document.querySelectorAll('span[data-blocks-engine-capture-menu-item][data-blocks-engine-capture-dialog-trigger]'),function(node){
+    var binding;try{binding=JSON.parse(node.getAttribute('data-blocks-engine-capture-menu-item'));}catch(error){return false;}
+    if(!binding||binding.item!==item.id||!Array.isArray(binding.menus)||binding.menus.indexOf(menu.id)===-1)return false;
+    menus=binding.menus;return true;
+  });
+  if(!control)return;
+  owner.click();
+  active={owner:owner,control:control,menus:menus};
+  if(!expanded(control))control.click();
+});
 })();`;
 
 /** A captured choice-group state the export can replay without a source runtime. */
@@ -171,11 +226,191 @@ export function choiceGroupInteractionLosses(
 	return losses;
 }
 
+type PopupTrigger = Pick< CapturedDialogInteraction[ 'trigger' ], 'ariaHaspopup' | 'dataBindings' >;
+
+export function declaresDialog( trigger: Pick< PopupTrigger, 'ariaHaspopup' > ): boolean {
+	return trigger.ariaHaspopup.toLowerCase() === 'dialog';
+}
+
+/** A dropdown field. One the visitor types into can rest without options, so it declares none. */
+export function declaresOptions( trigger: Pick< CapturedDialogInteraction[ 'trigger' ], 'ariaHaspopup' | 'role' | 'tag' > ): boolean {
+	return trigger.tag !== 'input' && ( trigger.role?.toLowerCase() === 'combobox' || trigger.ariaHaspopup.toLowerCase() === 'listbox' );
+}
+
+/** Whether two triggers name the same popup (`data-popupid`, `data-modal-target`, …). */
+export function sharesPopupBinding( a: PopupTrigger, b: PopupTrigger ): boolean {
+	return Object.entries( a.dataBindings ).some( ( [ name, value ] ) => b.dataBindings[ name ] === value );
+}
+
+/**
+ * The whole popup another trigger naming the same one opened, without what
+ * opening it changed on that trigger's own ancestors. A panel placed against
+ * its trigger is not shared.
+ */
+export function sharedPopup( trigger: PopupTrigger, states: readonly CapturedDialogInteraction[] ): CapturedDialogInteraction[ 'dialog' ] {
+	// `data-modal="true"` only says that a trigger opens some popup.
+	const named = Object.fromEntries( Object.entries( trigger.dataBindings ).filter( ( [ name ] ) => /(?:id|target)$/.test( name ) ) );
+	const shared = states.find( state => state.status === 'captured' && ! state.error && ( state.kind ?? 'dialog' ) === 'dialog' && state.dialog &&
+		state.dialog.presentation !== 'dropdown' && ! state.dialog.htmlTruncated && sharesPopupBinding( state.trigger, { ...trigger, dataBindings: named } ) )?.dialog;
+	if ( ! shared ) return undefined;
+	const { ancestorState: _ancestorState, ...dialog } = structuredClone( shared );
+	return dialog;
+}
+
+/** A control that opens a menu of its own, with that menu's markup and place before any probe pressed anything. */
+export type AnnouncedTrigger = CapturedDialogInteraction[ 'trigger' ] & { closedMenu?: { selector: string; html: string; slot: MenuSlot } };
+type MenuSlot = Omit< NonNullable< CapturedDropdownAncestorState[ 'placement' ] >, 'position' >;
+
+/** Attributes in which two copies of one menu may differ: names, addresses and data, not what it says or looks like. */
+const COPY_ATTRIBUTE = /^(?:id|for|href|src|srcset|xlink:href|data-.*|aria-(?:controls|labelledby|describedby|owns|activedescendant))$/;
+
+/**
+ * A listing repeats one menu per entry (a share menu on each card). One the
+ * probe never pressed opens as an observed copy of it did, keeping its own
+ * content. Only what the press changed on the menu itself is carried over, so
+ * the two must say and look the same closed, and the press must have left the
+ * observed menu's content and surroundings as they were.
+ */
+export function repeatedMenu( trigger: AnnouncedTrigger, triggers: readonly AnnouncedTrigger[], states: readonly CapturedDialogInteraction[] ): CapturedDialogInteraction[ 'dialog' ] {
+	if ( ! trigger.closedMenu ) return undefined;
+	const root = ( html: string ) => cheerio.load( html, null, false ).root().children();
+	const content = ( menu: Element ): unknown[] => menu.childNodes.flatMap( node => node.type === 'text' ? node.data.trim() || [] : 'attribs' in node ? [ shape( node ) ] : [] );
+	const shape = ( element: Element ): unknown => [
+		element.tagName, Object.entries( element.attribs ).map( ( [ name, value ] ) => COPY_ATTRIBUTE.test( name ) ? [ name ] : [ name, value ] ).sort(), content( element ),
+	];
+	const same = ( a: unknown, b: unknown ) => JSON.stringify( a ) === JSON.stringify( b );
+	const menu = root( trigger.closedMenu.html );
+	if ( menu.length !== 1 ) return undefined;
+	for ( const { status, error, trigger: observed, dialog } of states ) {
+		if ( status !== 'captured' || error || ! dialog || dialog.role !== 'menu' || dialog.htmlTruncated || dialog.css ) continue;
+		if ( ( [ 'tag', 'role', 'label', 'ariaHaspopup' ] as const ).some( name => observed[ name ] !== trigger[ name ] ) ) continue;
+		const before = triggers.find( known => known.selector === observed.selector )?.closedMenu;
+		const around = dialog.ancestorState, place = around?.placement;
+		// Changes to an enclosing element, or an unread one, are the observed entry's own.
+		if ( ! before || ! around || around.ancestors.length || around.status !== 'verified' && around.reason !== 'panel-slot-unproven' ) continue;
+		if ( place && ( place.parentSelector !== before.slot.parentSelector || place.beforeSelector !== before.slot.beforeSelector || place.parentDepth !== trigger.closedMenu.slot.parentDepth ) ) continue;
+		const closed = root( before.html ), opened = root( dialog.html );
+		if ( closed.length !== 1 || opened.length !== 1 || closed.attr( 'id' ) !== opened.attr( 'id' ) ) continue;
+		if ( ! same( shape( closed[ 0 ]! ), shape( menu[ 0 ]! ) ) || ! same( content( closed[ 0 ]! ), content( opened[ 0 ]! ) ) ) continue;
+		const was = closed[ 0 ]!.attribs, is = opened[ 0 ]!.attribs;
+		for ( const name of Object.keys( { ...was, ...is } ) ) {
+			if ( ! COPY_ATTRIBUTE.test( name ) && was[ name ] !== is[ name ] ) menu.attr( name, is[ name ] ?? null );
+		}
+		const html = cheerio.load( '', null, false ).root().append( menu ).html()!;
+		// Box evidence belongs to the observed copy's own nodes.
+		const { boxTree: _boxTree, ...opening } = structuredClone( dialog );
+		if ( place ) opening.ancestorState = { ...around, placement: { ...trigger.closedMenu.slot, position: place.position } };
+		return { ...opening, selector: trigger.closedMenu.selector, id: menu.attr( 'id' ), html, htmlBytes: Buffer.byteLength( html ) };
+	}
+	return undefined;
+}
+
+/**
+ * One panel serves every device. Where two devices styled the same selectors
+ * differently, each version applies only while its own document is selected.
+ * Styles only one device recorded stay unconditional. A device on which no
+ * popup was opened shows the panel as the device whose document it shares does.
+ */
+function devicePanelCss( $: cheerio.CheerioAPI, cssDevices: Map< string, Set< string | undefined > > ): string[] {
+	const recorded = new Set( [ ...cssDevices.values() ].flatMap( devices => [ ...devices ] ) );
+	const unopened = [ ...assembledDeviceDocuments( $ ) ].filter( ( [ key ] ) => ! recorded.has( key ) );
+	const gate = ( device: string ): string | undefined => {
+		const own = assembledDeviceGate( $, device );
+		if ( ! own ) return undefined;
+		// A device with a document of its own falls back to the page's default one.
+		const followers = unopened.filter( ( [ , document ] ) => document === device || ( ! recorded.has( document ) && own.includes( ':not(' ) ) );
+		return [ own, ...followers.flatMap( ( [ key ] ) => assembledDeviceGate( $, key ) ?? [] ) ].join( ',' );
+	};
+	const sheets = [ ...cssDevices ].map( ( [ css, devices ] ) => {
+		const [ device ] = devices;
+		const scope = devices.size === 1 && device ? gate( device ) : undefined;
+		const selectors = new Set< string >();
+		if ( scope ) projectStylesheet( () => parseCss( css ).walkRules( rule => { selectors.add( rule.selector ); } ), () => undefined );
+		return { css, device, scope, selectors };
+	} );
+	return sheets.map( ( { css, device, scope, selectors } ) => {
+		const restyled = scope && sheets.some( other => other.scope && other.device !== device && [ ...other.selectors ].some( selector => selectors.has( selector ) ) );
+		return restyled ? projectStylesheet( () => scopeCss( css, { scope } ), () => undefined ) ?? css : css;
+	} );
+}
+
+/**
+ * One panel serves every device, so it carries what each other device's own
+ * capture of the popup placed differently, as an assembled page does for its
+ * body. The panel stays as captured unless both hold the same controls and
+ * every control, the observed close control included, keeps its place.
+ */
+function panelForDevices( $: cheerio.CheerioAPI, state: CapturedDialogInteraction, states: readonly CapturedDialogInteraction[] ): CapturedDialogInteraction {
+	const { dialog, trigger } = state;
+	const shared = ( candidate: CapturedDialogInteraction ) => ! candidate.gallery && ! candidate.error && candidate.dialog && ! candidate.dialog.htmlTruncated && candidate.dialog.presentation !== 'dropdown';
+	if ( ! dialog?.device || ! shared( state ) || ! assembledDeviceGate( $, dialog.device )?.includes( ':not(' ) ) return state;
+	const CONTROLS = 'input,select,textarea,button';
+	const controls = ( html: string ) => cheerio.load( html, null, false )( CONTROLS ).length;
+	const closes = ( html: string ) => ! dialog.closeControl || markAuthoredClose( $, $( html ).first(), dialog.closeControl, '' );
+	let html = dialog.html;
+	for ( const device of new Set( states.flatMap( other => other.dialog?.device ?? [] ) ) ) {
+		if ( device === dialog.device || ! assembledDeviceGate( $, device ) ) continue;
+		const others = states.filter( other => other.dialog?.device === device && shared( other ) );
+		const other = others.find( candidate => candidate.trigger.selector === trigger.selector && candidate.trigger.label === trigger.label )?.dialog ?? sharedPopup( trigger, others );
+		if ( ! other || other.html === dialog.html ) continue;
+		const { body, evidence } = reconcileDeviceDocuments(
+			{ [ dialog.device ]: `<body>${ html }</body>`, [ device ]: `<body>${ other.html }</body>` },
+			{ kind: 'device', id: 'panel', rules: [], defaultDocument: dialog.device, documents: [ dialog.device, device ], evidence: 'captured panels' }
+		);
+		const merged = evidence.devices[ device ];
+		const count = controls( html );
+		if ( merged?.outcome === 'collapsed-identity-subset' && ! merged.divergedComponents && ! merged.desktopOnlyElements && ! merged.mobileOnlyElements &&
+			controls( other.html ) === count && controls( body ) === count && ( closes( body ) || ! closes( html ) ) ) html = body;
+	}
+	return html === dialog.html ? state : { ...state, dialog: { ...dialog, html } };
+}
+
+/**
+ * One visible loss per popup the copy lacks or holds only in part: a trigger
+ * that declares a dialog or a field's options, or names one another trigger opened, but recorded
+ * none, and a panel recorded before its content had arrived.
+ */
+export function popupInteractionLosses(
+	states: readonly CapturedDialogInteraction[]
+): Array< { code: typeof INTERACTION_UNREPLAYABLE_CODE; reason: string; severity: 'warning' } > {
+	const popups = states.filter( state => ( state.kind ?? 'dialog' ) === 'dialog' );
+	const captured = popups.filter( state => state.status === 'captured' );
+	return popups.flatMap( state => {
+		const unopened = [ 'no-dialog', 'click-failed' ].includes( state.status ) &&
+			( declaresDialog( state.trigger ) || declaresOptions( state.trigger ) || captured.some( other => sharesPopupBinding( other.trigger, state.trigger ) ) );
+		if ( ! unopened && ! ( state.status === 'captured' && state.error ) ) return [];
+		const bindings = Object.entries( state.trigger.dataBindings ).map( ( [ name, value ] ) => ` ${ name }="${ value }"` ).join( '' );
+		return [ {
+			code: INTERACTION_UNREPLAYABLE_CODE,
+			reason: `popup trigger "${ state.trigger.label ?? '' }" (${ state.trigger.selector }${ bindings }) ` +
+				( unopened ? `has no recorded popup: ${ state.error ?? 'activating it opened nothing' }` : `has an incomplete popup: ${ state.error }` ),
+			severity: 'warning' as const,
+		} ];
+	} );
+}
+
 export function wireCapturedDialogs(
 	html: string,
 	states: CapturedDialogInteraction[],
-	initialDialogs: CapturedInitialDialog[] = []
+	initialDialogs: CapturedInitialDialog[] = [],
+	uploads: NonNullable< InteractionStatesReport[ 'uploads' ] > = [],
+	components: CapturedComponent[] = []
 ): string {
+	// Wiring components reparses HTML and may insert panels ahead of identical
+	// upload rows. Carry the original nodes across those passes by address.
+	const address = uploads.length ? 'data-lib-upload-' + randomUUID() : '';
+	const source = address ? cheerio.load( html ) : undefined;
+	const targets = source ? resolveUploadTargets( source, uploads ) : [];
+	if ( source ) {
+		let index = 0;
+		for ( const { button, input } of targets ) {
+			for ( const node of [ button, input ] ) {
+				if ( ! node.attr( address ) ) node.attr( address, String( ++index ) );
+			}
+		}
+		html = source.html();
+	}
+	if ( components.length ) html = wireCapturedComponents( html, components );
 	html = wireCapturedCollections( html, states );
 	html = wireCapturedGalleries( html, states );
 	// Disclosure/accordion panels (`kind === 'disclosure'`) are restored in
@@ -186,7 +421,7 @@ export function wireCapturedDialogs(
 	// markup is the observed transition and can be replayed without a source
 	// runtime. Neither shape is a popup, so only dialog/menu-kind states are
 	// wired as disclosures.
-	const captured = states.filter(
+	const recorded = states.filter(
 		( state ) =>
 			state.status === 'captured' &&
 			state.dialog?.html &&
@@ -197,12 +432,14 @@ export function wireCapturedDialogs(
 	);
 	const choiceStates = states.filter( isReplayableChoiceGroup );
 	const localDisclosures = html.includes('data-blocks-engine-capture-local-disclosure');
-	if ( captured.length === 0 && choiceStates.length === 0 && initialDialogs.length === 0 && !localDisclosures && !html.includes( 'data-blocks-engine-capture-source-selector' ) ) return html;
+	if ( ! address && ! /data-blocks-engine-capture-upload/i.test( html ) && recorded.length === 0 && choiceStates.length === 0 && initialDialogs.length === 0 && !localDisclosures && !html.includes( 'data-blocks-engine-capture-source-selector' ) ) return html;
 	const $ = cheerio.load( html );
+	const captured = recorded.map( state => panelForDevices( $, state, recorded ) );
 	let wired = 0;
+	let hasMenuDialog = false;
 	let listboxes = 0;
 	const reusedPanels = new Map< AnyNode, string >();
-	const choiceConfigs: Array< { transitions: Record< string, string > } > = [];
+	const choiceConfigs: Array< { transitions: Record< string, string >; scrollChildren?: number[] } > = [];
 	const choiceGroups = new Map< string, NonNullable< CapturedDialogInteraction[ 'choiceGroup' ] >[] >();
 	for ( const state of choiceStates ) {
 		const group = state.choiceGroup!;
@@ -216,27 +453,54 @@ export function wireCapturedDialogs(
 		const key = String( choiceConfigs.length );
 		const transitions: Record< string, string > = {};
 		for ( const group of groups ) transitions[ String( group.transition.selectedIndex ) ] = group.transition.html;
-		const roots = selectByCapturedSelector( $, descriptor.group.selector, descriptor.group.tag );
+		const choices = descriptor.choices;
+		const candidatesIn = ( root: AnyNode ) => $( root )
+			.find( choices[ 0 ]?.tag || '*' )
+			.filter( ( __, candidate ) => ( $( candidate ).attr( 'role' ) || '' ) === ( choices[ 0 ]?.role || '' ) )
+			.toArray();
+		const roots = selectViewportCopies( $, descriptor.group.selector, descriptor.group.tag, root => candidatesIn( root ).length === choices.length );
 		roots.each( ( _, element ) => {
-			const root = $( element );
-			root.attr( 'data-blocks-engine-capture-choice-group', key );
-			const choices = descriptor.choices;
-			const candidates = root
-				.find( choices[ 0 ]?.tag || '*' )
-				.filter( ( __, candidate ) => ( $( candidate ).attr( 'role' ) || '' ) === ( choices[ 0 ]?.role || '' ) )
-				.toArray();
-			candidates.slice( 0, choices.length ).forEach( ( candidate, index ) =>
+			$( element ).attr( 'data-blocks-engine-capture-choice-group', key );
+			candidatesIn( element ).slice( 0, choices.length ).forEach( ( candidate, index ) =>
 				$( candidate ).attr( 'data-blocks-engine-capture-choice-index', String( index ) )
 			);
 		} );
-		if ( roots.length > 0 && Object.keys( transitions ).length > 0 ) choiceConfigs.push( { transitions } );
+		if ( roots.length === 0 || Object.keys( transitions ).length === 0 ) continue;
+		const scroller = descriptor.scroller;
+		const scrollers = scroller
+			? selectViewportCopies( $, scroller.selector, scroller.tag, node => $( node ).children().length > Math.max( ...scroller.children ) )
+			: $( [] );
+		scrollers.attr( 'data-blocks-engine-capture-choice-scroller', key );
+		for ( const { selector, tag, hidden, text } of descriptor.effects ?? [] ) {
+			selectViewportCopies( $, selector, tag, () => true ).attr( 'data-blocks-engine-capture-choice-effect',
+				JSON.stringify( { group: Number( key ), hidden, text } ) );
+		}
+		choiceConfigs.push( { transitions, ...( scroller && scrollers.length > 0 ? { scrollChildren: scroller.children } : {} ) } );
 	}
 	// Resolve every trigger against the same pre-mutation tree. Inserting a
 	// panel and its close button can shift positional selectors used by later
 	// states in the same chrome landmark.
-	const capturedTriggers = captured.map( state => findTriggers( $, state.trigger ) );
-	const capturedPanels = captured.map( state => selectByCapturedSelector( $, state.dialog?.selector, state.dialog?.tag )
-		.not( '[data-blocks-engine-capture-dialog-panel], [data-blocks-engine-capture-dialog-panel] *' ) );
+	const uploadTargets = targets.map( ( { field, button, input } ) => ( {
+		field,
+		button: $.root().find( `[${ address }="${ button.attr( address ) }"]` ),
+		input: $.root().find( `[${ address }="${ input.attr( address ) }"]` ),
+	} ) );
+	if ( address ) $( '[' + address + ']' ).removeAttr( address );
+	const capturedTriggers = captured.map( state => state.trigger.menuTriggerSelector
+		? selectByCapturedSelector( $, state.trigger.menuTriggerSelector, undefined )
+		: findTriggers( $, state.trigger ) );
+	const sharedTriggers = captured.map( state => ( state.sharedTriggers ?? [] ).map( trigger => findTriggers( $, trigger ) ) );
+	const capturedPanels = captured.map( ( { dialog } ) => {
+		const source = selectByCapturedSelector( $, dialog?.selector, dialog?.tag );
+		// Reconciliation can rename the resting panel inside a device island.
+		// Use its exact generated alias only within that device's island.
+		const device = dialog?.device;
+		if ( source.length || ! device || ! dialog.id || dialog.selector !== `#${ nodePageHelpers.cssEscape( dialog.id, 'punctuation' ) }` ) return source;
+		const alias = `${ dialog.id }--data-blocks-engine-capture-${ device }`;
+		const matches = $( `#${ nodePageHelpers.cssEscape( alias, 'punctuation' ) }` ).filter( ( _, node ) =>
+			( ! dialog.tag || ( node as Element ).tagName === dialog.tag ) && $( node ).closest( '[data-blocks-engine-capture-device-only]' ).attr( 'data-blocks-engine-capture-device-only' ) === device );
+		return matches.length === 1 ? matches : source;
+	} ).map( panels => panels.not( '[data-blocks-engine-capture-dialog-panel], [data-blocks-engine-capture-dialog-panel] *' ) );
 	const capturedRestingPanels = captured.map( ( _, index ) => {
 		const existingPanel = capturedPanels[ index ]!;
 		// Responsive documents can retain the same source ID twice. Resolve
@@ -252,17 +516,44 @@ export function wireCapturedDialogs(
 			return [ element, resting ];
 		} ) );
 	} );
-	for ( const [ index, state ] of captured.entries() ) {
+	// Bind launchers before their items, including alternate launchers of the same menu.
+	const ordered = [ ...captured.entries() ].sort( ( [ , a ], [ , b ] ) =>
+		Number( Boolean( a.trigger.menuTriggerSelector ) ) - Number( Boolean( b.trigger.menuTriggerSelector ) ) );
+	for ( const [ index, state ] of ordered ) {
 		const existingPanel = capturedPanels[ index ]!;
 		const restingPanels = capturedRestingPanels[ index ]!;
 		const canReuse = state.dialog?.presentation === 'dropdown' || state.dialog?.restingInline === true;
-		if ( !canReuse || ![ ...restingPanels.values() ].some( panel => panel.length === 1 ) ) removeCapturedDialog( $, state.dialog?.selector );
 		// An earlier exported panel contains a captured snapshot, not another
 		// instance of the observed source control whose ID it happens to copy.
 		const triggers = capturedTriggers[ index ]!
 			.not( '[data-blocks-engine-capture-dialog-panel], [data-blocks-engine-capture-dialog-panel] *' );
+		const parent = state.trigger.menuTriggerSelector && captured.find( candidate =>
+			candidate.trigger.selector === state.trigger.menuTriggerSelector && candidate.dialog?.role === 'menu' );
+		if ( state.trigger.menuTriggerSelector && ( ! parent || ! triggers.length ) ) continue;
+		if ( !canReuse || ![ ...restingPanels.values() ].some( panel => panel.length === 1 ) ) removeCapturedDialog( $, existingPanel );
 		triggers.each( ( _, element ) => {
-			const trigger = $( element );
+			let trigger = $( element );
+			if ( parent ) {
+				const scope = trigger.closest( DEVICE_DOCUMENT ).get( 0 );
+				const menus = captured.flatMap( ( candidate, i ) => {
+					if ( candidate.dialog?.selector !== parent.dialog?.selector || candidate.dialog?.role !== 'menu' ) return [];
+					return capturedTriggers[ i ]!.toArray().flatMap( node => {
+						const owner = $( node );
+						const id = owner.attr( 'data-blocks-engine-capture-dialog-trigger' );
+						return id && owner.closest( DEVICE_DOCUMENT ).get( 0 ) === scope ? [ id ] : [];
+					} );
+				} );
+				if ( ! menus.length ) return;
+				// The shared interpreter uses a nonzero box to identify the active
+				// responsive document. This control never receives pointer or tab input.
+				// Site-wide aria-hidden rules must not collapse its box.
+				const control = $( '<span aria-hidden="true" style="display:block!important;visibility:visible!important;position:fixed;width:1px;height:1px;opacity:0;pointer-events:none"></span>' );
+				control.attr( 'data-blocks-engine-capture-menu-item', JSON.stringify( { item: state.trigger.id, menus } ) );
+				// Alternate launchers can be in mutually hidden containers.
+				( scope ? $( scope ) : $( 'body' ) ).append( control );
+				trigger = control;
+				hasMenuDialog = true;
+			}
 			if (state.gallery) {
 				const width = trigger.closest('[data-blocks-engine-capture-gallery-capture-width]').attr('data-blocks-engine-capture-gallery-capture-width');
 				if (width && Number(width) !== state.gallery.inline.viewport?.width) return;
@@ -291,11 +582,15 @@ export function wireCapturedDialogs(
 				const key = String( listboxes++ );
 				const panel = $( '<div hidden></div>' );
 				panel.attr( 'data-blocks-engine-capture-listbox-panel', key ).html( state.dialog!.html );
-				trigger.attr( 'data-blocks-engine-capture-listbox-trigger', key ).attr( 'type', 'button' ).after( panel );
+				trigger.attr( 'data-blocks-engine-capture-listbox-trigger', key ).after( panel );
+				// A combobox input stays the field the source rendered: `type=button`
+				// would replace the control the visitor types into.
+				if ( ! trigger.is( 'input' ) ) trigger.attr( 'type', 'button' );
 				trigger.attr( 'aria-expanded', 'false' );
 				return;
 			}
-			const label = trigger.attr( 'aria-label' ) || normalizedText( trigger.text() );
+			if ( state.dialog?.role === 'menu' && ! state.gallery ) nameMenuControl( trigger );
+			const label = ( parent && state.trigger.label ) || trigger.attr( 'aria-label' ) || normalizedText( trigger.text() );
 			const dropdown = state.dialog?.presentation === 'dropdown';
 			const observed = resolveObservedAncestors( $, trigger, state.dialog?.ancestorState, dropdown );
 			if ( state.dialog?.ancestorState && !observed ) trigger.attr( 'data-blocks-engine-capture-dialog-ancestor-unverified', state.dialog.ancestorState.reason ?? 'portable-owner-mismatch' );
@@ -310,7 +605,7 @@ export function wireCapturedDialogs(
 			// tag names or source depth. Replay already applies token deltas.
 			for ( const delta of state.dialog?.rootClassState ?? [] ) {
 				const parents = trigger.parents().toArray();
-				const scope = trigger.closest( '.data-blocks-engine-capture-desktop-document,.data-blocks-engine-capture-mobile-document,.data-blocks-engine-capture-middle-document' ).get( 0 );
+				const scope = trigger.closest( DEVICE_DOCUMENTS ).get( 0 );
 				const candidates = parents.filter( node => node === scope || node.tagName === delta.root );
 				const owner = candidates.find( node => {
 					const tokens = classTokens( $( node ).attr( 'class' ) ?? null );
@@ -330,6 +625,9 @@ export function wireCapturedDialogs(
 			if ( bindings.length ) trigger.attr( 'data-blocks-engine-capture-dialog-ancestor-state', JSON.stringify( bindings ) );
 			const triggerState = resolveTriggerState( trigger, state.dialog?.ancestorState );
 			if ( triggerState?.length ) trigger.attr( 'data-blocks-engine-capture-dialog-trigger-state', JSON.stringify( triggerState ) );
+			// The label at rest must still be this control's own text.
+			const triggerLabel = state.dialog?.ancestorState?.status === 'verified' ? state.dialog.ancestorState.triggerLabel : undefined;
+			if ( triggerLabel && normalizedText( trigger.text() ) === triggerLabel.closed ) trigger.attr( 'data-blocks-engine-capture-dialog-trigger-label', JSON.stringify( triggerLabel ) );
 			// Correspondence can retain the other viewport's opened tokens. The
 			// authoring tree, not just the runtime's first apply(), must be closed.
 			for ( const binding of bindings ) {
@@ -340,7 +638,7 @@ export function wireCapturedDialogs(
 				const owner = binding.selector ? trigger.find( binding.selector.replace( /^:scope > /, '> ' ) ) : trigger;
 				applyClosedState( owner, binding.closed, binding.opened );
 			}
-			const restingPanel = restingPanels.get( element )!;
+			const restingPanel = restingPanels.get( element ) ?? $( [] );
 			const reusePanel = canReuse && restingPanel.length === 1;
 			const reusedPanelId = restingPanel.length === 1 ? reusedPanels.get( restingPanel.get( 0 )! ) : undefined;
 			// A source can reuse one responsive panel root for different trigger contents.
@@ -372,18 +670,33 @@ export function wireCapturedDialogs(
 				panel.attr( 'style', ( panel.attr( 'style' ) ?? '' ).replace( /(display\s*:[^;!]+)\s*!important/gi, '$1' ) );
 				// A shared responsive document can show this same panel without its
 				// phone toggle. In that state, authored CSS and inline styles own it.
-				if ( reusePanel ) panel.attr( 'data-blocks-engine-capture-existing-panel', JSON.stringify( {
-					resting: {
-						style: restingPanel.attr( 'style' ) ?? null,
+				// The open snapshot loses the menu's aria-hidden CSS hook. Restore
+				// its closed state even when no child item opened a dialog.
+				const closedMenu = state.dialog?.role === 'menu' && state.dialog.restingConcealed && restingPanel.attr( 'aria-hidden' ) === 'true';
+				if ( reusePanel ) {
+					const resting = {
+						style: closedMenu ? 'display:none!important' : restingPanel.attr( 'style' ) ?? null,
 						class: `${ restingPanel.attr( 'class' ) ?? '' }${ dropdown ? ' data-blocks-engine-capture-dropdown' : '' }`.trim(),
-						hidden: restingPanel.attr( 'hidden' ) !== undefined,
+						hidden: closedMenu || restingPanel.attr( 'hidden' ) !== undefined,
 						...( state.dialog?.restingInline && !dropdown ? { html: restingPanel.html() ?? '' } : {} ),
-					},
-					opened: {
-						style: panel.attr( 'style' ) ?? null,
-						class: `${ panel.attr( 'class' ) ?? '' }${ dropdown ? ' data-blocks-engine-capture-dropdown' : '' }`.trim(),
-					},
-				} ) );
+					};
+					panel.attr( 'data-blocks-engine-capture-existing-panel', JSON.stringify( {
+						resting,
+						opened: {
+							style: panel.attr( 'style' ) ?? null,
+							class: `${ panel.attr( 'class' ) ?? '' }${ dropdown ? ' data-blocks-engine-capture-dropdown' : '' }`.trim(),
+						},
+					} ) );
+					// The panel keeps its opened content, but its root presentation is
+					// the resting one: a consumer that never runs the portable runtime
+					// must not show the menu open. Opening replays the snapshot above.
+					// The marker leaves the panel to authored CSS; without it, the
+					// disclosure stylesheet forces the first child visible.
+					panel.attr( 'class', `${ resting.class }${ sourcePlaced ? ' data-blocks-engine-capture-dialog' : '' }` );
+					if ( resting.style === null ) panel.removeAttr( 'style' );
+					else panel.attr( 'style', resting.style );
+					if ( ! sourcePlaced ) panel.attr( 'data-blocks-engine-capture-resting-panel', '' );
+				}
 				if ( restingPanel.attr( 'hidden' ) !== undefined ) panel.attr( 'hidden', '' );
 				else panel.removeAttr( 'hidden' );
 				if ( reusePanel && state.dialog?.restingInline ) {
@@ -400,6 +713,7 @@ export function wireCapturedDialogs(
 			}
 			panel.attr( 'id', panelId ).attr( 'data-blocks-engine-capture-dialog-panel', panelId );
 			if ( dropdown ) panel.addClass( 'data-blocks-engine-capture-dropdown' );
+			if ( dropdown && state.dialog?.anchor ) panel.attr( 'data-blocks-engine-capture-dialog-anchor', JSON.stringify( state.dialog.anchor ) );
 			if ( state.dialog?.ariaLabel ) panel.attr( 'aria-label', state.dialog.ariaLabel );
 			if ( !reusePanel && !sourcePlaced ) {
 				panel.html( state.gallery?.lightbox
@@ -450,7 +764,7 @@ export function wireCapturedDialogs(
 			}
 			// The panel's own observed close control closes it here too. Opening
 			// replays the panel state, so that markup carries the binding as well.
-			const authoredClose = state.dialog?.closeControl && ! dropdown && ! state.gallery
+			const authoredClose = state.dialog?.closeControl && ( parent || ! dropdown ) && ! state.gallery
 				? markAuthoredClose( $, reusePanel || sourcePlaced ? panel : panel.children().first(), state.dialog.closeControl, panelId )
 				: false;
 			if ( authoredClose ) {
@@ -464,7 +778,7 @@ export function wireCapturedDialogs(
 					trigger.attr( 'data-blocks-engine-capture-dialog-panel-state', JSON.stringify( { ...replayState, html: container.html() ?? '' } ) );
 				}
 			}
-			if ( ! dropdown && !state.gallery && ! authoredClose ) {
+			if ( ( parent || ! dropdown ) && !state.gallery && ! authoredClose ) {
 				const close = $( '<button type="button" class="data-blocks-engine-capture-generated-close" hidden>Close</button>' );
 				close.attr( 'data-blocks-engine-capture-dialog-close', panelId );
 				close.attr( 'aria-label', label ? `Close ${ label }` : 'Close' );
@@ -473,6 +787,15 @@ export function wireCapturedDialogs(
 			wired++;
 		} );
 	}
+	let sharedOpeners = 0;
+	for ( const [ index, controls ] of sharedTriggers.entries() ) {
+		const owners = capturedTriggers[ index ]!.filter( '[data-blocks-engine-capture-dialog-trigger]' );
+		for ( const control of controls ) control.not( '[data-blocks-engine-capture-dialog-trigger],[data-blocks-engine-capture-dialog-panel] *' )
+			.each( ( _, element ) => { if ( joinPanel( $, $( element ), owners ) ) sharedOpeners++; } );
+	}
+	for ( const [ index, state ] of captured.entries() ) if ( ! state.trigger.menuTriggerSelector ) sharedOpeners += wireDialogFragmentLinks( $, state, capturedTriggers[ index ]! );
+	if ( ( sharedOpeners > 0 || hasMenuDialog ) && $( 'script[data-blocks-engine-capture-shared-panel-runtime]' ).length === 0 )
+		$( 'head' ).append( `<script data-blocks-engine-capture-shared-panel-runtime="true">${ sharedOpeners ? SHARED_PANEL_RUNTIME : '' }${ hasMenuDialog ? MENU_DIALOG_RUNTIME : '' }</script>` );
 	if ( listboxes > 0 && $( 'script[data-blocks-engine-capture-listbox-runtime]' ).length === 0 )
 		$( 'head' ).append( `<script data-blocks-engine-capture-listbox-runtime="true">${ LISTBOX_RUNTIME }</script>` );
 	if ( choiceConfigs.length > 0 && $( 'script[data-blocks-engine-capture-choice-runtime]' ).length === 0 ) {
@@ -502,7 +825,9 @@ export function wireCapturedDialogs(
 	if ( wired > 0 || $('[data-blocks-engine-capture-dialog-trigger]').length > 0 ) {
 		// Styles the source added only once a panel opened (for example utility
 		// classes compiled on demand) travel with the panel they style.
-		const panelCss = [ ...new Set( captured.map( ( state ) => state.dialog?.css ?? '' ).filter( Boolean ) ) ].join( '\n' );
+		const cssDevices = new Map< string, Set< string | undefined > >();
+		for ( const { dialog } of captured ) if ( dialog?.css ) cssDevices.set( dialog.css, ( cssDevices.get( dialog.css ) ?? new Set() ).add( dialog.device ) );
+		const panelCss = devicePanelCss( $, cssDevices ).join( '\n' );
 		if ( panelCss && $( 'style[data-blocks-engine-capture-dialog-css]' ).length === 0 ) {
 			$( 'head' ).append( `<style data-blocks-engine-capture-dialog-css="true">${ panelCss.replace( /<\/style/gi, '<\\/style' ) }</style>` );
 		}
@@ -526,23 +851,143 @@ export function wireCapturedDialogs(
 		}
 		$('head').append(`<script data-blocks-engine-capture-local-disclosure-runtime="true">${LOCAL_DISCLOSURE_RUNTIME}</script>`);
 	}
+	applyUploadEvidence( $, uploadTargets );
 	// Correspondence addresses are only needed while resolving captured wiring.
 	$( '[data-blocks-engine-capture-source-selector]' ).removeAttr( 'data-blocks-engine-capture-source-selector' );
 	return $.html();
 }
 
+function resolveUploadTargets( $: cheerio.CheerioAPI, uploads: NonNullable< InteractionStatesReport[ 'uploads' ] > ) {
+	return uploads.flatMap( field => {
+		if ( uploads.some( other => other.trigger === field.trigger && other.triggerId === field.triggerId && other.selector !== field.selector ) ) return [];
+		try {
+			const button = $.root().find( field.trigger );
+			const input = $.root().find( field.selector );
+			return button.length === 1 && input.length === 1 ? [ { field, button, input } ] : [];
+		} catch {
+			return [];
+		}
+	} );
+}
+
+function applyUploadEvidence( $: cheerio.CheerioAPI, targets: ReturnType< typeof resolveUploadTargets > ) {
+	const marker = 'data-blocks-engine-capture-upload';
+	$( '[' + marker + ']' ).removeAttr( marker );
+	const groups = new Map< Element, { selector: string; buttons: Element[] } >();
+	for ( const { field, button, input } of targets ) {
+		if ( button.length !== 1 || ( button.attr( 'id' ) ?? '' ) !== ( field.triggerId ?? '' ) || ! button.is( 'span[role=button]' ) || button.closest( '[role=menu],[data-blocks-engine-capture-dialog-trigger]' ).length ||
+			( button.attr( 'aria-label' ) || button.text() ).trim() !== field.label ) continue;
+		const form = button.closest( 'form' );
+		if ( ! form.closest( 'body' ).length || input.length !== 1 || ! input.is( 'input[type=file]' ) || input.closest( 'form' )[ 0 ] !== form[ 0 ] ||
+			input.is( '[disabled],[form]' ) || input.closest( 'fieldset[disabled]' ).length || input.is( '[multiple]' ) !== field.multiple ||
+			( input.attr( 'accept' ) ?? '' ) !== field.accept || ( input.attr( 'name' ) ?? '' ) !== field.name || ( input.attr( 'id' ) ?? '' ) !== field.id ) continue;
+		const node = input[ 0 ] as Element;
+		groups.set( node, { selector: field.selector, buttons: [ ...groups.get( node )?.buttons ?? [], button[ 0 ] as Element ] } );
+	}
+	for ( const [ node, { selector, buttons } ] of groups ) {
+		const input = $( node );
+		const original = input.attr( 'id' );
+		const id = original || 'upload-' + createHash( 'sha256' ).update( selector ).digest( 'hex' ).slice( 0, 12 );
+		if ( /\s/.test( id ) || $( '[id]' ).filter( ( _, el ) => el !== node && el.attribs.id === id ).length ) continue;
+		const meaningful = ( text: string ) => /[\p{L}\p{N}]/u.test( text );
+		const caption = buttons.map( el => $( el ).text().trim() ).find( meaningful ) ||
+			buttons.map( el => $( el ).attr( 'aria-label' ) ?? '' ).find( meaningful ) || 'Choose file';
+		input.attr( 'id', id );
+		if ( ! input.is( '[aria-label],[aria-labelledby]' ) && ! input.closest( 'label' ).length &&
+			! $( 'label[for]' ).filter( ( _, el ) => el.attribs.for === id ).length ) {
+			input.before( $( '<label>' ).attr( 'for', id ).attr( 'style', 'position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)' ).text( caption ) );
+		}
+		for ( const el of buttons ) {
+			const button = $( el ).attr( marker, id ).removeAttr( 'aria-haspopup' );
+			if ( ! button.is( '[aria-labelledby]' ) && ! meaningful( button.attr( 'aria-label' ) || button.text() ) ) button.attr( 'aria-label', caption );
+		}
+	}
+}
+
+const DEVICE_DOCUMENT = '.data-blocks-engine-capture-desktop-document,.data-blocks-engine-capture-mobile-document,.data-blocks-engine-capture-middle-document';
 /**
- * Replace only the exact navigation button whose source click changed routes.
- * A lone button (its sibling group is itself) is identified the same way: its
- * label and a parent holding no other button or link. Buttons with popup or
- * toggle semantics are never route candidates at the source, so a same-label
- * popup trigger stays a button.
+ * Same-page links naming a captured modal by its id (`<a href="#dialog-id">`)
+ * open the panel its observed trigger opens. The modal rests hidden, so the
+ * browser has nothing to scroll to: such a link only works through a source
+ * script, and export has moved the modal into its panel. The links share that
+ * panel; each carries the opened snapshot the runtime replays from its trigger.
+ *
+ * A dropdown, a listbox or a panel that rests in the page's flow is left alone,
+ * because a link to it can be an ordinary jump. So is a link whose document has
+ * no panel for the dialog, or that sits outside an ancestor the panel's open
+ * state changes.
  */
-export function wireCapturedRouteNavigation( html: string, routes: CapturedRouteNavigation[] ): string {
+function wireDialogFragmentLinks(
+	$: cheerio.CheerioAPI,
+	state: CapturedDialogInteraction,
+	observedTriggers: cheerio.Cheerio< AnyNode >
+): number {
+	const dialog = state.dialog;
+	if ( ! dialog?.id || state.gallery || dialog.presentation !== 'modal' || dialog.restingInline ) return 0;
+	const owners = observedTriggers.filter( '[data-blocks-engine-capture-dialog-trigger]' );
+	if ( ! owners.length ) return 0;
+	let wired = 0;
+	const links = $( 'a[href^="#"]' )
+		.not( '[data-blocks-engine-capture-dialog-trigger],[data-blocks-engine-capture-dialog-panel] *' )
+		.filter( ( _, element ) => fragmentNames( $( element ).attr( 'href' )!, dialog.id! ) );
+	links.each( ( _, element ) => { if ( joinPanel( $, $( element ), owners ) ) wired++; } );
+	return wired;
+}
+
+/** Make a control one more trigger of the panel an observed trigger in its own document opens. */
+function joinPanel( $: cheerio.CheerioAPI, control: cheerio.Cheerio< AnyNode >, owners: cheerio.Cheerio< AnyNode > ): boolean {
+	const documentOf = ( node: cheerio.Cheerio< AnyNode > ) => node.closest( DEVICE_DOCUMENT ).get( 0 );
+	const owner = owners.filter( ( _, candidate ) => documentOf( $( candidate ) ) === documentOf( control ) ).first();
+	const panelId = owner.attr( 'data-blocks-engine-capture-dialog-trigger' );
+	if ( ! panelId || $( `[data-blocks-engine-capture-dialog-trigger="${ panelId }"]` ).length >= MAX_TRIGGERS_PER_PANEL ) return false;
+	// Ancestor bindings are addressed by depth from the trigger, so each one
+	// is re-addressed to the same node from the control.
+	const ownerParents = owner.parents().toArray();
+	const controlParents = control.parents().toArray();
+	const bindings = ( JSON.parse( owner.attr( 'data-blocks-engine-capture-dialog-ancestor-state' ) ?? '[]' ) as Array< { depth: number } > )
+		.map( binding => ( { ...binding, depth: controlParents.indexOf( ownerParents[ binding.depth - 1 ]! ) + 1 } ) );
+	if ( bindings.some( binding => binding.depth === 0 ) ) return false;
+	if ( bindings.length ) control.attr( 'data-blocks-engine-capture-dialog-ancestor-state', JSON.stringify( bindings ) );
+	const panelState = owner.attr( 'data-blocks-engine-capture-dialog-panel-state' );
+	if ( panelState ) control.attr( 'data-blocks-engine-capture-dialog-panel-state', panelState );
+	const label = control.attr( 'aria-label' ) || normalizedText( control.text() );
+	if ( label ) control.attr( 'data-blocks-engine-capture-disclosure-label', label );
+	control.attr( 'data-blocks-engine-capture-dialog-trigger', panelId ).attr( 'aria-controls', panelId ).attr( 'aria-expanded', 'false' );
+	if ( ! control.attr( 'aria-haspopup' ) ) control.attr( 'aria-haspopup', 'dialog' );
+	return true;
+}
+
+/**
+ * Replace only the exact navigation button whose source click changed routes,
+ * or point the exact router-driven anchor (href missing, empty, or naming
+ * `documentUrl` without a fragment) at it in place (#2673). A lone button (its
+ * sibling group is itself) is identified the same way: its label and a parent
+ * holding no other button or link. Buttons with popup or
+ * toggle semantics are never route candidates at the source, so a same-label
+ * popup trigger stays a button. A route observed from a target-less fragment
+ * anchor (`href`, #2679) rewires every anchor with that exact href.
+ */
+export function wireCapturedRouteNavigation( html: string, routes: CapturedRouteNavigation[], documentUrl?: string ): string {
 	if ( routes.length === 0 ) return html;
 	const $ = cheerio.load( html );
 	let changed = false;
+	let rewired = false;
 	for ( const route of routes ) {
+		// A target-less fragment anchor (#2679): every anchor carrying the exact
+		// observed href (or its base-resolved spelling, which export writes when
+		// an authored <base> names another document) is pointed at the
+		// destination, wherever it sits, unless this document has an element the
+		// fragment names (then it scrolls there).
+		if ( route.href ) {
+			if ( fragmentNamesElement( $, route.href ) ) continue;
+			$( 'a[href]' ).each( ( _, element ) => {
+				const href = $( element ).attr( 'href' );
+				if ( href !== route.href && ( ! route.resolvedHref || href !== route.resolvedHref ) ) return;
+				$( element ).attr( 'href', route.url );
+				rewired = true;
+			} );
+			continue;
+		}
 		if ( route.siblings.length === 0 ) continue;
 		// Responsive document merging may add wrappers or retain two device copies.
 		// The observed sibling group, not a bare label, identifies those copies.
@@ -564,6 +1009,23 @@ export function wireCapturedRouteNavigation( html: string, routes: CapturedRoute
 			button.replaceWith( link );
 			changed = true;
 		} );
+		// A router-driven anchor whose href names no other document (#2673) keeps
+		// its element and attributes; only the href becomes the destination. Its
+		// group is every anchor label in the nearest list or navigation container,
+		// the same identity the probe recorded, so device copies match too.
+		$( 'header a,[role="banner"] a,nav a,[role="navigation"] a' ).each( ( _, element ) => {
+			const anchor = $( element );
+			if ( ! hrefNamesNoOtherDocument( anchor.attr( 'href' ), documentUrl ) ) return;
+			if ( anchor.parent().closest( 'form,a,details' ).length ) return;
+			if ( anchor.is( '[aria-haspopup],[aria-expanded],[aria-controls],[role="tab"],[aria-pressed]' ) ) return;
+			if ( normalizedText( anchor.attr( 'aria-label' ) || anchor.text() ) !== route.label ) return;
+			const siblings = anchor.parent().closest( ROUTE_ANCHOR_GROUP ).find( 'a' ).map( ( __, sibling ) =>
+				normalizedText( $( sibling ).attr( 'aria-label' ) || $( sibling ).text() )
+			).get();
+			if ( siblings.join( '\u0000' ) !== route.siblings.join( '\u0000' ) ) return;
+			anchor.attr( 'href', route.url );
+			changed = true;
+		} );
 	}
 	if ( changed ) {
 		// Empty fixed toaster shells can sit over the bottom tabs at tablet widths.
@@ -575,7 +1037,27 @@ export function wireCapturedRouteNavigation( html: string, routes: CapturedRoute
 			if ( /(?:^|\s)fixed(?:\s|$)/.test( classes ) && /(?:^|\s)z-\S+/.test( classes ) ) shell.remove();
 		} );
 	}
-	return changed ? $.html() : html;
+	return changed || rewired ? $.html() : html;
+}
+
+/** Whether `#fragment` names an element of the document (an id or an `a[name]`), raw or decoded. */
+function fragmentNamesElement( $: cheerio.CheerioAPI, href: string ): boolean {
+	return $( '[id],a[name]' ).toArray().some( element => {
+		const id = $( element ).attr( 'id' );
+		const name = element.tagName === 'a' ? $( element ).attr( 'name' ) : undefined;
+		return fragmentNames( href, id ) || fragmentNames( href, name );
+	} );
+}
+
+/** Whether `#fragment` is this id or name, raw or decoded. */
+function fragmentNames( href: string, name: string | undefined ): boolean {
+	const raw = href.replace( /^#/, '' );
+	if ( raw === name ) return true;
+	try {
+		return decodeURIComponent( raw ) === name;
+	} catch {
+		return false;
+	}
 }
 
 /** Open snapshots are replay evidence; the authoring tree keeps the source root. */
@@ -607,8 +1089,10 @@ function stableDialogId(
 ): string {
 	// The desktop document is the default one: its controls key as a single
 	// document's do, so one route's desktop copy matches another's only copy.
+	// Device islands retain their identity when moved into that default document.
 	const document = trigger.closest( '.data-blocks-engine-capture-mobile-document,[class*="data-blocks-engine-capture-middle"]' );
-	const scope = ( document.attr( 'class' ) ?? '' ).match( /data-blocks-engine-capture-(mobile|middle(?:-\d+)?)-document/ )?.[ 1 ] ?? '';
+	const scope = trigger.closest( '[data-blocks-engine-capture-device-only]' ).attr( 'data-blocks-engine-capture-device-only' ) ??
+		( document.attr( 'class' ) ?? '' ).match( /data-blocks-engine-capture-(mobile|middle(?:-\d+)?)-document/ )?.[ 1 ] ?? '';
 	const element = trigger.get( 0 );
 	const key = [
 		element && element.type === 'tag' ? element.tagName : '',
@@ -623,6 +1107,18 @@ function stableDialogId(
 	let id = base;
 	for ( let index = 2; $( `#${ id }` ).length || $( `[data-blocks-engine-capture-dialog-trigger="${ id }"]` ).length; index++ ) id = `${ base }-${ index }`;
 	return id;
+}
+
+/**
+ * A source script can bind a click to a plain element. As a menu opener it must
+ * be reachable by keyboard, and an icon alone gives it no name to announce.
+ */
+function nameMenuControl( trigger: cheerio.Cheerio<AnyNode> ): void {
+	if ( ! trigger.is( 'a,button,input,select,textarea,summary,[role]' ) ) trigger.attr( 'role', 'button' );
+	if ( ! trigger.is( 'a[href],button,input,select,textarea,summary,[tabindex]' ) ) trigger.attr( 'tabindex', '0' );
+	const named = trigger.attr( 'aria-label' ) || trigger.attr( 'aria-labelledby' ) || trigger.attr( 'title' ) || trigger.attr( 'alt' ) ||
+		normalizedText( trigger.text() ) || trigger.find( '[aria-label],[alt]:not([alt=""]),title' ).length;
+	if ( ! named ) trigger.attr( 'aria-label', 'Menu' );
 }
 
 function gallerySurface($: cheerio.CheerioAPI, trigger: cheerio.Cheerio<AnyNode>) {
@@ -661,6 +1157,8 @@ function classTokens( value: string | null ): string[] {
  * A dropdown also needs its proven source slot; a modal keeps its own mount
  * and replays only the ancestor changes.
  */
+const DEVICE_DOCUMENTS = '.data-blocks-engine-capture-desktop-document,.data-blocks-engine-capture-mobile-document,.data-blocks-engine-capture-middle-document';
+
 function resolveObservedAncestors(
 	$: cheerio.CheerioAPI,
 	trigger: cheerio.Cheerio< AnyNode >,
@@ -668,11 +1166,11 @@ function resolveObservedAncestors(
 	dropdown: boolean
 ): { state: CapturedDropdownAncestorState; parent?: Element; before?: Element } | undefined {
 	if ( state?.status !== 'verified' || dropdown && !state.placement || !Array.isArray( state.ancestors ) || state.ancestors.length > 8 || JSON.stringify( state ).length > 32768 ) return undefined;
-	if ( !dropdown && state.ancestors.length === 0 && !state.trigger?.length ) return undefined;
+	if ( !dropdown && state.ancestors.length === 0 && !state.trigger?.length && !state.triggerLabel ) return undefined;
 	const parents = trigger.parents().toArray();
 	for ( const row of state.ancestors ) {
 		if ( !row || !row.closed || !row.opened ) return undefined;
-		if ( !Number.isInteger( row.depth ) || row.depth < 1 || row.depth > 8 ) return undefined;
+		if ( !Number.isInteger( row.depth ) || row.depth < 1 || row.depth > MAX_DROPDOWN_ANCESTOR_DEPTH ) return undefined;
 		const node = parents[ row.depth - 1 ];
 		if ( !node || node.tagName !== row.tag || !selectByCapturedSelector( $, row.selector, row.tag ).toArray().includes( node ) ) return undefined;
 		const names = Object.keys( row.closed );
@@ -689,8 +1187,12 @@ function resolveObservedAncestors(
 		}
 	}
 	if ( !dropdown || !state.placement ) return { state };
-	const parent = parents[ state.placement.parentDepth - 1 ];
-	if ( !parent || !selectByCapturedSelector( $, state.placement.parentSelector, parent.tagName ).toArray().includes( parent ) ) return undefined;
+	const slots = selectByCapturedSelector( $, state.placement.parentSelector, undefined ).toArray().filter( ( node ): node is Element => node.type === 'tag' );
+	// A responsive page holds one copy of an outside slot per device document.
+	const scope = ( node: AnyNode ) => $( node ).closest( DEVICE_DOCUMENTS ).get( 0 );
+	const outside = slots.filter( node => scope( node ) === scope( trigger.get( 0 )! ) );
+	const parent = state.placement.parentDepth === 0 ? ( outside.length === 1 ? outside[ 0 ] : undefined ) : parents[ state.placement.parentDepth - 1 ];
+	if ( !parent || !slots.includes( parent ) ) return undefined;
 	if ( ![ 'static', 'relative', 'absolute', 'fixed', 'sticky' ].includes( state.placement.position ) ) return undefined;
 	const beforeNodes = state.placement.beforeSelector ? selectByCapturedSelector( $, state.placement.beforeSelector, undefined ).toArray().filter( ( node ): node is Element => node.type === 'tag' && node.parent === parent ) : [];
 	if ( state.placement.beforeSelector && beforeNodes.length !== 1 ) return undefined;
@@ -709,26 +1211,21 @@ function resolveTriggerState( trigger: cheerio.Cheerio< AnyNode >, state: Captur
 	return state.trigger;
 }
 
-function removeCapturedDialog( $: cheerio.CheerioAPI, selector: string | undefined ): void {
-	if ( ! selector ) return;
-	try {
-		$( selector ).not( 'details.data-blocks-engine-capture-disclosure *, [data-blocks-engine-capture-dialog-panel], [data-blocks-engine-capture-dialog-panel] *' ).each( ( _, element ) => {
-			let ancestor = $( element ).parent();
-			$( element ).remove();
-			// Relocation can vacate a whole chain of source wrappers. Prune only
-			// that chain, within body, without deleting semantic landmarks.
-			while ( ancestor.parents( 'body' ).length && !ancestor.is( 'header,nav,main,aside,footer,section,form,search' ) ) {
-				const roles = ( ancestor.attr( 'role' ) ?? '' ).split( /\s+/ );
-				if ( roles.some( role => [ 'banner', 'navigation', 'main', 'complementary', 'contentinfo', 'region', 'form', 'search' ].includes( role ) ) ) break;
-				if ( ancestor.children().length || ancestor.text().trim() ) break;
-				const parent = ancestor.parent();
-				ancestor.remove();
-				ancestor = parent;
-			}
-		} );
-	} catch {
-		// Invalid source selectors cannot safely identify a node to remove.
-	}
+function removeCapturedDialog( $: cheerio.CheerioAPI, panels: cheerio.Cheerio< AnyNode > ): void {
+	panels.not( 'details.data-blocks-engine-capture-disclosure *, [data-blocks-engine-capture-dialog-panel], [data-blocks-engine-capture-dialog-panel] *' ).each( ( _, element ) => {
+		let ancestor = $( element ).parent();
+		$( element ).remove();
+		// Relocation can vacate a whole chain of source wrappers. Prune only
+		// that chain, within body, without deleting semantic landmarks.
+		while ( ancestor.parents( 'body' ).length && !ancestor.is( 'header,nav,main,aside,footer,section,form,search' ) ) {
+			const roles = ( ancestor.attr( 'role' ) ?? '' ).split( /\s+/ );
+			if ( roles.some( role => [ 'banner', 'navigation', 'main', 'complementary', 'contentinfo', 'region', 'form', 'search' ].includes( role ) ) ) break;
+			if ( ancestor.children().length || ancestor.text().trim() ) break;
+			const parent = ancestor.parent();
+			ancestor.remove();
+			ancestor = parent;
+		}
+	} );
 }
 
 /** Bind the panel's observed close control, found by its element path, tag and label. */
@@ -811,6 +1308,24 @@ function findTriggers(
 	return byId.length ? labelled( byId ) : labelled( bySelector );
 }
 
+/**
+ * Every viewport's copy of a captured element. When the viewports' subtrees
+ * did not pair, the export holds a phone-only copy that retains its capture
+ * address and a desktop-only copy that still sits at it.
+ */
+function selectViewportCopies(
+	$: cheerio.CheerioAPI,
+	selector: string,
+	tag: string | undefined,
+	matches: ( node: AnyNode ) => boolean
+) {
+	const selected = selectByCapturedSelector( $, selector, tag );
+	if ( ! selected.closest( `.${ RESPONSIVE_MOBILE_ONLY_CLASS }` ).length ) return selected;
+	const desktop = $( selector ).filter( ( _, node ) =>
+		( ! tag || ( node as Element ).tagName === tag ) && $( node ).closest( `.${ RESPONSIVE_DESKTOP_ONLY_CLASS }` ).length > 0 && matches( node ) );
+	return selected.add( desktop );
+}
+
 function selectByCapturedSelector(
 	$: cheerio.CheerioAPI,
 	selector: string | undefined,
@@ -854,6 +1369,17 @@ function isNavigatingAnchor( $: cheerio.CheerioAPI, element: Element ): boolean 
 	if ( ! href || href === '#' || href.startsWith( '#' ) ) return false;
 	const scheme = href.split( ':', 1 )[ 0 ]!.toLowerCase();
 	return scheme !== 'javascript';
+}
+
+/** Missing, empty, or the current document without a fragment: the probe's anchor candidate rule. */
+function hrefNamesNoOtherDocument( href: string | undefined, documentUrl: string | undefined ): boolean {
+	if ( href === undefined || ! href.trim() ) return true;
+	if ( ! documentUrl || href.includes( '#' ) ) return false;
+	try {
+		return new URL( href, documentUrl ).href === new URL( documentUrl ).href.replace( /#.*$/, '' );
+	} catch {
+		return false;
+	}
 }
 
 function normalizedText( value: string ): string {

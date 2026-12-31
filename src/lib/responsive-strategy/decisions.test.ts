@@ -16,7 +16,7 @@ const learn = { capturingHtml: true, enabled: true, profileEnabled: true, deskto
 const middleLayout = { minWidth: 768, maxWidth: 1100 };
 const width = { probedSwitch: false, dualDifferentHtml: false, canvasFloor: false };
 const middleExport = { layout: middleLayout, deviceSelected: false, mobileCaptured: true, documentCaptured: true };
-const assembly = { mobileCaptured: true, sourceDual: false, middleRanges: 0 };
+const assembly = { mobileCaptured: true, sourceDual: false, middleRanges: 0, rangesReconcile: false };
 const pair = { missingBody: false, nativeEffects: false, rootStateInteractions: false, nativeInlineCascade: false, equivalent: false };
 const render = { missingBody: false, middleRanges: 0, middleDocuments: 0, dual: false, reconciled: false, pairReason: 'analysis reason' };
 const gateReason = 'a phone-only body class gates desktop CSS (body:not(.phone)); both variants shipped';
@@ -81,7 +81,8 @@ const rows = [
 	row( 'middleExport', { ...middleExport, documentCaptured: false }, 'middle-export-uncaptured', 'desktop-document', 'source renders a third layout, neither the phone nor the desktop document, from 768px to 1100px; the copy serves the desktop document there', 'responsive_layout_uncaptured' ),
 	row( 'assembly', { ...assembly, mobileCaptured: false }, 'assembly-desktop-only', 'desktop-only', 'no phone document was captured' ),
 	row( 'assembly', { ...assembly, incompleteDevice: 'mobile', sourceGate: 'phone' }, 'assembly-incomplete', 'substantive-document', 'one captured document is a shell; only the substantive document ships' ),
-	row( 'assembly', { ...assembly, sourceGate: 'phone', middleRanges: 1 }, 'assembly-binding-gate', 'binding-gate-dual', gateReason ),
+	row( 'assembly', { ...assembly, sourceGate: 'phone', middleRanges: 1, rangesReconcile: true }, 'assembly-binding-gate', 'binding-gate-dual', gateReason ),
+	row( 'assembly', { ...assembly, sourceDual: true, middleRanges: 1, rangesReconcile: true }, 'assembly-middle-collapse', 'width-range-collapse', 'the source selects a middle layout by width and every layout reconciles; one document ships' ),
 	row( 'assembly', { ...assembly, sourceDual: true, middleRanges: 1 }, 'assembly-middle', 'middle-document', 'the source selects a middle layout by width; the portable pair renders every document' ),
 	row( 'assembly', { ...assembly, sourceDual: true }, 'assembly-source-dual', 'structural-dual', 'the source pair keeps two documents; the portable pair is analyzed again and rendered' ),
 	row( 'assembly', assembly, 'assembly-raw-collapse', 'raw-collapse', 'the source pair collapses; it renders from its own analysis before portable normalization' ),

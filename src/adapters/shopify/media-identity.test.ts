@@ -19,4 +19,8 @@ it('keeps a bounded, width-spread set of captured responsive renditions', () => 
 	const urls = [...Object.keys(widths), 'https://s/crop.jpg'];
 	expect(boundedResponsiveRenditions(urls, widths)).toEqual(['https://s/x?width=165', 'https://s/x?width=720', 'https://s/x?width=1500', 'https://s/crop.jpg']);
 	expect(boundedResponsiveRenditions(urls.slice(0, 2), widths)).toEqual(urls.slice(0, 2));
+	// What the source drew stays; the rest only fills the space left.
+	const drawn = [360, 533, 720, 940].map(width => `https://s/x?width=${width}`);
+	expect(boundedResponsiveRenditions(urls, widths, new Set(drawn))).toEqual([...drawn, 'https://s/crop.jpg']);
+	expect(boundedResponsiveRenditions(urls, widths, new Set(drawn.slice(0, 2)))).toEqual(['https://s/x?width=165', ...drawn.slice(0, 2), 'https://s/crop.jpg']);
 });

@@ -58,6 +58,7 @@ export const options: Record<Verb, OptionDescriptor[]> = {
     { key: 'portableMotion', flag: 'portable-motion', type: 'json', help: 'Author a portable runtime from hash-pinned independent scripts, verified against the live source before export.' },
   ],
   inspect: [
+    { key: 'trustedOrigins', flag: 'trusted-origin', type: 'strings', repeat: true, default: () => [], help: 'Vouch for an exact origin you own (scheme, host, port), e.g. http://localhost:8884. Repeatable. Other internal hosts and redirects stay blocked.' },
     { key: 'rendered', flag: 'http-only', type: 'boolean', invert: true, default: true, help: 'Skip rendered observations; complexity remains unknown.' },
     integer('discoveryLimit', 'discovery-limit', 'Maximum routes inventoried (1-100, default 50).', 1, 100),
     integer('sampleLimit', 'sample-limit', 'Maximum routes fetched for observations (1-10, default 5).', 1, 10),
@@ -69,6 +70,8 @@ export const options: Record<Verb, OptionDescriptor[]> = {
     { key: 'stage', flag: 'stage', type: 'string', enum: ['capture', 'materialization', 'drift'], help: 'capture (default), materialization, or live-source drift.' },
     { key: 'profiles', flag: 'profiles', type: 'strings', help: 'Frozen document identities, comma-separated; default all declared cells.', metavar: 'ids' },
     { key: 'candidateUrl', flag: 'candidate', type: 'string', help: 'Compare the portable capture to another rendered copy.', metavar: 'url' },
+    { key: 'candidateRoutes', flag: 'candidate-routes', type: 'json', help: 'With --candidate, map source routes to the candidate URLs that serve them: {"/route/": "https://candidate.example/permalink/"}. Unmapped routes are appended to --candidate.' },
+    { key: 'sourceObservations', flag: 'source-observations', type: 'string', help: 'With --candidate, reuse source observations stored in this directory by an earlier compare of the same capture, and store new ones.', metavar: 'dir' },
     { key: 'motionContract', flag: 'motion-contract', type: 'json', help: 'With --stage drift --candidate, verify text, canvas-pointer and click behavior at named widths.' },
   ],
   publish: [

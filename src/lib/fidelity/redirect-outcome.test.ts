@@ -93,7 +93,7 @@ describe.skipIf(!!process.env.SKIP_BROWSER_TESTS || !existsSync(chromium.executa
 		const source = createServer((request, response) => {
 			response.setHeader('content-type','text/html');
 			if (request.url === '/different') response.end('<h1>Other local page</h1>');
-			else if (request.url === '/script') response.end('<script>location.href="/different"</script>');
+			else if (request.url === '/script') response.end('<script>location.href="/different"</script><h1>Script page</h1>');
 			else if (request.url === '/late-script') response.end('<script>setTimeout(()=>location.href="https://foreign.fixture.invalid/",100)</script><h1>Original page</h1>');
 			else response.end(`<meta http-equiv="refresh" content="0;URL=https://${/iPhone/.test(request.headers['user-agent'] ?? '') ? 'mobile' : 'desktop'}.fixture.invalid/">`);
 		});

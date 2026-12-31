@@ -1,39 +1,87 @@
 import type { FidelityCheckResult } from './checks.js';
-import { matchRenderedImages, ambiguousRenderedImages } from './score.js';
+import { imageGeometry, matchImagesAndIcons, ambiguousRenderedImages, subjectDrawnElsewhere, IMAGE_SIZE_TOLERANCE_PX } from './score.js';
 import type { LayoutObservation, RenderedImage, RenderedTextStyle } from './score.js';
 
+export { IMAGE_SIZE_TOLERANCE_PX } from './score.js';
 export const IMAGE_POSITION_TOLERANCE_PX = 8;
-export const IMAGE_SIZE_TOLERANCE_PX = 4;
+/** Builders give the same icon click areas of different sizes, so their middles may differ more than an image's. */
+export const MENU_BUTTON_POSITION_TOLERANCE_PX = 24;
 export const TYPOGRAPHY_METRIC_TOLERANCE_PX = 1;
 export const TYPOGRAPHY_COVERAGE_FLOOR = 0.8;
 export const MOTION_COVERAGE_FLOOR = 0.8;
+
+type PlacedBox = Pick< RenderedImage, 'x' | 'y' | 'width' | 'height' | 'fixedViewport' >;
+
+/**
+ * How far a matched image moved along one axis. A phone lays fixed boxes out in
+ * a viewport that grows with a page wider than the screen, so a button at the
+ * bottom of the screen has another distance from the top once the copy keeps a
+ * wide table inside its column. A fixed image is where it was when it keeps its
+ * distance from either edge.
+ */
+function offset( source: PlacedBox, candidate: PlacedBox, start: 'x' | 'y', size: 'width' | 'height' ): number {
+	const fromStart = Math.abs( source[ start ] - candidate[ start ] );
+	if ( ! source.fixedViewport || ! candidate.fixedViewport ) return fromStart;
+	const toEnd = ( image: PlacedBox ) => ( image.fixedViewport?.[ size ] ?? 0 ) - image[ start ] - image[ size ];
+	return Math.min( fromStart, Math.abs( toEnd( source ) - toEnd( candidate ) ) );
+}
 
 export function checkImageGeometry(
 	source: LayoutObservation,
 	candidate: LayoutObservation
 ): FidelityCheckResult {
-	if ( ambiguousRenderedImages( source.images, candidate.images ).length ) return { failures: [ 'image correspondence unproven: repeated media lacks unique structural role/state' ] };
-	const moved = matchRenderedImages( source.images, candidate.images ).filter( ( pair ) => {
+	const leftImages = imageGeometry( source, candidate ).images;
+	const rightImages = imageGeometry( candidate, source ).images;
+	if ( ambiguousRenderedImages( leftImages, rightImages ).length ) return { failures: [ 'image correspondence unproven: repeated media has no unique match' ] };
+	const { pairs, iconPairs } = matchImagesAndIcons( { ...source, images: leftImages }, { ...candidate, images: rightImages } );
+	const moved = [ ...pairs, ...iconPairs ].filter( ( pair ) => {
 		const { source: left, candidate: right } = pair;
 		return (
-			Math.abs( left.x - right.x ) > IMAGE_POSITION_TOLERANCE_PX ||
-			Math.abs( left.y - right.y ) > IMAGE_POSITION_TOLERANCE_PX ||
+			offset( left, right, 'x', 'width' ) > IMAGE_POSITION_TOLERANCE_PX ||
+			offset( left, right, 'y', 'height' ) > IMAGE_POSITION_TOLERANCE_PX ||
 			Math.abs( left.width - right.width ) > IMAGE_SIZE_TOLERANCE_PX ||
 			Math.abs( left.height - right.height ) > IMAGE_SIZE_TOLERANCE_PX
 		);
 	} );
-	if ( moved.length === 0 ) return {};
+	const redrawn = pairs.filter( pair => ! moved.includes( pair ) && subjectDrawnElsewhere( pair.source, pair.candidate ) );
+	if ( moved.length === 0 && redrawn.length === 0 ) return {};
 
 	return {
 		failures: [
-			`image geometry differs for ${ moved.length } matched image(s): ${ moved
+			...( moved.length ? [ `image geometry differs for ${ moved.length } matched image(s): ${ moved
 				.slice( 0, 3 )
 				.map( ( { source: left, candidate: right } ) =>
 					`${ left.key } source ${ left.width }x${ left.height } at (${ left.x },${ left.y }), copy ${ right.width }x${ right.height } at (${ right.x },${ right.y })`
 				)
-				.join( '; ' ) }`,
+				.join( '; ' ) }` ] : [] ),
+			...( redrawn.length ? [ `image geometry differs inside ${ redrawn.length } matched image box(es), picture drawn at another size or place: ${ redrawn
+				.slice( 0, 3 )
+				.map( ( { source: { key, x, y, subject: left }, candidate: { subject: right } } ) =>
+					`${ key } at (${ x },${ y }) source ${ left!.width }x${ left!.height } at +${ left!.x },+${ left!.y }, copy ${ right!.width }x${ right!.height } at +${ right!.x },+${ right!.y }`
+				)
+				.join( '; ' ) }` ] : [] ),
 		],
 	};
+}
+
+/**
+ * A visitor at this width needs the menu button, and its few thin bars are too
+ * small for the pixel comparison to notice.
+ */
+export function checkMenuButton( source: LayoutObservation, candidate: LayoutObservation ): FidelityCheckResult {
+	if ( ! candidate.menuButtons ) return {};
+	const middle = ( box: { x: number; y: number; width: number; height: number } ) => [ box.x + box.width / 2, box.y + box.height / 2 ] as const;
+	const at = ( box: { x: number; y: number } ) => `(${ box.x },${ box.y })`;
+	const unused = [ ...candidate.menuButtons ];
+	const failures: string[] = [];
+	for ( const button of source.menuButtons ?? [] ) {
+		const [ x, y ] = middle( button );
+		const offset = ( box: typeof button ) => Math.max( Math.abs( middle( box )[ 0 ] - x ), Math.abs( middle( box )[ 1 ] - y ) );
+		const nearest = unused.sort( ( left, right ) => offset( left ) - offset( right ) ).shift();
+		if ( ! nearest ) failures.push( `menu button missing: source shows one at ${ at( button ) }` );
+		else if ( offset( nearest ) > MENU_BUTTON_POSITION_TOLERANCE_PX ) failures.push( `menu button moved: source at ${ at( button ) }, copy at ${ at( nearest ) }` );
+	}
+	return { failures };
 }
 
 /**
@@ -42,9 +90,9 @@ export function checkImageGeometry(
  * size. A source background is matched by box against any painted image box
  * in the copy, background or `<img>`, because a copy may render it either way.
  *
- * Capture serializes every copy in standards mode and records a quirks-mode
- * source for the transform to honor, so a quirks source and a standards copy
- * lay out flow by different rules; their geometry is noted, not compared.
+ * WordPress renders every page in standards mode, so a quirks source and its
+ * imported copy lay out flow by different rules; their geometry is noted, not
+ * compared.
  */
 export function checkLayoutGeometry(
 	source: LayoutObservation,
@@ -68,9 +116,10 @@ export function checkLayoutGeometry(
 			.join( '; ' ) }` );
 	}
 
-	if ( candidate.backgrounds ) {
-		const painted = [ ...candidate.backgrounds, ...candidate.images ];
-		const lost = ( source.backgrounds ?? [] ).filter( box => ! painted.some( other =>
+	const copy = imageGeometry( candidate, source );
+	if ( copy.backgrounds ) {
+		const painted = [ ...copy.backgrounds, ...copy.images ];
+		const lost = ( imageGeometry( source, candidate ).backgrounds ?? [] ).filter( box => ! painted.some( other =>
 			Math.abs( box.x - other.x ) <= IMAGE_POSITION_TOLERANCE_PX &&
 			Math.abs( box.y - other.y ) <= IMAGE_POSITION_TOLERANCE_PX &&
 			Math.abs( box.width - other.width ) <= IMAGE_SIZE_TOLERANCE_PX &&
@@ -137,6 +186,46 @@ function matchedTextStyles(
 			}
 		}
 		pairs.push( { source: style, candidate: group.splice( nearest, 1 )[ 0 ] } );
+	}
+	const left = [ ...available.values() ].flat();
+	if ( ! left.length || pairs.length === source.length ) return pairs;
+	const matched = new Set( pairs.map( pair => pair.source ) );
+	return [ ...pairs, ...splitTextPairs( source, matched, candidate, new Set( left ) ) ];
+}
+
+/**
+ * Two elements on one line of the source, such as a field's label and the
+ * asterisk after it, can be one run in the copy. The reader sees the same
+ * text, so each part is matched with its share of the whole run. The whole run
+ * must hold exactly the parts' text; where it is wider or narrower than the
+ * parts together, every part's advance differs by that much.
+ */
+function splitTextPairs( source: RenderedTextStyle[], matched: Set< RenderedTextStyle >, candidate: RenderedTextStyle[], unmatched: Set< RenderedTextStyle > ): TextPair[] {
+	const letters = ( text: string ) => text.replace( /\s+/g, '' );
+	const pairs: TextPair[] = [];
+	for ( let start = 0; start < source.length; start++ ) {
+		const first = source[ start ];
+		const parts: RenderedTextStyle[] = [];
+		let text = '';
+		for ( let index = start; index < source.length; index++ ) {
+			const part = source[ index ];
+			const previous = parts.at( -1 );
+			if ( matched.has( part ) || part.top === undefined || part.left === undefined || first.left === undefined ) break;
+			if ( previous && ( part.top !== first.top || part.left < previous.left! + previous.advance - TYPOGRAPHY_METRIC_TOLERANCE_PX ) ) break;
+			parts.push( part );
+			text += letters( part.key );
+			const whole = parts.length > 1 && candidate.find( run => unmatched.has( run ) && letters( run.key ) === text );
+			if ( ! whole ) continue;
+			unmatched.delete( whole );
+			const width = part.left + part.advance - first.left;
+			// `left` is rounded to a pixel on both ends of that width.
+			const drift = Math.abs( whole.advance - width ) <= TYPOGRAPHY_METRIC_TOLERANCE_PX + 1 ? 0 : whole.advance - width;
+			for ( const own of parts ) {
+				pairs.push( { source: own, candidate: { ...whole, key: own.key, advance: own.advance + drift, left: whole.left === undefined ? undefined : whole.left + own.left! - first.left } } );
+			}
+			start = index;
+			break;
+		}
 	}
 	return pairs;
 }
@@ -214,9 +303,11 @@ function matchedAnimationCount( source: string[], candidate: string[] ): number 
 	return matched;
 }
 
+type MotionObservation = Pick< LayoutObservation, 'animations' | 'responsiveAnimations' | 'entranceTransitions' | 'entranceLosses' >;
+
 export function checkMotion(
-	source: LayoutObservation,
-	candidate: LayoutObservation
+	source: MotionObservation,
+	candidate: MotionObservation
 ): FidelityCheckResult {
 	const sourceAnimations = source.animations ?? [];
 	if ( candidate.entranceLosses?.length ) return { failures: candidate.entranceLosses.map( loss => `viewport animation lifecycle unproven: ${ loss }` ) };
@@ -239,7 +330,7 @@ export function checkMotion(
 			coverage < MOTION_COVERAGE_FLOOR
 				? `animation coverage ${ matched } of ${ sourceAnimations.length } (${ Math.round(
 					coverage * 100
-				) }%) is below ${ Math.round( MOTION_COVERAGE_FLOOR * 100 ) }%; copy registered ${ candidateAnimations.length } finite CSS animation(s)`
+				) }%) is below ${ Math.round( MOTION_COVERAGE_FLOOR * 100 ) }%; copy played or held ${ candidateAnimations.length } finite CSS animation(s)`
 				: responsiveCoverage < MOTION_COVERAGE_FLOOR ? `responsive animation coverage ${ responsiveMatched } of ${ sourceResponsive.length } (${ Math.round(
 					responsiveCoverage * 100
 				) }%) is below ${ Math.round( MOTION_COVERAGE_FLOOR * 100 ) }% after controlled scroll`

@@ -2,17 +2,19 @@
  * Finalize phase: the run's result, after export.
  *
  * Reads unresolved anchors, runs behavior discovery while the time budget
- * allows, decides `complete`, writes `source-findings.json` and the final
- * website size, and finalizes the frozen fidelity reference.
+ * allows, decides `complete`, writes `source-findings.json`, holds `website/` to
+ * the export budget and records its final size, and finalizes the frozen fidelity reference.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CaptureResult, UnresolvedAnchor } from '../capture.js';
 import { hasUncapturedProfiles, missingRoutes, withExportDroppedRoutes } from '../capture-usability.js';
-import { recordFinalWebsiteSize } from '../export-total-budget.js';
+import { enforceWebsiteBudget } from '../media-queue.js';
 import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING } from '../route-budget.js';
 import { NON_DOCUMENT_URL } from '../screenshot/linked-frontier.js';
+import { ROUTE_IMAGE_VIEW } from '../template-grouping/image-views.js';
 import { writeSourceFindings } from '../source-findings.js';
+import { sourceRequestContext } from '../source-request-governor.js';
 import { ROUTE_EXCLUDED_ACTION_URL } from '../url/action-url.js';
 import type { BrowserPass } from './browser-pass.js';
 import type { CompletionConfig } from './config.js';
@@ -56,16 +58,19 @@ export async function finalizeCapture( config: CompletionConfig, source: EntrySo
 	const { blockedClient, linkedDiagnostics } = outcome;
 	const unresolvedAnchors = readUnresolvedAnchors( outputDir );
 	await discoverBehavior( config );
-	const finalSummary = withExportDroppedRoutes( outcome.summary, receipt.discoveryDiagnostics );
+	const loads = sourceRequestContext.getStore()?.documentLoads;
+	// Behavior discovery loaded documents after the receipt's summary was taken.
+	const summary = loads ? { ...outcome.summary, documentLoads: loads.summary( screenshotResult.urls ) } : outcome.summary;
+	const finalSummary = withExportDroppedRoutes( summary, receipt.discoveryDiagnostics );
 	const complete =
 		! blockedClient &&
 		finalSummary.routesFailed === 0 &&
 		! hasUncapturedProfiles( receipt.discoveryDiagnostics ) &&
 		! ( receipt.sourceProfile?.documentSelection?.routes ?? [] ).some( ( route: { missing?: string[] } ) => ( route.missing?.length ?? 0 ) > 0 ) &&
-		// Budget and template-sample omission are the caller's scope choice, and neither an action URL
-		// nor a non-document resource is a page (see `budgetOmittedRoutes`,
+		// Budget and template-sample omission are the caller's scope choice, and no action URL,
+		// non-document resource or image view is a page (see `budgetOmittedRoutes`,
 		// `actionUrlExclusion`, `NON_DOCUMENT_URL`); links to them carry their own reason.
-		! linkedDiagnostics.some( row => row.code !== ROUTE_OMITTED_BY_BUDGET && row.code !== ROUTE_OMITTED_BY_TEMPLATE_SAMPLING && row.code !== ROUTE_EXCLUDED_ACTION_URL && row.code !== NON_DOCUMENT_URL ) &&
+		! linkedDiagnostics.some( row => row.code !== ROUTE_OMITTED_BY_BUDGET && row.code !== ROUTE_OMITTED_BY_TEMPLATE_SAMPLING && row.code !== ROUTE_EXCLUDED_ACTION_URL && row.code !== NON_DOCUMENT_URL && row.code !== ROUTE_IMAGE_VIEW ) &&
 		unresolvedAnchors.every( ( anchor ) => anchor.reason !== 'target route was not captured' );
 	const result: CaptureResult = {
 		captureReceiptPath,
@@ -86,7 +91,8 @@ export async function finalizeCapture( config: CompletionConfig, source: EntrySo
 	// Inside website/, so the findings travel with the artifact and the
 	// fidelity reference hashes them with the rest of the capture.
 	writeSourceFindings( outputDir, { ...result, discoveryDiagnostics: receipt.discoveryDiagnostics ?? [] } );
-	recordFinalWebsiteSize( outputDir, captureReceiptPath );
+	// Last writer before the reference pins the website: hold the budget on what ships.
+	enforceWebsiteBudget( outputDir, captureReceiptPath );
 	const referenceStartedAt = Date.now();
 	reference.requireUrls( screenshotResult.linkedPageCoverage?.requiredUrls ?? screenshotResult.urls );
 	reference.finalize( captureReceiptPath );

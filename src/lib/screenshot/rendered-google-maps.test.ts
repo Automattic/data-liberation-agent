@@ -4,12 +4,14 @@ import { load } from 'cheerio';
 
 import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
+import { capture } from '../../adapters/squarespace/capture.js';
 import { capturePageHtml } from './page-serialization.js';
 import { exportWebsiteCapture } from '../capture-export.js';
 import { sanitizeFrozenHtml } from './freeze.js';
 import { captureTriggeredDialogs } from './interaction-capture.js';
 import { wireCapturedDialogs } from '../static-dialogs.js';
 import { isGoogleMapHost } from './rendered-google-maps.js';
+import { PORTABLE_WIDGET_OWNERSHIP_SOURCE } from './portable-widget-ownership.js';
 import { bindBoxTreeEvidence, captureBoxTree, stampNodeIds, type BoxTreeObservation } from './box-tree.js';
 
 it('keeps map runtime dialogs out of page panels while retaining a real site dialog', async ({ newPage }) => {
@@ -195,4 +197,52 @@ it('uses each map own observed view and leaves hidden, conflicting and unlocated
       expect(captured(`#${id}`).html()).toBe(await page.locator(`#${id}`).innerHTML());
     }
   }
+});
+
+it('keeps a Squarespace map desaturated and pinned at its own location', async ({ newPage }) => {
+  const page = await newPage();
+  // Real tile styles: only the last rule applies to the whole map.
+  const tile = (rules: string) => `https://maps.googleapis.com/maps/vt?pb=!1m4!2sstyles!2z${Buffer.from(rules).toString('base64url')}!4e0`;
+  const map = (id: string, rules: string) => `<div class="sqs-block-map" id="${id}"><div data-context='{"location":{"mapLat":40.7,"mapLng":-74,"markerLat":40.72,"markerLng":-74.01}}'>
+    <div class="page-map"><div><div class="gm-style"><img src="${tile(rules)}"><img src="/icons/cover-pages-map-marker-pin-dark-2x.png">
+    <a href="https://maps.google.com/maps?ll=40.7,-74&z=12">View map</a></div></div></div></div></div>`;
+  await page.route('**/*', route => route.fulfill({ body: '' }));
+  await page.setContent(`<style>.gm-style{width:640px;height:320px}</style>${map('gray', 's.t:6|p.l:-47,p.s:-100,s.e:l|p.v:on')}${map('water', 's.t:6|p.l:-47|p.s:-100')}`);
+  await capture.beforeSerialize!(page, { url: page.url(), viewport: 'desktop' });
+  const captured = load(await capturePageHtml(page));
+  expect(captured('#gray iframe').attr('src')).toContain('q=40.72%2C-74.01');
+  const gray = 'data-blocks-engine-capture-google-map-grayscale';
+  expect([captured('#gray iframe').hasClass(gray), captured('#water iframe').hasClass(gray)]).toEqual([true, false]);
+  expect(captured('style').text()).toContain(`.${gray}{filter:grayscale(1)}`);
+});
+
+// Every probe asks this of every element after every press. Asking each ancestor
+// whether it hosts a map spent a quarter of the probe window on a long listing
+// without one, and its last menus were never recorded.
+it('finds what a map owns without testing every element for a map', async ({ newPage }) => {
+  const page = await newPage();
+  const owned = async (map: string) => {
+    await page.setContent(`<!doctype html><main><p id="before">Text</p>${map}<ul>${'<li><div><span>Item</span></div></li>'.repeat(200)}</ul></main>`);
+    return page.evaluate(source => {
+      const runtimeOwned = new Function(`return (${source})`)() as (element: Element) => boolean;
+      const matches = Element.prototype.matches;
+      let hostTests = 0;
+      Element.prototype.matches = function (this: Element, selector: string) {
+        if (selector.includes(':has(')) hostTests++;
+        return matches.call(this, selector);
+      } as typeof matches;
+      try {
+        const ids = [...document.querySelectorAll('*')].filter(runtimeOwned).map(element => element.id);
+        return { ids, hostTests };
+      } finally {
+        Element.prototype.matches = matches;
+      }
+    }, PORTABLE_WIDGET_OWNERSHIP_SOURCE);
+  };
+  expect(await owned('')).toEqual({ ids: [], hostTests: 0 });
+  const mapped = await owned('<section id="section"><div id="host"><div><div id="map" class="gm-style"><a id="link" href="#">View</a></div></div><dialog id="help"></dialog></div><p id="beside">Text</p></section>');
+  expect(mapped.ids).toEqual(['host', '', 'map', 'link', 'help']);
+  expect(mapped.hostTests).toBeLessThan(10);
+  // A map placed straight in a landmark owns itself, not the page around it.
+  expect((await owned('<div><div id="map" class="gm-style"></div></div>')).ids).toEqual(['map']);
 });

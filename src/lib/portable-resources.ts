@@ -11,6 +11,7 @@
  * `portable-assets.ts`; dependency and replacement semantics live in
  * `portable-references.ts`.
  */
+import { isEmbeddedDocumentPath } from './embedded-document-path.js';
 import { WebsiteInventory } from './website-inventory.js';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -18,7 +19,10 @@ import { dirname, join, resolve } from 'node:path';
 import * as cheerio from 'cheerio';
 import { isInlineUrl } from './self-contain.js';
 import type { CapturedResourceManifest } from './screenshot/resource-capture.js';
-import { fileHash, materializableInlineImage, pathWithin, portableResourcePath, portableAssetUrl, uniqueAssetPath, TRANSPARENT_IMAGE_DATA_URL } from './portable-assets.js';
+import type { InteractionStatesReport } from './screenshot/interaction-capture.js';
+import { componentReplayStates } from './screenshot/component-states.js';
+import { fileHash, materializableInlineImage, pathWithin, portableResourcePath, portableAssetUrl, uniqueAssetPath, isImagePlaceholder } from './portable-assets.js';
+import type { RespellCapturedUrls } from './captured-url-spelling.js';
 import { DEFAULT_MAX_FILE_BYTES } from './export-file-limit.js';
 import { dependencyReferences, isExcludedRendition, preparePortableReplacements, replaceDanglingCssUrls, removeDanglingMediaSources, removeDanglingResourceReference, rewriteInlineCssImages, rewriteInlineHtmlImages, stripExcludedRenditionReferences, type DanglingMediaSource, type PortableDependency } from './portable-references.js';
 import { imageContentType } from './image-assets.js';
@@ -76,12 +80,14 @@ export interface PortableResourceOptions {
 	/** Capture-owned images must never fall back to an unverified proxy response. */
 	imageUrls?: ReadonlySet<string>;
 	websiteDir: string;
-	entries: ReadonlyArray< { url: string; htmlPath: string } >;
+	entries: ReadonlyArray< { url: string; htmlPath: string; interactions?: InteractionStatesReport } >;
 	resourceManifest: CapturedResourceManifest;
 	mediaReplacements: ReadonlyMap< string, string >;
 	assetPathsByHash: ReadonlyMap< string, string >;
 	assetHashesByPath: ReadonlyMap< string, string >;
 	portablePathsBySource: ReadonlyMap< string, string >;
+	/** Source URLs failed image downloads keep; captured bytes still replace them. */
+	retainedSourceUrls?: ReadonlySet< string >;
 	embeddedSources: ReadonlySet< string >;
 	/** Captured files larger than this are not written; they resolve like uncaptured dependencies. Default: `DEFAULT_MAX_FILE_BYTES`. */
 	maxFileBytes?: number;
@@ -92,6 +98,10 @@ export interface PortableResourceOptions {
 	projectEmbeddedHtml: ( html: string ) => string;
 	/** Uncaptured media queued for the media stage (#1701): source URL → deterministic portable URL. */
 	deferredMedia?: ReadonlyMap< string, string >;
+	/** Whether a queued URL's own file is larger than the family member at this portable URL. */
+	queuedOutsizes?: ( url: string, standIn: string ) => boolean;
+	/** Names captured URLs in a stylesheet as capture stored them; pages already do. */
+	respell?: RespellCapturedUrls;
 }
 
 export interface PortableResourceResult {
@@ -119,7 +129,7 @@ export function projectPortableResourceIntegrity( websiteDir: string, sourceHash
 	}
 	if ( ! changedPaths.size ) return;
 	for ( const file of inventory.traversalFiles ) {
-		if ( file.isSymlink || ! file.path.endsWith( '.html' ) ) continue;
+		if ( file.isSymlink || isEmbeddedDocumentPath( file.path ) || ! file.path.endsWith( '.html' ) ) continue;
 		const path = join( websiteDir, file.path );
 		const html = readFileSync( path, 'utf8' );
 		const $ = cheerio.load( html, { sourceCodeLocationInfo: true } );
@@ -151,12 +161,20 @@ export function materializePortableResources( options: PortableResourceOptions )
 	const { websiteDir, resourceManifest, embeddedSources } = options;
 	const retainedEntries = options.entries;
 	const mediaReplacements = new Map( options.mediaReplacements );
+	// References no page dependency visits (gallery frames in interaction states).
+	for ( const [ url, deferred ] of options.deferredMedia ?? [] ) {
+		const standIn = mediaReplacements.get( url );
+		if ( standIn?.startsWith( '/' ) && options.queuedOutsizes?.( url, standIn ) ) mediaReplacements.set( url, deferred );
+	}
 	const assetPathsByHash = new Map( options.assetPathsByHash );
 	const assetHashesByPath = new Map( options.assetHashesByPath );
 	const portablePathsBySource = new Map( options.portablePathsBySource );
 	const assets: PortableResourceResult[ 'assets' ] = [];
 	const unresolvedDependencies: Array< { url: string; sourceUrl: string; error: string } > = [];
 	const rejectedReplacementKeys = new Set< string >();
+	// The source's own requests for these failed: a face built on one fails on
+	// the source too, so export keeps it declared and failing (self-contain.ts).
+	const sourceFailedUrls = new Set( ( resourceManifest.failures ?? [] ).map( failure => failure.url ) );
 	const copiedResources = new Set< string >();
 	const copyingResources = new Set< string >();
 	const resourceReplacements = new Map< string, string >();
@@ -182,11 +200,14 @@ export function materializePortableResources( options: PortableResourceOptions )
 		}
 		return portableAssetUrl( relativePath );
 	};
+	// What the media stage leaves for an image it has no file for.
+	const isMediaFallback = ( replacement: string | undefined ): boolean =>
+		replacement !== undefined && ( isImagePlaceholder( replacement ) || Boolean( options.retainedSourceUrls?.has( replacement ) ) );
 	const promoteCapturedMediaReplacement = ( dependencyUrl: string, documentUrl: string ) => {
 		const portablePath = resourceReplacements.get( dependencyUrl );
 		if ( ! portablePath ) return;
 		for ( const [ reference, replacement ] of mediaReplacements ) {
-			if ( replacement !== TRANSPARENT_IMAGE_DATA_URL ) continue;
+			if ( ! isMediaFallback( replacement ) ) continue;
 			try {
 				if ( new URL( reference.replace( /&amp;/g, '&' ), documentUrl ).href === dependencyUrl )
 					mediaReplacements.set( reference, portablePath );
@@ -298,6 +319,7 @@ export function materializePortableResources( options: PortableResourceOptions )
 				} catch { /* Preserve invalid optional metadata for diagnostics. */ }
 			}
 			if ( isStylesheet ) {
+				content = options.respell?.( content, dependency.url ) ?? content;
 				if ( options.excludedRenditions?.size )
 					content = stripImageSetCandidates( content, isExcludedRendition( options.excludedRenditions, dependency.url ) );
 				// A stylesheet's references are relative to the stylesheet itself:
@@ -307,26 +329,28 @@ export function materializePortableResources( options: PortableResourceOptions )
 				// would remap one sheet's relative URL to another sheet's file.
 				const stylesheetReplacements = new Map< string, string >();
 				const danglingCss: string[] = [];
+				const sourceFailedCss = new Set< string >();
 				for ( const nested of dependencyReferences( content, dependency.url, true ) ) {
 					const mediaReplacement = mediaReplacements.get( nested.url );
 					if (
 						mediaReplacement &&
-						mediaReplacement !== TRANSPARENT_IMAGE_DATA_URL &&
+						! isImagePlaceholder( mediaReplacement ) &&
 						! /^(?:https?:)?\/\//i.test( mediaReplacement )
 					) {
 						stylesheetReplacements.set( nested.reference, mediaReplacement );
 						continue;
 					}
 					if ( copyResource( nested, dependency.url ) ) {
-						if ( mediaReplacement === TRANSPARENT_IMAGE_DATA_URL ) {
+						if ( isMediaFallback( mediaReplacement ) ) {
 							promoteCapturedMediaReplacement( nested.url, dependency.url );
 						}
 						stylesheetReplacements.set( nested.reference, resourceReplacements.get( nested.url )! );
 					} else {
 						danglingCss.push( nested.reference );
+						if ( sourceFailedUrls.has( nested.url ) ) sourceFailedCss.add( nested.reference );
 					}
 				}
-				content = replaceDanglingCssUrls( content, danglingCss, rejectedReplacementKeys );
+				content = replaceDanglingCssUrls( content, danglingCss, rejectedReplacementKeys, sourceFailedCss );
 				content = preparePortableReplacements( stylesheetReplacements, rejectedReplacementKeys )( content );
 				content = rewriteInlineCssImages( content, url => localizeInlineImage( url, dependency.url ) );
 			} else {
@@ -366,9 +390,10 @@ export function materializePortableResources( options: PortableResourceOptions )
 		// order. Pending CSS always precedes pending media: CSS queues only once
 		// earlier media has flushed.
 		const danglingCss: string[] = [];
+		const sourceFailedCss = new Set< string >();
 		const danglingMedia: DanglingMediaSource[] = [];
 		const flushDangling = () => {
-			html = replaceDanglingCssUrls( html, danglingCss, rejectedReplacementKeys );
+			html = replaceDanglingCssUrls( html, danglingCss, rejectedReplacementKeys, sourceFailedCss );
 			danglingCss.length = 0;
 			html = removeDanglingMediaSources( html, danglingMedia, rejectedReplacementKeys );
 			danglingMedia.length = 0;
@@ -388,13 +413,13 @@ export function materializePortableResources( options: PortableResourceOptions )
 			const mediaReplacement = mediaReplacements.get( dependency.reference ) ?? mediaReplacements.get( dependency.url );
 			// Queued media keeps its deterministic path; the file lands after export.
 			const deferred = resourceManifest.resources[ dependency.url ] ? undefined : options.deferredMedia?.get( dependency.url );
-			if ( deferred && ( ! mediaReplacement || mediaReplacement === TRANSPARENT_IMAGE_DATA_URL || /^(?:https?:)?\/\//i.test( mediaReplacement ) ) ) {
+			if ( deferred && ( ! mediaReplacement || isImagePlaceholder( mediaReplacement ) || /^(?:https?:)?\/\//i.test( mediaReplacement ) || options.queuedOutsizes?.( dependency.url, mediaReplacement ) ) ) {
 				mediaReplacements.set( dependency.reference, deferred );
 				continue;
 			}
 			if (
 				mediaReplacement &&
-				mediaReplacement !== TRANSPARENT_IMAGE_DATA_URL &&
+				! isImagePlaceholder( mediaReplacement ) &&
 				! /^(?:https?:)?\/\//i.test( mediaReplacement )
 			) {
 				mediaReplacements.set( dependency.reference, mediaReplacement );
@@ -403,15 +428,19 @@ export function materializePortableResources( options: PortableResourceOptions )
 			if ( copyResource( dependency, entry.url ) ) {
 				// A browser-captured response is a faithful bounded fallback when the
 				// independent media fetch failed. Let its local replacement win.
-				if ( mediaReplacement === TRANSPARENT_IMAGE_DATA_URL ) {
+				if ( isMediaFallback( mediaReplacement ) ) {
 					promoteCapturedMediaReplacement( dependency.url, entry.url );
 				}
 			} else {
 				if ( dependency.kind === 'media' ) {
-					danglingMedia.push( { ...dependency, mediaReplacements: new Map( mediaReplacements ) } );
+					const retained = mediaReplacement !== undefined && Boolean( options.retainedSourceUrls?.has( mediaReplacement ) );
+					// Another page may spell the URL differently: page rewriting looks up this spelling.
+					if ( retained ) mediaReplacements.set( dependency.reference, mediaReplacement );
+					danglingMedia.push( { ...dependency, retained, placeholder: isImagePlaceholder( mediaReplacement ) ? mediaReplacement : undefined, mediaReplacements: new Map( mediaReplacements ) } );
 				} else if ( dependency.kind === 'css' ) {
 					if ( danglingMedia.length ) flushDangling();
 					danglingCss.push( dependency.reference );
+					if ( sourceFailedUrls.has( dependency.url ) ) sourceFailedCss.add( dependency.reference );
 				} else {
 					flushDangling();
 					html = removeDanglingResourceReference( html, dependency.reference );
@@ -422,6 +451,12 @@ export function materializePortableResources( options: PortableResourceOptions )
 		// After dependency resolution, so the local paths are not read as captured dependencies.
 		html = rewriteInlineHtmlImages( html, url => localizeInlineImage( url, entry.url ) );
 		if ( html !== originalHtml ) writeFileSync( entry.htmlPath, html );
+	}
+	// A popup's styles can use files no page names, such as its own font.
+	for ( const { interactions, url } of retainedEntries ) {
+		const styles = new Set( [ ...interactions?.states ?? [], ...componentReplayStates( interactions?.components ) ].flatMap( state => state.dialog?.css ?? [] ) );
+		for ( const css of styles ) for ( const dependency of dependencyReferences( css, url, true ) )
+			if ( resourceManifest.resources[ dependency.url ] && ! mediaReplacements.has( dependency.reference ) && ! mediaReplacements.has( dependency.url ) ) copyResource( dependency, url );
 	}
 
 	return {

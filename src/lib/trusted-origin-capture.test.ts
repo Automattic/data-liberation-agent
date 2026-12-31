@@ -1,3 +1,4 @@
+import { allowLoopbackForTests } from './source-address.js';
 //
 // End-to-end proof for the caller-vouched capture origin (#1003): a site
 // served on this machine (127.0.0.1) is refused by the SSRF guard until the
@@ -9,6 +10,8 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { captureWebsite, type CaptureDependencies } from './capture.js';
 import { SsrfBlockedError } from './media-fetch/safe-fetch.js';
+
+allowLoopbackForTests(false);
 
 // One static route is the whole fixture; detection stays out of the way so
 // the test exercises the guard and the capture, not a platform adapter.

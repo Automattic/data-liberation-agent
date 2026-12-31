@@ -3,12 +3,38 @@ import { it } from '../../../test/browser.js';
 
 import { capturePageHtml } from './page-serialization.js';
 import type { ProfileDiagnostic } from './manifest-queue.js';
-import { INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialScrollClasses, markInitialDocument } from './initial-document.js';
+import { INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialScrollClasses, markInitialDocument, observeAuthoredClasses } from './initial-document.js';
 import { sanitizeFrozenHtml } from './freeze.js';
+import { observeViewportWork } from './viewport-work.js';
 import { load } from 'cheerio';
 import { markMemberLoginControls, MEMBER_LOGIN_ATTRIBUTE, MEMBER_LOGIN_CLASS_PREFIX } from '../member-login.js';
 
 describe('capturePageHtml stylesheet serialization', () => {
+
+  it('rests a paged slider on one whole slide at every width', async ({ newPage }) => {
+    const page = await newPage();
+    await page.setViewportSize({ width: 1440, height: 600 });
+    const slides = [1, 2, 3, 4, 5, 6, 7].map(n => `<div class="slide" id="s${n}" style="transition: transform 500ms; transform: translateX(0px)">${n}</div>`).join('');
+    await page.setContent(`<style>body{margin:0}.mask{width:42.5%;overflow:hidden;white-space:nowrap;font-size:0}.slide{display:inline-block;width:100%;height:50px}@media(max-width:800px){.mask{width:auto;margin:0 20px}}</style><div class="mask">${slides}</div>`);
+    await page.evaluate(() => { for (const slide of document.querySelectorAll<HTMLElement>('.slide')) slide.style.transform = `translateX(${-5 * slide.offsetWidth}px)`; });
+    const live = await page.locator('#s1').getAttribute('style');
+    const html = await capturePageHtml(page);
+    expect(await page.locator('#s1').getAttribute('style')).toBe(live);
+    const copy = await newPage();
+    const shown: Record<number, string[]> = {};
+    for (const width of [390, 768, 1440]) {
+      await copy.setViewportSize({ width, height: 600 });
+      await copy.setContent(html);
+      shown[width] = await copy.evaluate(() => {
+        const mask = document.querySelector('.mask')!.getBoundingClientRect();
+        return [...document.querySelectorAll('.slide')].flatMap(slide => {
+          const box = slide.getBoundingClientRect(), visible = Math.min(box.right, mask.right) - Math.max(box.left, mask.left);
+          return visible > 1 ? [`${slide.id} ${Math.round(visible / mask.width * 100)}%`] : [];
+        });
+      });
+    }
+    expect(shown).toEqual({ 390: ['s6 100%'], 768: ['s6 100%'], 1440: ['s6 100%'] });
+  });
 
   it('never records a capture marker class as runtime state, whenever it is added', async ({ newPage }) => {
     const page = await newPage();
@@ -29,6 +55,44 @@ describe('capturePageHtml stylesheet serialization', () => {
     expect(html('#late').attr('class')).toBe(`handle is-scrolled ${MEMBER_LOGIN_CLASS_PREFIX}acme`);
     expect(html('#early').attr(attribute)).toBeUndefined();
     expect(html('#late').attr(attribute)).toBe('is-scrolled');
+  });
+
+  // Two routes in one browser pass; expected wall time is about a second.
+  it('records a class script added after load as runtime state whether it landed before or after the initial snapshot', async ({ newPage }) => {
+    const page = await newPage();
+    try {
+      await page.addInitScript(observeAuthoredClasses);
+      await page.route('https://account.test/**', route => route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html><style>
+          .account .text { opacity: 0 }
+          .account.loaded .text { opacity: 1 }
+        </style><header><div class="account"><a class="text" href="#">Login</a></div></header><script>
+          document.documentElement.classList.add('js');
+          addEventListener('account-ready', () => document.querySelector('.account').classList.add('loaded'));
+        </script>`,
+      }));
+      const attribute = 'data-blocks-engine-capture-runtime-state-classes';
+      const captured: Array<{ class?: string; state?: string; root?: string }> = [];
+      for (const route of ['before-snapshot', 'after-snapshot']) {
+        await page.goto(`https://account.test/${route}`);
+        const ready = () => page.evaluate(() => dispatchEvent(new Event('account-ready')));
+        if (route === 'before-snapshot') await ready();
+        await markInitialScrollClasses(page);
+        if (route === 'after-snapshot') await ready();
+        await markInitialDocument(page);
+        const html = load(await capturePageHtml(page));
+        captured.push({ class: html('.account').attr('class'), state: html('.account').attr(attribute), root: html('html').attr(attribute) });
+      }
+      // The same script-added token is marked on both routes; a class a parse-time
+      // script wrote before the document finished parsing stays authored.
+      expect(captured).toEqual([
+        { class: 'account loaded', state: 'loaded', root: undefined },
+        { class: 'account loaded', state: 'loaded', root: undefined },
+      ]);
+    } finally {
+      await page.close();
+    }
   });
 
   // Two routes in one browser pass; expected wall time is about a second.
@@ -65,6 +129,36 @@ describe('capturePageHtml stylesheet serialization', () => {
       expect(await page.evaluate(() => scrollY)).toBe(0);
       // Serialization restores only the clone, not the theme's one-way live state.
       expect(await page.locator('.totop').getAttribute('class')).toBe('totop');
+    } finally {
+      await page.close();
+    }
+  });
+
+  // One browser pass; expected wall time is about a second.
+  it('keeps a fixed overlay class set by a pending load timer that fires during scrolling', async ({ newPage }) => {
+    const page = await newPage();
+    try {
+      await page.addInitScript(observeViewportWork);
+      await page.route('https://load-timer.test/**', route => route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html><style>
+          body { min-height: 3000px }
+          #loading { position: fixed; inset: 0 }
+          #loading.is-hidden { visibility: hidden }
+        </style><div id="loading">Please wait</div><script>
+          document.addEventListener('DOMContentLoaded', () => {
+            setTimeout(() => document.querySelector('#loading').classList.add('is-hidden'), 300);
+          });
+        </script>`,
+      }));
+      await page.goto('https://load-timer.test/');
+      // The load's own timer is still pending when the initial pose is marked.
+      expect(await page.locator('#loading').getAttribute('class')).toBeNull();
+      await markInitialDocument(page);
+      await page.evaluate(() => window.scrollTo({ top: 600, behavior: 'instant' }));
+      await page.waitForFunction(() => document.querySelector('#loading')!.classList.contains('is-hidden'));
+      const html = load(await capturePageHtml(page));
+      expect(html('#loading').attr('class')).toBe('is-hidden');
     } finally {
       await page.close();
     }
@@ -276,16 +370,24 @@ describe('capturePageHtml stylesheet serialization', () => {
     }
   });
 
-  it('records a quirks-mode source on the captured root', async ({ newPage }) => {
+  it('keeps the layout rules of a quirks-mode source and records it on the captured root', async ({ newPage }) => {
     const page = await newPage();
+    const copy = await newPage();
     try {
       for (const [doctype, expected] of [['<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">', 'BackCompat'], ['', 'BackCompat'], ['<!DOCTYPE html>', null]] as const) {
-        await page.setContent(`${doctype}<html><body><p><font size="-2">Line</font></p></body></html>`);
-        const root = load(await capturePageHtml(page))('html');
-        expect(root.attr('data-blocks-engine-capture-compat-mode') ?? null, doctype || 'no DOCTYPE').toBe(expected);
+        await page.setContent(`${doctype}<html><head><style>.stat{font-size:28px}.stat span{font-size:13px}</style></head><body><div class="stat"><span>Label</span></div></body></html>`);
+        const html = await capturePageHtml(page);
+        expect(load(html)('html').attr('data-blocks-engine-capture-compat-mode') ?? null, doctype || 'no DOCTYPE').toBe(expected);
+        // A small label in a larger block sets a shorter line under quirks rules.
+        const height = () => document.querySelector('.stat')!.getBoundingClientRect().height;
+        for (const saved of [html, sanitizeFrozenHtml(html)]) {
+          await copy.setContent(saved);
+          expect(await copy.evaluate(height), doctype || 'no DOCTYPE').toBe(await page.evaluate(height));
+        }
       }
     } finally {
       await page.close();
+      await copy.close();
     }
   });
 
@@ -646,6 +748,28 @@ describe('capturePageHtml stylesheet serialization', () => {
     await page.setContent(html);
     expect(await page.locator('#unentered').evaluate(element => getComputedStyle(element).opacity)).toBe('1');
     expect(await page.locator('#unentered').evaluate(element => getComputedStyle(element).backgroundImage)).toContain('https://site.example.test/media/card.jpg');
+    await page.close();
+  });
+
+  it('fades in a waiting lazy image like its loaded peers without changing the live DOM', async ({ newPage }) => {
+    const page = await newPage();
+    const gif = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+    const loaded = 'data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%2240%22%20height=%2220%22/%3E';
+    const slide = 'data-srcset="https://cdn.example.test/b-480.webp 480w, https://cdn.example.test/b-1920.webp 1920w"';
+    await page.setContent(`<!doctype html><html><head><style>.fade{opacity:0;transition:opacity 1s}.fade.done{opacity:1}.zoom{width:300px}</style></head><body>
+      <img id="a" class="slide lazy fade done zoom" src="${gif}" srcset="${loaded}">
+      <img id="b" class="slide lazy fade" data-src="${gif}" ${slide}>
+      <img id="hover" class="alternate fade" data-src="${gif}" ${slide}>
+    </body></html>`);
+    await page.locator('#a').evaluate((image: HTMLImageElement) => image.decode());
+    const liveBefore = await page.content();
+
+    const doc = load(await capturePageHtml(page));
+
+    expect(await page.content()).toBe(liveBefore);
+    expect(doc('#b').attr('class')).toBe('slide lazy fade done');
+    // No loaded image carries its classes, so nothing shows how it is revealed.
+    expect(doc('#hover').attr('class')).toBe('alternate fade');
     await page.close();
   });
 

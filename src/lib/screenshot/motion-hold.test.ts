@@ -6,7 +6,7 @@ import { describe, expect, it as unit } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { exportWebsiteCapture } from '../capture-export.js';
 import { createReferenceCollector, type FidelityReference } from '../fidelity/reference.js';
-import { alignSourceMotion, capturedSwaps, holdSourceMotion, MOTION_HOLD_KEY, motionDisagreement, PaintRotation, observeMotionHold, readPaintedTokens, readPaintState, recordedSourceMotion, releaseSourceMotion, RouteMotionEvidence, type SourceMotion, swapCandidates } from './motion-hold.js';
+import { alignSourceMotion, capturedSwaps, holdSourceMotion, MOTION_HOLD_KEY, motionDisagreement, PaintRotation, observeMotionHold, readPaintedTokens, readPaintState, readScriptedMotion, recordedSourceMotion, releaseSourceMotion, RouteMotionEvidence, type SourceMotion, swapCandidates } from './motion-hold.js';
 import { NODE_ID_ATTRIBUTE } from './box-tree.js';
 import { captureScreenshots } from './screenshotter.js';
 
@@ -160,6 +160,164 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		await releaseSourceMotion( page );
 	}, 15_000 );
 
+	// A track of three slides that advances by itself, with its state in `aria-hidden` and a pager.
+	const track = ( { start = 0, onList = false, autoplay = true } = {} ) => `<!doctype html><style>body{margin:0}.window{width:600px;overflow:hidden;white-space:nowrap;font-size:0}.item{display:inline-block;width:100%;font-size:20px}</style>
+		<section role="region"><div class="window"><div class="list">${ [ 'One', 'Two', 'Three' ].map( text => `<div class="item"><p>${ text }</p></div>` ).join( '' ) }<div aria-live="off"></div></div></div>
+		<div class="pager"><button>1</button><button>2</button><button>3</button></div></section><script>
+		let at = ${ start };
+		const list = document.querySelector('.list'), items = [...list.querySelectorAll('.item')], pager = [...document.querySelector('.pager').children];
+		const draw = () => {
+			for (const mover of ${ onList ? '[list]' : 'items' }) { mover.style.transition = 'transform 500ms'; mover.style.transform = 'translateX(-' + at * 600 + 'px)'; }
+			items.forEach((item, i) => { for (const node of [item, ...item.children]) i === at ? node.removeAttribute('aria-hidden') : node.setAttribute('aria-hidden', 'true'); });
+			pager.forEach((dot, i) => dot.classList.toggle('is-active', i === at));
+		};
+		window.advance = () => { at = (at + 1) % 3; draw(); };
+		draw(); ${ autoplay ? 'setInterval(advance, 400);' : '' }</script>`;
+	const shown = () => ( {
+		text: [ ...document.querySelectorAll( '.item' ) ].filter( item => Math.abs( item.getBoundingClientRect().left ) < 1 ).map( item => item.textContent ),
+		exposed: [ ...document.querySelectorAll( '.item, .item p' ) ].filter( item => ! item.hasAttribute( 'aria-hidden' ) ).map( item => item.textContent ),
+		pager: [ ...document.querySelectorAll( '.is-active' ) ].map( dot => dot.textContent ),
+	} );
+
+	it( 'rests a slider that marks the slide on view with a class on its first slide', async ( { newPage, serve } ) => {
+		// The next slide moves in beside the current one; the class changes hands when that transition ends.
+		const slider = ( script: string ) => `<!doctype html><style>.item{display:none;transition:transform 200ms}.item.active,.item.next{display:block}.item.left{transform:translateX(-100%)}</style>
+			<div class="slider"><ol>${ '<li></li>'.repeat( 4 ).replace( '<li>', '<li class="active">' ) }</ol><div class="list">${ [ 'One', 'Two', 'Three', 'Four' ].map( ( text, at ) => `<div class="item${ at ? '' : ' active' }">${ text }</div>` ).join( '' ) }</div></div><script>
+			const items = [...document.querySelectorAll('.item')], dots = [...document.querySelectorAll('li')];
+			const show = (from, to) => { items[from].classList.remove('active', 'left'); items[to].classList.remove('next', 'left'); items[to].classList.add('active'); dots.forEach((dot, i) => dot.classList.toggle('active', i === to)); };
+			const slide = () => { const from = items.findIndex(item => item.matches('.active')), to = (from + 1) % 4; items[to].classList.add('next'); items[to].offsetWidth; items[from].classList.add('left'); items[to].classList.add('left'); items[from].addEventListener('transitionend', () => show(from, to), { once: true }); };
+			${ script }</script>`;
+		const state = () => [ '.item', 'li' ].map( members => [ ...document.querySelectorAll( members ) ].map( member => member.className.replace( 'item', '' ).trim() ) );
+		let html = '';
+		const { origin } = await serve( ( _request, response ) => { response.setHeader( 'content-type', 'text/html' ); response.end( html ); } );
+		const page = await newPage();
+		await page.addInitScript( observeMotionHold );
+		const at = ( index: number ) => Array( 2 ).fill( [ 0, 1, 2, 3 ].map( member => member === index ? 'active' : '' ) );
+		const text = ( value: string ) => page.waitForFunction( expected => document.querySelector( '.item.active' )?.textContent === expected, value );
+
+		html = slider( 'setInterval(slide, 1200);' );
+		await page.goto( `${ origin }/` );
+		await text( 'Three' );
+		expect( await holdSourceMotion( page ) ).toBe( true );
+		expect( await page.evaluate( state ) ).toEqual( at( 0 ) );
+		// The source carries on from there, and a hold during a slide change rests too.
+		await releaseSourceMotion( page );
+		await text( 'Two' );
+		await page.waitForFunction( () => document.querySelector( '.item.active.left' ) );
+		await holdSourceMotion( page );
+		expect( await page.evaluate( state ) ).toEqual( at( 0 ) );
+		// A script that picks a tab as the page loads, or jumps to one later, chose it.
+		for ( const [ script, index ] of [ [ 'show(0, 1);', 1 ], [ 'setTimeout(() => show(0, 2), 1200);', 2 ] ] as const ) {
+			html = slider( script );
+			await page.goto( `${ origin }/` );
+			await text( [ 'One', 'Two', 'Three' ][ index ] );
+			await holdSourceMotion( page );
+			expect( await page.evaluate( state ) ).toEqual( at( index ) );
+		}
+	}, 30_000 );
+
+	it( 'rests a slider that advances by itself on its first slide', async ( { newPage, serve } ) => {
+		let html = '';
+		const { origin } = await serve( ( _request, response ) => { response.setHeader( 'content-type', 'text/html' ); response.end( html ); } );
+		const page = await newPage();
+		await page.addInitScript( observeMotionHold );
+		const first = { text: [ 'One' ], exposed: [ 'One', 'One' ], pager: [ '1' ] };
+		for ( const onList of [ false, true ] ) {
+			html = track( { onList } );
+			await page.goto( `${ origin }/` );
+			await page.waitForFunction( () => document.querySelector( '.is-active' )?.textContent === '3' );
+			expect( await holdSourceMotion( page ) ).toBe( true );
+			expect( await page.evaluate( shown ) ).toEqual( first );
+			expect( ( await readPaintState( page ) ).painted ).toContain( 'text:One' );
+			// The source carries on by itself once released.
+			await releaseSourceMotion( page );
+			await page.waitForFunction( () => document.querySelector( '.is-active' )?.textContent === '2' );
+		}
+		// A slider the source opens on another slide keeps to it.
+		html = track( { start: 1, autoplay: false } );
+		await page.goto( `${ origin }/` );
+		await holdSourceMotion( page );
+		expect( await page.evaluate( shown ) ).toEqual( { text: [ 'Two' ], exposed: [ 'Two', 'Two' ], pager: [ '2' ] } );
+	}, 30_000 );
+
+	// About fifteen seconds: a slider that scrolls its slides, as an imported copy does.
+	it( 'rests a carousel that scrolls by itself on its first slide', async ( { newPage, serve } ) => {
+		const slider = ( script: string, behavior = 'smooth' ) => `<!doctype html><style>.view{width:200px;overflow:hidden}.track{display:flex}.track>*{flex:0 0 200px}</style>
+			<div role="region" aria-roledescription="carousel"><div class="view"><div class="track">${ [ 'One', 'Two', 'Three', 'Four' ].map( text => `<p>${ text }</p>` ).join( '' ) }</div></div>
+			<ol>${ '<li></li>'.repeat( 4 ).replace( '<li>', '<li class="is-active">' ) }</ol></div><script>
+			let at = 0; const show = (index, behavior = '${ behavior }') => { at = index; document.querySelector('.view').scrollTo({ left: 200 * at, behavior }); document.querySelectorAll('li').forEach((dot, i) => dot.classList.toggle('is-active', i === at)); };
+			${ script }</script>`;
+		const state = () => [ document.querySelector( '.view' )!.scrollLeft / 200, [ ...document.querySelectorAll( 'li' ) ].findIndex( dot => dot.matches( '.is-active' ) ) ];
+		let html = '';
+		const { origin } = await serve( ( request, response ) => { if ( request.url === '/stalled' ) return; response.setHeader( 'content-type', 'text/html' ); response.end( html ); } );
+		const page = await newPage();
+		await page.addInitScript( observeMotionHold );
+		const autoplay = 'setInterval(() => show((at + 1) % 4), 1300);';
+		const moved = ( slide: number ) => page.waitForFunction( least => document.querySelector( '.view' )!.scrollLeft > 200 * least, slide );
+		for ( const behavior of [ 'smooth', 'instant' ] ) {
+			html = slider( autoplay, behavior );
+			await page.goto( `${ origin }/` );
+			// On the way to a slide, or arrived on it.
+			await moved( behavior === 'smooth' ? 0 : 1 );
+			expect( await holdSourceMotion( page ) ).toBe( true );
+			expect( await page.evaluate( state ), behavior ).toEqual( [ 0, 0 ] );
+		}
+		// So does one whose timer is set anew for every step, on a page still loading.
+		html = slider( 'const play = () => setTimeout(() => { show((at + 1) % 4); play(); }, 1300); play();' ) + '<img src="/stalled">';
+		await page.goto( `${ origin }/`, { waitUntil: 'commit' } );
+		await moved( 0 );
+		expect( await page.evaluate( () => document.readyState ) ).not.toBe( 'complete' );
+		await holdSourceMotion( page );
+		expect( await page.evaluate( state ) ).toEqual( [ 0, 0 ] );
+		// A carousel that opens elsewhere, or is sent to a slide later, stays there.
+		for ( const [ script, index ] of [
+			[ `show(1, 'instant'); ${ autoplay }`, 2 ],
+			[ 'setTimeout(() => show(2), 1300);', 2 ],
+			[ 'setTimeout(() => show(1), 1300);', 1 ],
+			[ 'const wait = setInterval(() => { clearInterval(wait); show(1); }, 1300);', 1 ],
+		] as const ) {
+			html = slider( script );
+			await page.goto( `${ origin }/` );
+			await page.waitForFunction( left => document.querySelector( '.view' )!.scrollLeft === left, 200 * index );
+			await holdSourceMotion( page );
+			expect( await page.evaluate( state ), script ).toEqual( [ index, index ] );
+		}
+	}, 30_000 );
+
+	// A busy machine scrolls long after the timer that asked for it.
+	it( 'tells a self-playing carousel from a scripted one on a slow machine', async ( { newPage, serve } ) => {
+		const slider = ( script: string ) => `<!doctype html><style>.view{width:200px;overflow:hidden}.track{display:flex}.track>*{flex:0 0 200px}</style>
+			<div aria-roledescription="carousel"><div class="view"><div class="track">${ '<p>Slide</p>'.repeat( 4 ) }</div></div></div><script>
+			const view = document.querySelector('.view'); let at = 0;
+			const show = (index, behavior = 'smooth') => { at = index; view.scrollTo({ left: 200 * at, behavior });
+				// The main thread is busy before the first scroll event gets out.
+				const until = performance.now() + 600; while (performance.now() < until); };
+			${ script }</script>`;
+		let html = '';
+		const { origin } = await serve( ( _request, response ) => { response.setHeader( 'content-type', 'text/html' ); response.end( html ); } );
+		const page = await newPage();
+		await page.addInitScript( observeMotionHold );
+		const left = () => page.evaluate( () => document.querySelector( '.view' )!.scrollLeft );
+		const autoplay = 'setInterval(() => show((at + 1) % 4), 1500);';
+		for ( const [ script, slide, rests ] of [
+			[ autoplay, 1, 0 ],
+			// Each step goes through a frame of its own.
+			[ 'setInterval(() => requestAnimationFrame(() => show((at + 1) % 4)), 1500);', 1, 0 ],
+			// The script opens the slider on a slide late, while an unrelated timer repeats.
+			[ "setInterval(() => {}, 1000); setTimeout(() => show(1, 'instant'), 990);", 1, 1 ],
+			[ "setInterval(() => {}, 1000); addEventListener('resize', () => show(2, 'instant'));", 2, 2 ],
+		] as const ) {
+			html = slider( script );
+			await page.setViewportSize( { width: 1280, height: 720 } );
+			await page.goto( `${ origin }/` );
+			await page.waitForTimeout( 1_020 );
+			if ( script.includes( 'resize' ) ) await page.setViewportSize( { width: 800, height: 720 } );
+			await page.waitForFunction( least => document.querySelector( '.view' )!.scrollLeft >= least, 200 * slide );
+			expect( await holdSourceMotion( page ) ).toBe( true );
+			expect( await left(), script ).toBe( 200 * rests );
+		}
+	}, 30_000 );
+
 	it( 'aligns the held slide even when an unrelated entrance finished during rotation', async ( { newPage, serve } ) => {
 		const html = carousel( 800, 1 ).replace( 'transition:opacity .7s', '' ).replace( '<main>', '<main><p>Late entrance</p>' );
 		const { origin } = await serve( ( _request, response ) => {
@@ -272,6 +430,29 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		expect( activeSlides( await page.content() ) ).toEqual( [ 1 ] );
 	}, 30_000 );
 
+	// About five seconds: one page, one full turn of a five-slide show.
+	it( 'waits out a slideshow that takes longer than the window to bring the captured slide back', async ( { newPage, serve } ) => {
+		const texts = [ 'Reading room', 'Garden', 'Kitchen', 'Library', 'Workshop' ];
+		const { origin } = await serve( ( _request, response ) => {
+			response.setHeader( 'content-type', 'text/html' );
+			response.end( `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>.slide{display:none}.slide.active{display:block}</style>
+				<h1>Our rooms</h1>${ texts.map( ( text, index ) => `<p class="slide${ index === 2 ? ' active' : '' }">${ text }</p>` ).join( '' ) }
+				<script>let current = 2; setInterval( () => { const slides = document.querySelectorAll( '.slide' ); slides[ current ].classList.remove( 'active' ); current = ( current + 1 ) % slides.length; slides[ current ].classList.add( 'active' ); }, 800 );</script>` );
+		} );
+		// Capture serialized the second slide; this page has just moved past it.
+		const captured = { painted: [ 'text:Garden', 'text:Our rooms' ], latent: texts.filter( text => text !== 'Garden' ).map( text => `text:${ text }` ), rotating: [], width: 1440 };
+		const page = await newPage();
+		await page.setViewportSize( { width: 768, height: 900 } );
+		await page.addInitScript( observeMotionHold );
+		await page.goto( `${ origin }/` );
+		// Every step fits the window; the whole turn does not.
+		const motion = await alignSourceMotion( page, captured, [ await readPaintedTokens( page ) ], 1_800 );
+		try {
+			expect( motion.disagreement ).toEqual( [] );
+			expect( await page.locator( '.slide.active' ).textContent() ).toBe( 'Garden' );
+		} finally { await motion.release(); }
+	}, 30_000 );
+
 	// Sub-second each: a CSS-only responsive menu, no motion. Content that finished
 	// painting since capture changes one way only and is not a slide to wait for.
 	it( 'resolves a stable cross-width responsive menu without waiting for rotation', async ( { newPage } ) => {
@@ -302,6 +483,15 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 	}, 20_000 );
 
 	// Sub-second: painted tokens exclude hidden and clipped slides.
+	it( 'tells a layout the page corrects once from motion', async ( { newPage } ) => {
+		const page = await newPage();
+		await page.setContent( `<div id="layer" style="transform:translate(67px)">Layer</div><div id="swing" style="transform:rotate(0deg)">Swing</div>
+			<script>(function step() { document.querySelector( '#swing' ).style.transform = 'rotate(' + performance.now() + 'deg)'; requestAnimationFrame( step ); })();</script>` );
+		// The correction falls between the first two readings.
+		await page.evaluate( () => { setTimeout( () => { document.querySelector<HTMLElement>( '#layer' )!.style.transform = 'translate(30px)'; }, 60 ); } );
+		expect( await readScriptedMotion( page ) ).toEqual( [ expect.stringContaining( 'div:nth-child(2)' ) ] );
+		expect( await page.evaluate( () => document.querySelector<HTMLElement>( '#layer' )!.style.transform ) ).toBe( 'translate(30px)' );
+	}, 20_000 );
 	it( 'reads painted text, excluding hidden, transparent and clipped content', async ( { newPage } ) => {
 		const page = await newPage();
 		await page.setContent( `<style>.track{width:200px;overflow:hidden;white-space:nowrap}.track span{display:inline-block;width:200px}</style>

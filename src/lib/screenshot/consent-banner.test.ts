@@ -66,6 +66,38 @@ it('keeps fixed panel widths per breakpoint but merges a panel that follows the 
   }
 });
 
+// On phones the text column gives up its own box (`display: contents`) so its
+// title and body join the banner's grid.
+it.skipIf(process.env.SKIP_BROWSER_TESTS)('reads the layout whose text wrapper is display: contents', async ({ newPage }) => {
+  const page = await newPage({ viewport: { width: 1440, height: 900 } });
+  await page.setContent(`<style>
+    #cookie-banner{position:fixed;left:12px;right:12px;bottom:12px;padding:20px;background:#fff;border-radius:14px}
+    .inner{display:flex;align-items:center;gap:14px}.copy{flex:1}
+    p{margin:0}button{height:40px}
+    @media(max-width:600px){.inner{display:grid;grid-template-columns:1fr}.copy{display:contents}}
+  </style><main><h1>Page title</h1><p>${'Page copy. '.repeat(40)}</p></main>
+  <div id="cookie-banner" role="dialog" aria-label="Cookie consent"><div class="inner">
+    <div class="copy"><p>We value your privacy</p><p>We use cookies to improve your experience and measure traffic.</p></div>
+    <div><button onclick="this.closest('#cookie-banner').remove()">Reject</button><button onclick="this.closest('#cookie-banner').remove()">Accept</button></div>
+  </div></div>`);
+  const [dismissed] = await dismissOverlays(page, { consentViewports: [{ width: 1440, height: 900 }, { width: 768, height: 900 }, { width: 390, height: 844 }] });
+  expect(dismissed?.consentBanner?.position).toBe('bottom');
+  expect(dismissed?.consentBanner?.presentation?.layout).toMatchObject([
+    { max_width: 600, direction: 'column', inline_offset: 12 },
+    { min_width: 601, direction: 'row', inline_offset: 12 },
+  ]);
+});
+
+it.skipIf(process.env.SKIP_BROWSER_TESTS)('reads a bottom banner taller than the viewport as a bottom banner', async ({ newPage }) => {
+  const page = await newPage({ viewport: { width: 1440, height: 900 } });
+  await page.setContent(`<main><h1>Page title</h1><p>${'Page copy. '.repeat(40)}</p></main>
+  <div id="cookie-banner" role="dialog" aria-label="Cookie consent" style="position:fixed;left:12px;right:12px;bottom:12px;height:1100px;background:#fff">
+    <p>We use cookies to improve your experience and measure traffic.</p><button onclick="this.parentNode.remove()">Accept</button>
+  </div>`);
+  const [dismissed] = await dismissOverlays(page);
+  expect(dismissed?.consentBanner).toMatchObject({ position: 'bottom', presentation: { edge_offset: '12px' } });
+});
+
 // A consent platform (Usercentrics) renders its banner in the shadow tree of
 // an empty host placed after the page content: nothing is parked off-screen.
 it.skipIf(process.env.SKIP_BROWSER_TESTS)('reads a shadow-hosted banner without waiting for an entrance', async ({ newPage }) => {
@@ -88,6 +120,19 @@ it.skipIf(process.env.SKIP_BROWSER_TESTS)('reads a shadow-hosted banner without 
     // A zero-area host must not enter the requestAnimationFrame settle loop.
     expect(await page.evaluate(() => (window as typeof window & { entranceChecks: number }).entranceChecks)).toBe(1);
   }
+});
+
+// Accepting replaces the banner with a floating settings button in the same host,
+// which export drops; a source screenshot must not show it either.
+it.skipIf(process.env.SKIP_BROWSER_TESTS)('leaves no settings button behind after a shadow-hosted banner is accepted', async ({ newPage }) => {
+  const page = await newPage({ viewport: { width: 1440, height: 900 } });
+  await page.setContent(`<main><h1>Page title</h1></main><aside id="usercentrics-cmp-ui"></aside><script>const root = document.querySelector('aside').attachShadow({ mode: 'open' }); root.innerHTML = '<div style="position:fixed;left:0;right:0;bottom:0;height:240px;background:#fff"><p>This site uses cookies to analyse traffic.</p><button>Accept All</button></div>'; root.querySelector('button').onclick = () => { root.innerHTML = '<button aria-label="Privacy Settings" style="position:fixed;left:40px;bottom:40px;width:64px;height:64px"></button>'; }</script>`);
+  expect((await dismissOverlays(page)).map(item => item.method)).toEqual(['close-click']);
+  expect(await page.getByRole('button', { name: 'Privacy Settings' }).isVisible()).toBe(false);
+  // The next page remembers the consent: it opens with the button and no banner.
+  await page.setContent(`<main><h1>Next page</h1></main><aside id="usercentrics-cmp-ui"></aside><script>document.querySelector('aside').attachShadow({ mode: 'open' }).innerHTML = '<button aria-label="Privacy Settings" style="position:fixed;left:40px;bottom:40px;width:64px;height:64px"></button>'</script>`);
+  expect(await dismissOverlays(page)).toEqual([]);
+  expect(await page.getByRole('button', { name: 'Privacy Settings' }).isVisible()).toBe(false);
 });
 
 // Regression for builder card banners (GoDaddy): a heading title above block-flow
@@ -204,6 +249,13 @@ it.skipIf(process.env.SKIP_BROWSER_TESTS)('reads consent controls independently 
         accept: 'Aceitar Cookies',
         policy: { label: 'Política de Privacidade', href: 'https://www.dgti.uerj.br/politica-de-privacidade/' },
       },
+      // cookieinfo draws its accept action as a bare element; on the policy
+      // page itself its "more info" anchor links to the page being read.
+      ...['https://example.com/privacy', 'https://example.com/page'].map(href => ({
+        controls: `<div style="cursor:pointer;float:right">Aceptar</div><span>Si sigues asumiremos que estás de acuerdo. <a href="${href}">Más información</a></span>`,
+        accept: 'Aceptar',
+        policy: href.endsWith('/page') ? undefined : { label: 'Más información', href },
+      })),
       ...['#', '#accept', 'https://example.com/page#accept', 'javascript:void(0)', 'https://example.com/accept'].map(href => ({
         controls: `<a href="${href}">Got it</a><a href="https://example.com/privacy">Privacy</a>`,
         accept: 'Got it', policy,
@@ -211,7 +263,7 @@ it.skipIf(process.env.SKIP_BROWSER_TESTS)('reads consent controls independently 
     ]) {
       await page.setContent(`<style>
         #cookie-law-info-bar { position:fixed;bottom:0;left:0;width:100%;padding:20px;background:white }
-      </style><main><h1>Page title</h1></main>
+      </style><main><h1>Page title</h1><p>${'Ordinary page copy. '.repeat(60)}</p></main>
       <div id="cookie-law-info-bar"><span><div class="cli-bar-container cli-style-v2">
         <div class="cli-bar-message">Usamos cookies … Ao clicar em “Aceitar Cookies” …</div>
         <div class="cli-bar-btn_container">${fixture.controls}</div>
@@ -373,3 +425,59 @@ it.skipIf(process.env.SKIP_BROWSER_TESTS)('exports consent facts but removes lat
     rmSync(outputDir, { recursive: true, force: true });
   }
 }, 60_000);
+
+it.skipIf(process.env.SKIP_BROWSER_TESTS)('records nested insets, the fixed button height, and the close and settings controls', async ({ newPage }) => {
+  const page = await newPage({ viewport: { width: 1440, height: 900 } });
+  await page.setContent(`<!doctype html><style>
+    body{margin:0;font:14px/18px Arial} #cookie-consent{position:fixed;left:0;right:0;bottom:0;background:#fff;padding:0 0 0 20px}
+    .container{display:flex;align-items:center;justify-content:space-between;padding:16px 0}
+    .content{display:flex;flex:1;gap:16px 24px;justify-content:space-between}
+    .text{display:flex;align-items:center} .actions{display:flex;align-items:center;margin-right:-6px}
+    .actions button{box-sizing:border-box;height:32px;margin:0 6px;padding:0 16px;border:1px solid #000}
+    .close{margin:0 12px;padding:0;border:0;background:none;color:#123456} .close svg{display:block}
+    @media(max-width:750px){#cookie-consent{padding:20px 14px 14px}.container{padding:0}.content{flex-direction:column;gap:0}
+      .text{padding:0 18px 0 6px;margin-bottom:16px}.actions{padding-top:6px;width:100%;box-sizing:border-box}.actions button{flex:1}
+      }
+    /* A framework that switches its own layout class a few frames after the resize. */
+    .narrow .close{position:absolute;top:4px;right:4px;margin:0}
+    </style><main style="min-height:1400px"><h1>Page</h1><p>This page explains what the site offers and how visitors can find their way around.</p></main>
+    <div id="cookie-consent"><div class="container"><div class="content"><div class="text"><span>This example uses cookies to measure how visitors use its pages.</span></div>
+    <div class="actions"><button>Settings</button><button>Accept</button></div></div>
+    <button class="close" aria-label="Close" onclick="this.closest('#cookie-consent').remove()"><svg width="24" height="24"><path d="M6 6l12 12"/></svg></button></div></div>
+    <script>
+      const banner = document.querySelector('#cookie-consent');
+      const relayout = () => banner.classList.toggle('narrow', innerWidth <= 750);
+      addEventListener('resize', () => setTimeout(relayout, 25));
+    </script>`);
+  const dismissed = await dismissOverlays(page, { consentViewports: [{ width: 390, height: 844 }, { width: 768, height: 1024 }] });
+  const banner = dismissed.find(item => item.consentBanner)?.consentBanner;
+  expect(banner).toMatchObject({
+    text: 'This example uses cookies to measure how visitors use its pages.',
+    accept_label: 'Accept', settings_label: 'Settings', close_label: 'Close', colors: { close: 'rgb(18, 52, 86)' },
+    presentation: { button: { min_height: '32px' } },
+  });
+  const layout = banner!.presentation!.layout!;
+  expect(layout).toHaveLength(2);
+  expect(layout[0]).toMatchObject({
+    max_width: 750, direction: 'column', button_align: 'stretch', padding: '20px 20px 14px 20px', gap: '22px', close: { width: 24, height: 24, top: 4, right: 4 },
+  });
+  expect(layout.at(-1)).toMatchObject({ direction: 'row', padding: '16px 48px 16px 20px', gap: '30px', close: { width: 24, height: 24, right: 12 } });
+  expect(layout.at(-1)!.close).not.toHaveProperty('top');
+}, 30_000);
+
+for (const { name, margin, phone, desktop } of [
+  // The strip's own side padding stays visible beside the container only on narrower screens.
+  { name: 'centred', margin: '0 auto', phone: '24px 26px 24px 26px', desktop: { padding: '24px 26px 24px 26px', content_max_width: 1168 } },
+  { name: 'left-aligned', margin: '0', phone: '24px 26px 24px 26px', desktop: {} },
+]) it.skipIf(process.env.SKIP_BROWSER_TESTS)(`records a ${name} width-capped container`, async ({ newPage }) => {
+  const page = await newPage({ viewport: { width: 1440, height: 900 } });
+  await page.setContent(`<!doctype html><style>body{margin:0}</style><main style="min-height:1400px"><h1>Page</h1><p>This page explains what the site offers and how visitors can find their way around.</p></main>
+    <div id="cookie-consent" style="position:fixed;left:0;right:0;bottom:0;background:#fff;padding:0 10px"><div style="box-sizing:border-box;display:flex;justify-content:space-between;max-width:1200px;margin:${margin};padding:24px 16px">
+    <span>This example uses cookies to measure how visitors use its pages.</span><button onclick="this.closest('#cookie-consent').remove()">Accept</button></div></div>`);
+  const banner = (await dismissOverlays(page, { consentViewports: [{ width: 390, height: 844 }] })).find(item => item.consentBanner)?.consentBanner;
+  const layout = banner!.presentation!.layout!;
+  expect(layout[0]).toMatchObject({ padding: phone });
+  expect(layout[0]).not.toHaveProperty('content_max_width');
+  const { padding, content_max_width } = layout.at(-1)!;
+  expect({ padding, content_max_width }).toEqual({ padding: undefined, content_max_width: undefined, ...desktop });
+}, 30_000);

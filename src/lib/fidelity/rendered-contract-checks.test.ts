@@ -71,7 +71,16 @@ describe( 'checkImageGeometry', () => {
 		expect( result.failures?.[ 0 ] ).toContain( 'copy 1600x600 at (32,140)' );
 	} );
 
-	it.each( [ 'assetHash', 'contentHash', 'key' ] as const )( 'pairs repeated %s identities by document order, never geometry', identity => {
+	it( 'pairs a main photo and its thumbnail by role when the copy serves them as different renditions', () => {
+		const photo = { ...image( 'lip', 100, 48, 600, 600 ), assetHash: 'original', role: 'img:Front lip/main:' };
+		const thumbnail = { ...image( 'lip', 101, 661, 139, 139 ), assetHash: 'original', role: 'img:/main:' };
+		const copy = [ { ...photo, assetHash: 'rendition-600' }, { ...thumbnail, role: 'img:/figure:/main:' } ];
+		expect( matchRenderedImages( [ photo, thumbnail ], copy ).map( pair => pair.candidate ) ).toEqual( expect.arrayContaining( copy ) );
+		expect( ambiguousRenderedImages( [ photo, thumbnail ], copy ) ).toEqual( [] );
+		expect( checkImageGeometry( observation( { images: [ photo, thumbnail ] } ), observation( { images: copy } ) ).failures ).toBeUndefined();
+	} );
+
+	it.each( [ 'assetHash', 'contentHash', 'key' ] as const )( 'pairs repeated %s identities by document order without surplus copies', identity => {
 		const source = [ 249, 256, 256 ].map( ( size, index ) => ( {
 			...image( identity === 'key' ? 'tile' : `source-${ index }`, 0, index * 400, size, size ),
 			[ identity ]: 'tile',
@@ -98,6 +107,17 @@ describe( 'checkImageGeometry', () => {
 				expect( score.pass, test.name ).toBe( true );
 			}
 		}
+	} );
+
+	const thumbnail = image( 'image', 457, 2755, 128, 128 );
+	it.each( [
+		{ name: 'prefers the matching thumbnail over a hero', copy: [ image( 'image', 0, 0, 1440, 420 ), { ...thumbnail } ], failure: undefined },
+		{ name: 'leaves equally sized candidates unproven', copy: [ { ...thumbnail, y: 100 }, { ...thumbnail } ], failure: 'image correspondence unproven' },
+		{ name: 'leaves unrelated sizes unproven', copy: [ image( 'image', 0, 0, 1440, 420 ), image( 'image', 0, 420, 256, 256 ) ], failure: 'image correspondence unproven' },
+	] )( '$name when a folded basename has surplus copy images', ( { copy, failure } ) => {
+		const result = checkImageGeometry( observation( { images: [ thumbnail ] } ), observation( { images: copy } ) );
+		if ( failure ) expect( result.failures?.[ 0 ] ).toContain( failure );
+		else expect( result ).toEqual( {} );
 	} );
 
 	it( 'allows small browser rounding drift', () => {
@@ -194,6 +214,28 @@ describe( 'checkTypography', () => {
 				observation( { typography: candidate } )
 			)
 		).toEqual( {} );
+	} );
+
+	describe( 'a label and its asterisk that are one run in the copy', () => {
+		const label = text( { key: 'Amount', fontSize: 14, lineHeight: 20, advance: 53.69, top: 599, left: 40 } );
+		const source = [ label, text( { ...label, key: '*', advance: 6.22, left: 98 } ) ];
+		const whole = text( { ...label, key: 'Amount *', advance: 63.55 } );
+		it.each( [
+			[ 'the same text', whole, undefined ],
+			[ 'another size', { ...whole, fontSize: 18 }, 'size 18px !== 14px' ],
+			[ 'a wide gap', { ...whole, advance: 90 }, 'advance' ],
+			[ 'other text', { ...whole, key: 'Amount (required)' }, 'typography coverage 0 of 2' ],
+			[ 'the asterisk lost', { ...label }, 'typography coverage 1 of 2' ],
+		] as Array< [ string, RenderedTextStyle, string | undefined ] > )( '%s', ( _label, copy, failure ) => {
+			const result = checkTypography( observation( { typography: source } ), observation( { typography: [ copy ] } ) );
+			if ( failure ) expect( result.failures?.join( ' ' ) ).toContain( failure );
+			else expect( result ).toEqual( {} );
+		} );
+
+		it( 'does not join runs of two lines', () => {
+			const lines = [ label, { ...source[ 1 ], top: 640 } ];
+			expect( checkTypography( observation( { typography: lines } ), observation( { typography: [ whole ] } ) ).failures?.[ 0 ] ).toContain( 'coverage 0 of 2' );
+		} );
 	} );
 
 	it( 'fails when too few source text runs can be matched', () => {

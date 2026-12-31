@@ -5,21 +5,30 @@ import { ensurePageHelpers } from '../../lib/browser-kit/page-helpers.js';
 // path: recognising a platform's CDN is exactly what an adapter is for.
 //
 import type { LiberationHooks } from '../page-actions.js';
+import { mountWixComments, wixBlogStatsLoaded } from './comments-mount.js';
+import { annotateWixCommentForm } from './comment-form.js';
 import { rewriteWixDerivedMedia } from './derived-media.js';
 import { resolveEventFormRedirect } from './event-forms.js';
 import { providerCreditRules } from '../../lib/source-cleanup.js';
 import type { Locator, Page } from 'playwright';
+import type { DroppedDialogRules } from '../../lib/screenshot/interaction-capture.js';
 import { canonicalizeWixCapturedHtml } from './instance-ids.js';
 import { wixDocumentSelection, wixAdditionalProfiles } from './document-selection.js';
 import { preserveWixCollections } from './collections.js';
 import { markMemberLoginControls, MEMBER_LOGIN_ATTRIBUTE, MEMBER_LOGIN_CLASS_PREFIX } from '../../lib/member-login.js';
-import { markEngagementStats, ENGAGEMENT_STATS_ATTRIBUTE, ENGAGEMENT_STATS_CLASS_PREFIX } from '../../lib/engagement-stats.js';
-import { portWixRuntimeEmbeds, WIX_AI_ASSISTANT_LAYER, WIX_CHAT_LAUNCHER_LAYER } from './embeds.js';
-import { portWixVideoPlayers, portWixBackgroundVideos } from './video.js';
-import { frameWixFillRenditions, normalizeWixImageGeometry, normalizeWixImageSources, ORIGINAL_SRC_ATTRIBUTE, restoreWixBlurredImageSources } from './image-geometry.js';
+import { emptyEngagementStats } from '../../lib/engagement-stats.js';
+import { portWixRuntimeEmbeds, WIX_AI_ASSISTANT_LAYER } from './embeds.js';
+import { WIX_CHAT_LAUNCHER_LAYER, WIX_CHAT_QUICK_ACTIONS, withoutWixChatControls } from './chat-controls.js';
+import { portWixVideoPlayers, portWixBackgroundVideos, portWixPlayableVideos } from './video.js';
+import { frameWixFillRenditions, loadWixPlaceholderImages, normalizeWixImageGeometry, normalizeWixImageSources, ORIGINAL_SRC_ATTRIBUTE, restoreWixBlurredImageSources, revealWixLoadedImages } from './image-geometry.js';
 import { normalizeWixGalleryStrips } from './gallery-strip-geometry.js';
 import { staticWixRepeaters } from './repeater-grid.js';
 import { annotateWixInteractionEvidence } from './interaction-evidence.js';
+import { waitForWixHydration } from './hydration.js';
+import { revealWixGalleryProducts } from './product-gallery.js';
+import { mountWixVideoPlayers } from './video-mount.js';
+import { WIX_LIKE_CONTROLS, withoutWixLikeControls } from './like-controls.js';
+import { annotateWixAuthorProfiles, wixMemberProfileCandidate, wixMemberProfileOmission } from './member-profiles.js';
 
 /**
  * The Wix Blog per-post counters (views, comments). The server document holds
@@ -28,6 +37,7 @@ import { annotateWixInteractionEvidence } from './interaction-evidence.js';
 export const WIX_ENGAGEMENT_STATS = {
 	provider: 'wix',
 	selector: '[data-hook="post-stats"]',
+	omitControlSelector: WIX_LIKE_CONTROLS,
 };
 
 /**
@@ -40,20 +50,21 @@ export const WIX_MEMBER_LOGIN = {
 	controls: '.wixui-login-social-bar [data-testid="handle-button"]',
 };
 
+/** The path a free `<user>.wixsite.com/<site>` serves its whole site under; undefined on a connected domain. */
+export function wixFreeSitePath( url: string ): string | undefined {
+	if ( ! URL.canParse( url ) ) return undefined;
+	const { hostname, pathname } = new URL( url );
+	const site = pathname.split( '/' ).filter( Boolean )[ 0 ];
+	return site && /(?:^|\.)wixsite\.com$/i.test( hostname ) ? `/${ site }` : undefined;
+}
+
 /**
  * Where the Wix members area lives for a captured route. A connected domain
  * serves it at `/account/`; a free `<user>.wixsite.com/<site>/` serves the
  * whole site under its first path segment, members area included.
  */
 export function wixMemberPaths( url: string ): string[] {
-	try {
-		const parsed = new URL( url );
-		const site = parsed.pathname.split( '/' ).filter( Boolean )[ 0 ];
-		if ( /(?:^|\.)wixsite\.com$/i.test( parsed.hostname ) && site ) return [ `/${ site }/account/` ];
-	} catch {
-		/* fall through to the connected-domain layout */
-	}
-	return [ '/account/' ];
+	return [ `${ wixFreeSitePath( url ) ?? '' }/account/` ];
 }
 
 /** Wix media ids look like `8e80e7_a1b2…`, stable across crops of one asset. */
@@ -248,6 +259,63 @@ function collectWixAnchorFragments( chromeSelector: string ): { fragments: strin
 		)
 	);
 	return { fragments: [ ...fragments ], needsRuntimeResolution };
+}
+
+/** A runtime fragment target `prepare` observed: the section it landed on and the landing offset it replays. */
+export interface WixAnchorTarget {
+	fragment: string;
+	sourceId: string;
+	margin: number;
+}
+
+/**
+ * In-page: the runtime fragment targets `prepare` left in this document. Only
+ * targets placed inside an identified section are reusable: which section a
+ * fragment lands on belongs to the document, while whether a trigger is
+ * clickable (and so every unresolved verdict) depends on the viewport.
+ */
+function readWixAnchorTargets(): WixAnchorTarget[] {
+	return [ ...document.querySelectorAll< HTMLElement >( 'span[data-blocks-engine-capture-anchor-target][data-blocks-engine-capture-anchor-source-id]' ) ].flatMap( ( marker ) => {
+		const fragment = marker.dataset.blocksEngineCaptureAnchorTarget ?? '';
+		const sourceId = marker.dataset.blocksEngineCaptureAnchorSourceId ?? '';
+		if ( ! fragment || marker.id !== fragment || ! sourceId || marker.parentElement?.id !== sourceId ) return [];
+		return [ { fragment, sourceId, margin: Number.parseFloat( marker.style.scrollMarginTop ) || 0 } ];
+	} );
+}
+
+/**
+ * In-page: place the fragment targets an already-prepared load of this
+ * document observed, where this load renders the same section and nothing
+ * else claims the fragment. Returns the fragments placed; the rest are left
+ * to runtime observation.
+ */
+function placeWixAnchorTargets( targets: WixAnchorTarget[] ): string[] {
+	const placed: string[] = [];
+	for ( const { fragment, sourceId, margin } of targets ) {
+		const claimed = [ ...document.querySelectorAll< HTMLElement >( '[id],a[name]' ) ].some(
+			( element ) => element.id === fragment || element.getAttribute( 'name' ) === fragment
+		);
+		const sections = [ ...document.querySelectorAll< HTMLElement >( '[id]' ) ].filter( ( element ) => element.id === sourceId );
+		if ( claimed || sections.length !== 1 || sections[ 0 ]!.getClientRects().length === 0 ) continue;
+		// The same marker runtime observation leaves (see `prepare`).
+		const marker = document.createElement( 'span' );
+		marker.id = fragment;
+		marker.dataset.blocksEngineCaptureAnchorTarget = fragment;
+		marker.dataset.blocksEngineCaptureAnchorSourceId = sourceId;
+		marker.setAttribute( 'aria-hidden', 'true' );
+		marker.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden;pointer-events:none';
+		if ( margin > 0 ) marker.style.scrollMarginTop = `${ margin }px`;
+		sections[ 0 ]!.prepend( marker );
+		placed.push( fragment );
+	}
+	return placed;
+}
+
+function wixAnchorTargets( value: unknown ): WixAnchorTarget[] {
+	const targets = ( value as { anchorTargets?: unknown } | undefined )?.anchorTargets;
+	if ( ! Array.isArray( targets ) ) return [];
+	return targets.filter( ( target ): target is WixAnchorTarget => typeof target?.fragment === 'string' &&
+		typeof target.sourceId === 'string' && typeof target.margin === 'number' && Number.isFinite( target.margin ) );
 }
 
 /**
@@ -446,6 +514,13 @@ export async function collectWixSlideshowSlides( page: Page ): Promise< void > {
 /**
  * Open a collapsed menu through its visible disclosure with trusted input,
  * and wait until one of its links renders. Returns whether it opened.
+ *
+ * The links may render inside the navigation that holds the hidden link, or
+ * in a dialog the opener pops up with its own copy of the menu (Wix's phone
+ * hamburger: `aria-haspopup="dialog"`, no `aria-controls`, while the hidden
+ * desktop navbar stays collapsed). A dialog that only becomes visible after
+ * the click is that popup, so it is marked as the menu region too; waiting
+ * on the navigation alone would pay the whole bound for a menu that opened.
  */
 async function openCollapsedMenu( page: Page, linkIndex: number ): Promise< boolean > {
 	const buttonIndex = await page.evaluate( ( linkIndex ) => {
@@ -493,6 +568,11 @@ async function openCollapsedMenu( page: Page, linkIndex: number ): Promise< bool
 			.map( ( id ) => document.getElementById( id ) );
 		const region = controls.find( ( target ) => target?.contains( link ) ) ?? navigation;
 		region.setAttribute( 'data-blocks-engine-capture-anchor-menu', '' );
+		// Dialogs already open before the click are not the opener's popup.
+		( window as unknown as { __dlaOpenDialogs?: Set< Element > } ).__dlaOpenDialogs = new Set(
+			[ ...document.querySelectorAll< HTMLElement >( '[role="dialog"]' ) ]
+				.filter( ( dialog ) => window.__dlaPage.visible( dialog, { display: false, opacity: 'not-zero-string' } ) )
+		);
 		return buttons.indexOf( button );
 	}, linkIndex );
 	if ( buttonIndex >= 0 ) {
@@ -502,14 +582,22 @@ async function openCollapsedMenu( page: Page, linkIndex: number ): Promise< bool
 				await candidate.click( { timeout: WIX_ANCHOR_SCROLL_MAX_MILLISECONDS } );
 			}
 			await page.waitForFunction(
-				() => [ ...document.querySelectorAll< HTMLElement >( '[data-blocks-engine-capture-anchor-menu] a' ) ].some(
-					link => window.__dlaPage.visible( link, { display: false, opacity: 'not-zero-string' } )
-				),
+				() => {
+					const shown = ( element: Element ) => window.__dlaPage.visible( element, { display: false, opacity: 'not-zero-string' } );
+					const before = ( window as unknown as { __dlaOpenDialogs?: Set< Element > } ).__dlaOpenDialogs;
+					for ( const dialog of document.querySelectorAll( '[role="dialog"]' ) ) {
+						if ( before?.has( dialog ) || ! shown( dialog ) || ! [ ...dialog.querySelectorAll( 'a' ) ].some( shown ) ) continue;
+						dialog.setAttribute( 'data-blocks-engine-capture-anchor-menu', '' );
+					}
+					return [ ...document.querySelectorAll( '[data-blocks-engine-capture-anchor-menu] a' ) ].some( shown );
+				},
 				undefined,
 				{ timeout: WIX_ANCHOR_SCROLL_MAX_MILLISECONDS }
 			);
+			await page.evaluate( () => delete ( window as unknown as { __dlaOpenDialogs?: unknown } ).__dlaOpenDialogs );
 			return true;
 		} catch {
+			await page.evaluate( () => delete ( window as unknown as { __dlaOpenDialogs?: unknown } ).__dlaOpenDialogs ).catch( () => undefined );
 			await closeOpenedMenu( page );
 			return false;
 		}
@@ -535,12 +623,19 @@ export function snapshotInteractionAttributes(): void {
 		values.style = element.getAttribute( 'style' );
 		store.set( element, values );
 	}
-	( window as unknown as { __dlaInteractionAttributes?: typeof store } ).__dlaInteractionAttributes = store;
+	const state = window as unknown as { __dlaInteractionAttributes?: typeof store; __dlaInteractionStyles?: Map< Element, string > };
+	state.__dlaInteractionAttributes = store;
+	state.__dlaInteractionStyles = new Map( [ ...document.querySelectorAll( 'style' ) ].map( ( style ) => [ style, style.textContent ?? '' ] ) );
 }
 
 /**
  * Put back the interaction state attributes the capture's own clicks changed,
- * and drop the ones they added, so the page is captured at rest.
+ * and drop the ones they added, so the page is captured at rest. A rule the
+ * page wrote meanwhile for its dialogs alone (the opened menu's height) is
+ * dropped as well. Runtimes write it once, so it is handed to the interaction
+ * capture, which records it with the opened panel, as it does on a route whose
+ * menu stayed closed. Any other new rule stays: a
+ * component or dialog that loaded late brings its own.
  */
 export function restoreInteractionAttributes(): void {
 	const store = ( window as unknown as { __dlaInteractionAttributes?: Map< Element, Record< string, string | null > > } ).__dlaInteractionAttributes;
@@ -556,7 +651,32 @@ export function restoreInteractionAttributes(): void {
 			else element.setAttribute( name, value );
 		}
 	}
-	delete ( window as unknown as { __dlaInteractionAttributes?: unknown } ).__dlaInteractionAttributes;
+	const state = window as unknown as { __dlaInteractionAttributes?: unknown; __dlaInteractionStyles?: Map< Element, string > };
+	const dialogOnly = ( rule: CSSRule ) => {
+		if ( ! ( rule instanceof CSSStyleRule ) ) return false;
+		const matched = [ ...document.querySelectorAll( rule.selectorText ) ];
+		return matched.length > 0 && matched.every( ( element ) => store.has( element.closest( '[role="dialog"]' ) as Element ) );
+	};
+	const dropped: DroppedDialogRules[] = [];
+	for ( const style of document.querySelectorAll( 'style' ) ) {
+		const before = state.__dlaInteractionStyles?.get( style );
+		const text = style.textContent ?? '';
+		if ( text === before || text.trim() === '' || ! style.sheet ) continue;
+		const parsed = new CSSStyleSheet();
+		parsed.replaceSync( before ?? '' );
+		const known = new Set( [ ...parsed.cssRules ].map( ( rule ) => rule.cssText ) );
+		const rules = [ ...style.sheet.cssRules ];
+		const kept = rules.filter( ( rule ) => known.has( rule.cssText ) || ! dialogOnly( rule ) );
+		if ( kept.length === rules.length ) continue;
+		// The runtime may keep its style element, so it stays in the page, emptied.
+		style.textContent = before !== undefined && kept.length === known.size && kept.every( ( rule ) => known.has( rule.cssText ) )
+			? before
+			: kept.map( ( rule ) => rule.cssText ).join( '\n' );
+		dropped.push( { style, resting: style.textContent, opened: text, rules: rules.filter( ( rule ) => ! kept.includes( rule ) ).map( ( rule ) => rule.cssText ) } );
+	}
+	if ( dropped.length ) ( window as unknown as { __dlaDroppedDialogRules?: DroppedDialogRules[] } ).__dlaDroppedDialogRules = dropped;
+	delete state.__dlaInteractionAttributes;
+	delete state.__dlaInteractionStyles;
 }
 
 /** Close a menu opened for anchor observation, so the capture records the closed page. */
@@ -712,7 +832,7 @@ export const WIX_PROBE_EXCLUSIONS = [
 	},
 	{
 		id: 'wix-blog-engagement',
-		selector: '[data-hook="post-main-actions__stats"], button:has([data-hook="like-button"])',
+		selector: `[data-hook="post-main-actions__stats"], ${ WIX_LIKE_CONTROLS }`,
 		reason: 'Wix Blog post engagement actions are platform runtime',
 	},
 ] as const;
@@ -736,20 +856,24 @@ function withoutWixMenuA11yIndication( html: string ): string {
 }
 
 /**
- * Wix Blog like counts: the count beside a like button's heart and the count
- * sentence its live label leads with ("1 j'aime. Vous n'aimez plus ce post").
- * The number is the platform's per-post state, and no destination can carry
- * it (Jetpack Likes are per-user records and have no settable count). A
- * template-derived post would also show its representative's count. Every
- * like button therefore rests as a zero-like post renders it: no count span
- * and a label without the count sentence.
+ * Wix takes the controls of an off-screen slide out of the tab order and keeps
+ * their own `tabindex` in `data-restore-tabindex` ("null" when they had none)
+ * until the slide returns. Which slide rests on screen is live-session state,
+ * and a copy has no script to put the value back, so every control rests with
+ * its own.
  */
-const WIX_LIKE_COUNT = /<span\b[^>]*\sclass="[^"]*\blike-button-with-count__like-count\b[^"]*"[^>]*>[^<]*<\/span>/gi;
-const WIX_LIKE_LABEL = /(<span\b(?=[^>]*\sid="[^"]*-like-button-)(?=[^>]*\saria-live=)[^>]*>)\s*\d[\d.,\s\u00a0\u202f]*[^<.]*\.\s*([^<]*<\/span>)/gi;
+const START_TAG = /<[a-z][\w-]*(?:\s+[^\s"'<>=]+(?:="[^"]*")?)+\s*\/?>/gi;
 
-export function withoutWixLikeCounts( html: string ): string {
-	if ( ! html.includes( 'like-button' ) ) return html;
-	return html.replace( WIX_LIKE_COUNT, '' ).replace( WIX_LIKE_LABEL, '$1$2' );
+export function withRestoredTabindex( html: string ): string {
+	if ( ! html.includes( 'data-restore-tabindex' ) ) return html;
+	return html.replace( START_TAG, ( tag ) => {
+		const own = /\sdata-restore-tabindex="([^"]*)"/i.exec( tag )?.[ 1 ];
+		if ( own === undefined ) return tag;
+		const rest = tag.replace( /\sdata-restore-tabindex="[^"]*"/i, '' );
+		return /^-?\d+$/.test( own )
+			? rest.replace( /(\stabindex=")[^"]*"/i, `$1${ own }"` )
+			: rest.replace( /\stabindex="[^"]*"/i, '' );
+	} );
 }
 
 /**
@@ -785,6 +909,8 @@ export function installWixGallerySlideshow( { compId, markup, stylesheet }: { co
 }
 
 export const capture: LiberationHooks = {
+	routeOmission: { candidate: wixMemberProfileCandidate, inspect: wixMemberProfileOmission },
+	isEmbeddedDocument: url => /^https?:$/.test( url.protocol ) && url.hostname.endsWith( '.filesusr.com' ) && url.pathname.startsWith( '/html/' ),
 	initScript: async ( page ) => {
 		await page.addInitScript( () => {
 			document.addEventListener( 'DOMContentLoaded', () => {
@@ -803,14 +929,18 @@ export const capture: LiberationHooks = {
 	],
 	documentSelection: wixDocumentSelection,
 	additionalProfiles: wixAdditionalProfiles,
-	referenceWidths: [ 390, 768, 1440 ],
+	// A desktop window can be any width. No phone shows its document at 1440px,
+	// and no tablet shows its own at 390px.
+	referenceWidths: { desktop: [ 390, 768, 1440 ], tablet: [ 768, 1440 ], mobile: [ 390, 768 ] },
   resolveClientRedirect: resolveEventFormRedirect,
   rewriteDerivedMedia: rewriteWixDerivedMedia,
   canonicalizeHtml: ( html, document ) => {
-		const cleaned = withoutWixLikeCounts( withoutWixMenuA11yIndication( html ) );
+		const controlsOmitted = withoutWixChatControls( withoutWixLikeControls( withoutWixMenuA11yIndication( html ) ) );
+		const cleaned = withRestoredTabindex( controlsOmitted );
 		// Background crops become the original's whole frame (see image-geometry.ts).
-		const restored = frameWixFillRenditions( restoreWixBlurredImageSources( preserveWixCollections( cleaned ) ) );
-		return annotateWixInteractionEvidence( canonicalizeWixCapturedHtml( restored, document ) );
+		const restored = frameWixFillRenditions( revealWixLoadedImages( restoreWixBlurredImageSources( preserveWixCollections( cleaned ) ) ) );
+		const canonical = annotateWixInteractionEvidence( canonicalizeWixCapturedHtml( restored, document ) );
+		return annotateWixAuthorProfiles( annotateWixCommentForm( canonical ) );
 	},
   cleanupRules: [
     // Wix publishes the measured height of its own banner into these, and its
@@ -819,6 +949,12 @@ export const capture: LiberationHooks = {
     { id: 'wix-free-banner', category: 'source-attribution', selector: '#WIX_ADS',
       reclaimVariables: ['--wix-ads-height', '--wix-ads-top-height', '--sticky-offset'] },
     ...providerCreditRules('wix', ['wix.com'], 'Wix'),
+    // Wix's own invitation to open the site in its mobile app: a fixed bar over
+    // the header on phones, or a drawer inside a full-screen click catcher. The
+    // script inserts it after load and hides the bar again 18 seconds later, so
+    // whether a view shows it depends on when the view is recorded.
+    { id: 'wix-app-banner', category: 'advertisement',
+      selector: '#drawerBackdrop:has(> [data-hook="wix-app-banner"]), [data-hook="wix-app-banner"]' },
     // Wix Members login. It only works against Wix's own member accounts, so a
     // copy can only ship it as a dead form. On a members-only page the runtime
     // replaces the whole site container with it behind a blocking layer: that
@@ -833,6 +969,9 @@ export const capture: LiberationHooks = {
     { id: 'wix-captcha', category: 'provider-service', selector: '.wixui-captcha' },
     { id: 'wix-ai-assistant', category: 'provider-service', selector: WIX_AI_ASSISTANT_LAYER },
     { id: 'wix-chat-launcher', category: 'provider-service', selector: WIX_CHAT_LAUNCHER_LAYER },
+    // Unlike likes, these rows leave no spacer. Source cleanup also catches
+    // rows the viewer mounts only when the quick-action menu opens.
+    { id: 'wix-chat-quick-action', category: 'provider-service', selector: WIX_CHAT_QUICK_ACTIONS },
     // Wix mirrors its response headers into <meta http-equiv="X-Wix-…">: the
     // owner's metaSiteId, the app instance id and the published revision. They
     // are Wix account identifiers, not page metadata, and a copy would publish
@@ -847,8 +986,16 @@ export const capture: LiberationHooks = {
 	 * that runtime is stripped. Observe where the live page settles for each
 	 * fragment and leave a real target behind.
 	 */
+	engagementStats: WIX_ENGAGEMENT_STATS,
+
 	prepare: async ( page, ctx ) => {
 		await ensurePageHelpers(page);
+		// Everything below reads or marks elements hydration may replace.
+		if ( await waitForWixHydration( page ) === 'pending' ) {
+			process.stderr.write( `[wix] ${ ctx.url } (${ ctx.viewport }): not hydrated within the wait\n` );
+			// Text and links the runtime adds are missing until then.
+			ctx.unfinished?.( 'Wix page' );
+		}
 		// Keep the runtime-owned overflow control and resting link visibility.
 		// Generic interaction capture observes its panel after baseline artifacts
 		// are complete and portable dialog wiring replays that observed state.
@@ -862,6 +1009,15 @@ export const capture: LiberationHooks = {
 			// resolve to authored targets skips it: the sweep would only redo
 			// the visit the capture's lazy-load already made.
 			await page.evaluate( wixScrollSweep, true ).catch( () => undefined );
+			// The sweep also plays the scroll-triggered entrances, so the
+			// document observation reads has visited its layout whether or not
+			// fragment targets below are reused.
+			// Another load of this document already observed where its runtime
+			// lands each fragment: place those targets where this load renders
+			// the same section, so only fragments it cannot confirm pay a
+			// runtime click and a landing wait.
+			const reusable = wixAnchorTargets( ctx.preparation );
+			if ( reusable.length ) await page.evaluate( placeWixAnchorTargets, reusable );
 			// The sweep can lazy-load sections that carry more anchor links.
 			collected = await page.evaluate( collectWixAnchorFragments, WIX_CAPTURE_CHROME_SELECTOR );
 		}
@@ -879,6 +1035,24 @@ export const capture: LiberationHooks = {
 			window.scrollTo( originalScroll.x, originalScroll.y );
 			root.style.scrollBehavior = scrollBehavior;
 		}, originalScroll );
+		const images = await loadWixPlaceholderImages( page );
+		const comments = await mountWixComments( page );
+		if ( comments === 'pending' ) {
+			process.stderr.write( `[wix] ${ ctx.url } (${ ctx.viewport }): comments widget not mounted within the wait\n` );
+			ctx.unfinished?.( 'Wix Blog comments' );
+		}
+		if ( ! await wixBlogStatsLoaded( page ) ) ctx.unfinished?.( 'Wix Blog reactions' );
+		const products = await revealWixGalleryProducts( page );
+		if ( products === 'pending' ) {
+			process.stderr.write( `[wix] ${ ctx.url } (${ ctx.viewport }): store gallery not shown within the wait\n` );
+			ctx.unfinished?.( 'Wix Stores gallery' );
+		}
+		const players = await mountWixVideoPlayers( page );
+		if ( players === 'pending' ) {
+			process.stderr.write( `[wix] ${ ctx.url } (${ ctx.viewport }): video player not built within the wait\n` );
+			ctx.unfinished?.( 'Wix video player' );
+		}
+		if ( images || comments !== 'none' || products !== 'none' || players !== 'none' ) await restoreScroll();
 		for ( const [ index, fragment ] of fragments.entries() ) {
 			// Opening a runtime menu may have replaced every previously marked link.
 			await page.evaluate( collectWixAnchorFragments, WIX_CAPTURE_CHROME_SELECTOR );
@@ -970,6 +1144,20 @@ export const capture: LiberationHooks = {
 				await page.evaluate( collectWixAnchorFragments, WIX_CAPTURE_CHROME_SELECTOR );
 				const escaped = await page.evaluate( ( fragment ) => window.__dlaPage.cssEscape( fragment ), fragment );
 				link = page.locator( `[data-blocks-engine-capture-anchor-menu] a[data-blocks-engine-capture-anchor-fragment="${ escaped }"]` ).filter( { visible: true } ).first();
+				// The opened menu has rendered its links: one without this
+				// destination has no trigger, and waiting on it would only pay
+				// the click bound.
+				if ( ! ( await link.count() ) ) {
+					await closeOpenedMenu( page );
+					await page.evaluate( ( fragment ) => {
+						for ( const anchor of document.querySelectorAll< HTMLAnchorElement >(
+							`a[data-blocks-engine-capture-anchor-fragment="${ window.__dlaPage.cssEscape( fragment ) }"]`
+						) ) {
+							anchor.dataset.blocksEngineCaptureAnchorUnresolved = 'no rendered fragment trigger';
+						}
+					}, fragment );
+					continue;
+				}
 			} else if ( trigger.menu ) {
 				await page.evaluate( ( fragment ) => {
 					for ( const anchor of document.querySelectorAll< HTMLAnchorElement >(
@@ -1030,13 +1218,24 @@ export const capture: LiberationHooks = {
 					return 'no-movement' as const;
 				}
 
+				// A section in pinned chrome is wherever the page is scrolled to, so it
+				// would match every landing exactly. A sticky section of the page itself
+				// can still be one.
+				const isPinned = ( element: HTMLElement ) => {
+					const inHeader = element.closest( 'header,[role="banner"]' ) !== null;
+					for ( let node: Element | null = element; node; node = node.parentElement ) {
+						const position = getComputedStyle( node ).position;
+						if ( position === 'fixed' || ( inHeader && position === 'sticky' ) ) return true;
+					}
+					return false;
+				};
 				const targetTop = scrollY;
 				const candidates = [
 					...document.querySelectorAll< HTMLElement >(
 						'section,article,main,footer,[role="region"],[role="contentinfo"],[data-testid="section-container"]'
 					),
 				]
-					.filter( ( element ) => element.getClientRects().length > 0 )
+					.filter( ( element ) => element.getClientRects().length > 0 && ! isPinned( element ) )
 					.map( ( element ) => ( {
 						element,
 						top: element.getBoundingClientRect().top + scrollY,
@@ -1190,6 +1389,9 @@ export const capture: LiberationHooks = {
 		}
 	},
 
+	/** The runtime fragment targets `prepare` observed, for the next load of this document to confirm instead of re-observing. */
+	readPreparation: async ( page ) => ( { anchorTargets: await page.evaluate( readWixAnchorTargets ) } ),
+
 	/**
 	 * Image boxes the runtime sizes to their container are declared on the
 	 * host, so the copy carries that relationship and the sweep skips them
@@ -1201,8 +1403,7 @@ export const capture: LiberationHooks = {
 	},
 
 	/**
-	 * Fluid learning resizes the page after prepare. Collect slideshows on the
-	 * DOM that is about to be frozen so a late-hydrated widget is not lost.
+	 * Collect hydrated slideshows on the settled DOM before responsive probes.
 	 */
 	beforeSerialize: async ( page, ctx ) => {
 		// Card lists placed by a resize script become a static grid before the
@@ -1212,6 +1413,7 @@ export const capture: LiberationHooks = {
 		// A slide is snapshotted as soon as it mounts, often still on its
 		// blurred placeholder, so its declared source is supplied again here.
 		await normalizeWixImageSources( page ).catch( () => 0 );
+		await normalizeWixImageGeometry( page ).catch( () => 0 );
 		// Maps and App Market widgets only work inside Wix's viewer (see embeds.ts).
 		await portWixRuntimeEmbeds( page ).catch( () => undefined );
 		// The video player is a runtime widget too: it becomes a standard
@@ -1221,6 +1423,9 @@ export const capture: LiberationHooks = {
 		// `<video>`'s rendition is re-pointed at one a portable website can
 		// carry (see video.ts).
 		await portWixBackgroundVideos( page ).catch( () => 0 );
+		// The Playable player publishes no rendition list; a file too large to
+		// export steps down to a quality that is not (see video.ts).
+		await portWixPlayableVideos( page ).catch( () => 0 );
 		// Revealing a slideshow scrolls, so the chrome is settled after it.
 		await settleScrollReactiveChrome( page );
 		// Horizontal gallery strips re-lay out too late for the sweep to learn
@@ -1231,11 +1436,9 @@ export const capture: LiberationHooks = {
 		// for the destination to point at its own login (see member-login.ts).
 		// Last of all, so a scroll-driven rerender cannot drop the marker
 		// before the freeze.
-		// Post counters are the destination's feature, not content (see
-		// engagement-stats.ts); emptied last, after any scroll-driven rerender.
-		await page.evaluate( markEngagementStats, {
-			...WIX_ENGAGEMENT_STATS, attribute: ENGAGEMENT_STATS_ATTRIBUTE, classPrefix: ENGAGEMENT_STATS_CLASS_PREFIX,
-		} ).catch( () => 0 );
+		// Clear post counters and omit source-account like buttons after any
+		// scroll-driven rerender. The frozen reference does the same cleanup.
+		await emptyEngagementStats( page, WIX_ENGAGEMENT_STATS );
 		await page.evaluate( markMemberLoginControls, {
 			...WIX_MEMBER_LOGIN, memberPaths: wixMemberPaths( ctx.url ),
 			attribute: MEMBER_LOGIN_ATTRIBUTE, classPrefix: MEMBER_LOGIN_CLASS_PREFIX,

@@ -57,17 +57,36 @@ After originals, capture acquires smaller srcset/CDN-width alternatives through
 that same acquisition path, within the acquisition deadline. It starts at the
 nearest width above serialized rendered geometry (otherwise the smallest width),
 then tries smaller widths. Aliased media stubs never stand in for rendition bytes.
-Export reserves coverage before resolution and may select these alternatives
-instead of blanking an over-budget family. A raster original above the portable
+When the budget cannot hold every selected file, export reserves one rendition
+per crop (aspect ratio) that pages reference in each family before it spends
+bytes on resolution, and may select these alternatives instead of blanking a
+picture. A referenced crop that still does not fit becomes the transparent
+placeholder and is listed in `unresolvedMedia`, even when another crop of its
+family is exported. A raster original above the portable
 dimension ceiling (2048px) still exports as real media when its family has no
 smaller rendition and its verified bytes fit the byte cap: a placeholder would
 erase a picture the source shows, and WordPress scales oversized originals on
-upload. Non-images keep the dimension limit. SVGs (`image/svg+xml`) are exempt
-from it, because a vector's declared size is a layout hint rather than a decode
+upload. Non-images keep the dimension limit. Verified non-image resources
+(video, fonts, documents) are not held to the raster per-file byte ceilings
+(5 MiB, 8 MiB for responsive families): they have no decode cost, and an
+excluded one would keep its source URL and hotlink the source host. The
+per-file export limit (`maxFileBytes`) and the aggregate budget still bound
+them. SVGs (`image/svg+xml`) are exempt from the dimension limit,
+because a vector's declared size is a layout hint rather than a decode
 cost; the byte limits still apply to them. The receipt's `original`
 describes whichever verified bytes were actually published, including its
 rendition URL and digest, not the full-size file it replaced. Budget blanks are
 counted in `portableMedia.blanked_count`, not `retained_external_count`.
+An image whose download failed, with no exported file in its media family, keeps
+its source URL in `src` and `srcset`. It is listed in `unresolvedMedia` and counted in
+`portableMedia.retained_external_count`, and `compare` reports its host as a
+`remote-asset` finding. An image the source answers with HTTP 404 or 410 is broken
+on the source too. The same applies when the resource capture records HTTP 403 for
+all known renditions and none were retrieved. These failures stay in `unresolvedMedia`,
+but the copy uses an undecodable inline image to preserve broken-image rendering
+without making a network request. A 403 from the media downloader alone is not
+sufficient. Images dropped by an export limit or missing from disk become
+the transparent placeholder, which keeps their declared size.
 Chromium decodes identified PNG, JPEG, GIF, WebP, AVIF and SVG bytes offline to
 verify dimensions and transparency (10 seconds, 40 million pixels maximum).
 Non-images use binary signatures rather than response headers or extensions:
@@ -86,7 +105,14 @@ remain in `website/source-findings.json` for downstream consumers.
 
 The capture receipt's exported `assets` retain `sourceUrl` for existing consumers
 and carry `source_url`, `source_urls`, `references`, `original`, `kind` and
-`destination_owner`. All aliases resolve to the same exported file.
+`destination_owner`. All aliases resolve to the same exported file. Within one
+srcset, candidates the source named by distinct URLs that localize to one file
+keep distinct URLs (`/media/logo.png?srcset=480w`, same file): Chromium picks the
+densest candidate it already holds, so one shared URL would select the largest
+descriptor and resize an intrinsically sized image (#2640). In a srcset mixing
+own renditions with aliases, a shared file narrower than every descriptor naming
+it (a server's no-upscale cap) keeps those source descriptors instead of one
+intrinsic-width entry.
 
 ## Fixtures
 

@@ -14,6 +14,8 @@ import { probeCanonicalRouteAliases, type CanonicalRouteAlias } from '../route-a
 import { routeInScope } from '../url/route-scope.js';
 import { decide, progressiveOrder, TEMPLATE_DECISION_TABLE, TEMPLATE_GROUPING_LIMITS, type TemplateGroupingLimits, type TemplateGroupsSelection, type UnfingerprintedReason } from './decisions.js';
 import { TEMPLATE_GROUPS_SCHEMA } from '../diagnostics/schemas.js';
+import type { ImageViews } from './image-views.js';
+import { isHtmlFragment, nonHtmlDocumentError } from '../screenshot/absent-document.js';
 
 /**
  * Template grouping (#784, slice 0).
@@ -33,7 +35,7 @@ import { TEMPLATE_GROUPS_SCHEMA } from '../diagnostics/schemas.js';
 export const TEMPLATE_GROUPS_FILE = 'template-groups.json';
 
 /** Version of the fingerprint rules below; bump when they change. */
-export const TEMPLATE_FINGERPRINT_VERSION = 4;
+export const TEMPLATE_FINGERPRINT_VERSION = 5;
 
 /** Elements that carry no template structure. */
 const SKIPPED_ELEMENTS = new Set( [ 'script', 'style', 'noscript', 'template', 'svg', 'link', 'meta', 'br', 'wbr' ] );
@@ -122,7 +124,7 @@ export interface TemplateDivergence {
 	pageStyles: string | null;
 	/** Hash of the sorted, resolved `<link rel=stylesheet>` URLs. */
 	stylesheets: string;
-	/** Hash of the sorted, resolved `<script src>` URLs after adapter normalization, if declared. */
+	/** Hash of the sorted, resolved `<script src>` URLs after adapter normalization, if declared, with JWT query values left out. */
 	scripts: string;
 	/** The page has an executable inline `<script>`. */
 	inlineScripts: boolean;
@@ -156,6 +158,16 @@ const isElement = ( node: AnyNode ): node is Element => node.type === 'tag' || n
 const isContentContainer = ( element: Element ): boolean => element.name === 'article' || element.attribs.id === 'comments' ||
 	element.attribs.itemprop === 'articleBody' || ( element.attribs.class ?? '' ).split( /\s+/ ).some( token => CONTENT_CONTAINER_CLASS.test( token ) );
 
+/**
+ * Modernizr's feature-test residue: `<div id="modernizr…">` holding
+ * `<style id="smodernizr…">`. Some builds leave it in the DOM on some loads
+ * only, so a light render carries it or not by timing; no server document
+ * does. It is never template evidence.
+ */
+const isFeatureTestStyle = ( element: Element ): boolean => element.name === 'style' && /^smodernizr/.test( element.attribs.id ?? '' );
+export const isFeatureTestResidue = ( element: Element ): boolean => isFeatureTestStyle( element ) ||
+	( /^modernizr/.test( element.attribs.id ?? '' ) && element.children.some( child => isElement( child ) && isFeatureTestStyle( child ) ) );
+
 const PROSE_SKELETON = digest( '~prose' );
 
 /** `tag.stable.classes[role=…]`: an element's template identity, shared by grouping and member slot derivation. */
@@ -176,33 +188,80 @@ function skeletonHash( element: Element, depth: number, runtimeStateClasses?: re
 	if ( depth >= MAX_SKELETON_DEPTH || isContentContainer( element ) ) return digest( self );
 	const children = new Set< string >();
 	for ( const child of element.children ) {
-		if ( isElement( child ) && ! SKIPPED_ELEMENTS.has( child.name ) && ! INLINE_ELEMENTS.has( child.name ) ) children.add( skeletonHash( child, depth + 1, runtimeStateClasses ) );
+		if ( isElement( child ) && ! SKIPPED_ELEMENTS.has( child.name ) && ! INLINE_ELEMENTS.has( child.name ) && ! isFeatureTestResidue( child ) ) children.add( skeletonHash( child, depth + 1, runtimeStateClasses ) );
 	}
 	return digest( children.size ? `${ self }(${ [ ...children ].sort().join( ',' ) })` : self );
 }
 
-function resolvedSet( values: Array< string | undefined >, baseUrl: string, normalize?: ( url: string ) => string ): string {
-	const resolved = new Set< string >();
-	for ( const value of values ) {
-		if ( ! value?.trim() ) continue;
-		let url = value.trim();
-		try {
-			url = new URL( url, baseUrl ).href;
-		} catch {
-			// Preserve unresolved dependencies as evidence too.
-		}
-		resolved.add( normalize ? normalize( url ) : url );
+/** `value` resolved against `baseUrl`; an unresolvable dependency stays as written, as evidence too. */
+function resolvedUrl( value: string, baseUrl: string ): string {
+	try {
+		return new URL( value.trim(), baseUrl ).href;
+	} catch {
+		return value.trim();
 	}
-	return digest( [ ...resolved ].sort().join( '\n' ) );
+}
+
+const digestSet = ( values: Iterable< string > ): string => digest( [ ...new Set( values ) ].sort().join( '\n' ) );
+
+/** Dependencies resolve against an authored `<base href>`: under `<base href="/">`, `href="site.css"` names one file on every route depth. */
+function dependencyBaseUrl( $: cheerio.CheerioAPI, documentUrl: string ): string {
+	try {
+		return new URL( $( 'base[href]' ).first().attr( 'href' ) ?? documentUrl, documentUrl ).href;
+	} catch {
+		return documentUrl;
+	}
+}
+
+/** A signed JWT by shape alone: three base64url segments whose first two decode to a JSON header naming its `alg` and a JSON claims object. */
+function isJwt( value: string ): boolean {
+	if ( ! /^[\w-]+\.[\w-]+\.[\w-]*$/.test( value ) ) return false;
+	try {
+		const [ header, claims ] = value.split( '.', 2 ).map( segment => JSON.parse( Buffer.from( segment, 'base64url' ).toString( 'utf8' ) ) );
+		return typeof header?.alg === 'string' && typeof claims === 'object' && claims !== null;
+	} catch {
+		return false;
+	}
+}
+
+/** One external script of a document, as template evidence. */
+export interface ScriptDependency {
+	/** Resolved, adapter-normalized URL with every JWT query value replaced by a placeholder. */
+	identity: string;
+	/** The JWT values themselves, in query order: this page load's, never template evidence. */
+	tokens: string[];
+}
+
+/**
+ * A document's external scripts, in document order. A source can issue a JWT
+ * per page load and put it in a script URL (#2712), so two loads of one
+ * template never share that value. Host, path, every other parameter and the
+ * token parameter's own name and presence still identify the script.
+ */
+export function scriptDependencies( $: cheerio.CheerioAPI, documentUrl: string, normalization?: TemplateStyleNormalization ): ScriptDependency[] {
+	const baseUrl = dependencyBaseUrl( $, documentUrl );
+	return $( 'script[src]' ).toArray().flatMap( element => {
+		const src = $( element ).attr( 'src' );
+		if ( ! src?.trim() ) return [];
+		const resolved = resolvedUrl( src, baseUrl );
+		const url = normalization?.scriptUrl ? normalization.scriptUrl( resolved ) : resolved;
+		const tokens: string[] = [];
+		const identity = url.replace( /\?[^#]*/, query => query.replace( /=([^&]*)/g, ( parameter, value: string ) => {
+			if ( ! isJwt( value ) ) return parameter;
+			tokens.push( value );
+			return '=<jwt>';
+		} ) );
+		return [ { identity, tokens } ];
+	} );
 }
 
 /**
  * One server document's inline `<style>` blocks, as attributes and text, in
- * document order.
+ * document order, without feature-test residue.
  */
 export function styleBlocks( $: cheerio.CheerioAPI ): TemplateStyleBlock[] {
 	return $( 'style' ).toArray().flatMap( element => {
-		if ( ! isElement( element ) ) return [];
+		if ( ! isElement( element ) || isFeatureTestStyle( element ) ) return [];
 		return [ { id: element.attribs.id ?? null, attributes: { ...element.attribs }, text: $( element ).text() } ];
 	} );
 }
@@ -220,10 +279,7 @@ function pageStyleText( styles: readonly TemplateStyleBlock[], normalization?: T
 /** Fingerprint one server HTML document. Pure and deterministic. */
 export function templateFingerprint( html: string, documentUrl: string, normalization?: TemplateStyleNormalization, identity?: TemplateIdentity, runtimeStateClasses?: readonly RegExp[] ): TemplateFingerprint {
 	const $ = cheerio.load( html );
-	// Dependencies resolve against an authored `<base href>`: under `<base href="/">`,
-	// `href="site.css"` names one file on every route depth.
-	let baseUrl = documentUrl;
-	try { baseUrl = new URL( $( 'base[href]' ).first().attr( 'href' ) ?? documentUrl, documentUrl ).href; } catch { /* invalid base: the document URL */ }
+	const baseUrl = dependencyBaseUrl( $, documentUrl );
 	const body = $( 'body' ).get( 0 );
 	const declaredIdentity = identity?.( html, documentUrl );
 	const skeleton = declaredIdentity ? digest( `adapter:${ declaredIdentity }` ) : body ? skeletonHash( body, 0, runtimeStateClasses ) : digest( '' );
@@ -238,8 +294,8 @@ export function templateFingerprint( html: string, documentUrl: string, normaliz
 	const embeds = [ 'audio', 'canvas', 'embed', 'iframe', 'object', 'video' ].filter( tag => $( tag ).length > 0 );
 	const divergence: TemplateDivergence = {
 		pageStyles: styleText ? digest( styleText.replace( /\s+/g, ' ' ).trim() ) : null,
-		stylesheets: resolvedSet( $( 'link[rel~="stylesheet" i]' ).map( ( _index, element ) => $( element ).attr( 'href' ) ).get(), baseUrl ),
-		scripts: resolvedSet( $( 'script[src]' ).map( ( _index, element ) => $( element ).attr( 'src' ) ).get(), baseUrl, normalization?.scriptUrl?.bind( normalization ) ),
+		stylesheets: digestSet( $( 'link[rel~="stylesheet" i]' ).map( ( _index, element ) => $( element ).attr( 'href' ) ).get().filter( href => href.trim() ).map( href => resolvedUrl( href, baseUrl ) ) ),
+		scripts: digestSet( scriptDependencies( $, documentUrl, normalization ).map( script => script.identity ) ),
 		inlineScripts: $( 'script:not([src])' ).toArray().some( element => JAVASCRIPT_TYPES.has( ( element.attribs.type ?? '' ).trim().toLowerCase() ) && $( element ).text().trim() !== '' ),
 		forms: [ ...new Set( describe( 'form' ) ) ].sort(),
 		controls: [ ...new Set( controls ) ].sort(),
@@ -299,6 +355,8 @@ export interface TemplateGroupingInput {
 	urls: readonly string[];
 	routeScope?: SiteRouteScope;
 	limits?: Partial< TemplateGroupingLimits >;
+	/** Shared response byte usage when a caller divides one budget across batches. */
+	byteUsage?: { spent: number };
 	/** Platform-owned `<style>` aggregation for the divergence fingerprint. */
 	styleNormalization?: TemplateStyleNormalization;
 	templateIdentity?: TemplateIdentity;
@@ -308,6 +366,10 @@ export interface TemplateGroupingInput {
 	 * of the capture. Default: a governor of this pass alone.
 	 */
 	governors?: SourceRequestGovernors;
+	/** The site's entry page is a document, so a response that is only a fragment is no page (`isHtmlFragment`). */
+	entryIsDocument?: boolean;
+	/** Reads every fetched document and takes the routes it proves to be image views out of the groups. */
+	imageViews?: ImageViews;
 	/** Known routes against which frontier aliases can be excluded. */
 	canonicalAliasInventory?: readonly string[];
 }
@@ -327,9 +389,10 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 	const timer = setTimeout( () => deadline.abort(), limits.timeBudgetMs );
 	// Cancel queued admissions on throttle without aborting requests already on the wire.
 	const stop = new AbortController();
-	const admissionSignal = AbortSignal.any( [ deadline.signal, stop.signal ] );
 	const governor = input.governors?.forOrigin( input.sourceUrl, { concurrency: limits.concurrency } ) ?? new SourceRequestGovernor( new URL( input.sourceUrl ).origin, { concurrency: limits.concurrency } );
-	let bytes = 0;
+	const stopped = AbortSignal.any( [ stop.signal, governor.throttlePauseSignal ] );
+	const admissionSignal = AbortSignal.any( [ deadline.signal, stopped ] );
+	const byteUsage = input.byteUsage ?? { spent: 0 };
 	let throttleEvents = 0;
 	let completedFetches = 0;
 	let completedFingerprints = 0;
@@ -353,7 +416,7 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 
 	function fetchAdmission() {
 		return decide( TEMPLATE_DECISION_TABLE.grouping.routeFetch, {
-			stopped: stop.signal.aborted, deadlinePassed: deadline.signal.aborted, bytesSpent: bytes, maxTotalBytes: limits.maxTotalBytes,
+			stopped: stopped.aborted, deadlinePassed: deadline.signal.aborted, bytesSpent: byteUsage.spent, maxTotalBytes: limits.maxTotalBytes,
 			completedFetches, completedFingerprints, minFetchesBeforeYieldCheck: limits.minFetchesBeforeYieldCheck, minFingerprintShare: limits.minFingerprintShare,
 		} ).outcome;
 	}
@@ -379,17 +442,17 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 			} ) );
 		} catch ( error ) {
 			if ( error === lowYield ) return { reason: 'low_yield' };
-			const reason = decide( TEMPLATE_DECISION_TABLE.grouping.routeFetchError, { stoppedBeforeStart: ! started && stop.signal.aborted, deadlinePassed: deadline.signal.aborted, tooLarge: error instanceof BodyTooLargeError } ).outcome;
+			const reason = decide( TEMPLATE_DECISION_TABLE.grouping.routeFetchError, { stoppedBeforeStart: ! started && stopped.aborted, deadlinePassed: deadline.signal.aborted, tooLarge: error instanceof BodyTooLargeError } ).outcome;
 			if ( started && reason !== 'time_budget' ) completedFetches++;
 			return { reason };
 		}
 		completedFetches++;
 		if ( input.canonicalAliasInventory ) responses.set( url, response );
-		bytes += response.body.length;
+		byteUsage.spent += response.body.length;
 		const contentType = response.headers.get( 'content-type' ) ?? '';
 		// Keyed on the requested origin, so a scheme-only redirect is neither drift nor another template.
 		const documentUrl = onSiteOrigin( response.finalUrl, url )?.href ?? response.finalUrl;
-		const verdict = decide( TEMPLATE_DECISION_TABLE.grouping.routeResponse, { status: response.status, contentType, drifted: isRouteDrift( documentUrl, url ) } ).outcome;
+		const verdict = decide( TEMPLATE_DECISION_TABLE.grouping.routeResponse, { status: response.status, contentType, notDocument: nonHtmlDocumentError( contentType, response.body ) !== undefined, drifted: isRouteDrift( documentUrl, url ), fragment: !! input.entryIsDocument && isHtmlFragment( contentType, response.body ) } ).outcome;
 		if ( verdict !== 'fingerprint' ) return { reason: verdict, ...( verdict === 'http_status' ? { httpStatus: response.status } : {} ) };
 		try {
 			const charset = /charset\s*=\s*["']?([^;\s"']+)/i.exec( contentType )?.[ 1 ] ?? 'utf-8';
@@ -402,6 +465,7 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 			const html = decoder.decode( response.body );
 			const fingerprint = templateFingerprint( html, documentUrl, input.styleNormalization, input.templateIdentity, input.runtimeStateClasses );
 			completedFingerprints++;
+			input.imageViews?.observe( url, html );
 			return { fingerprint };
 		} catch {
 			return { reason: 'fetch_failed' };
@@ -421,6 +485,10 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 	const aliased = new Set( surviving.map( alias => alias.url ) );
 	urls.forEach( ( url, index ) => {
 		if ( aliased.has( url ) ) outcomes[ index ] = { reason: 'canonical_alias' };
+	} );
+	const views = new Set( input.imageViews?.prove( urls.filter( url => ! aliased.has( url ) ) ) );
+	urls.forEach( ( url, index ) => {
+		if ( views.has( url ) ) outcomes[ index ] = { reason: 'image_view' };
 	} );
 	const report = groupTemplates( input.sourceUrl, urls, outcomes, limits, throttleEvents );
 	if ( surviving.length ) report.canonicalAliases = surviving;
@@ -458,8 +526,9 @@ function groupTemplates( sourceUrl: string, urls: string[], outcomes: RouteOutco
 }
 
 /**
- * Extend existing multi-member groups; browser-window callers may also admit
- * new groups (including singletons that can gain a verifier in a later wave).
+ * Add late routes to the groups that match them, singletons included: a route
+ * sharing a captured singleton's template is a member of it, not an ungrouped
+ * page. Browser-window callers may also admit new groups.
  * The late pass retains its own coverage/limits evidence.
  * Capture contains any stage-level failure, as it does initial grouping.
  */
@@ -468,7 +537,7 @@ export async function extendTemplateGroups( report: TemplateGroupsReport, input:
 		...input,
 		canonicalAliasInventory: input.canonicalAliasInventory ?? [ report.sourceUrl, ...report.groups.flatMap( group => group.members ), ...report.unfingerprinted.map( row => row.url ) ],
 	}, dependencies );
-	const byKey = new Map( report.groups.filter( group => admitNewGroups || group.size >= 2 ).map( group => [ group.key, group ] ) );
+	const byKey = new Map( report.groups.map( group => [ group.key, group ] ) );
 	const grouped = new Set( report.groups.flatMap( group => group.members ) );
 	let joined = 0;
 	for ( const lateGroup of frontier.groups ) {

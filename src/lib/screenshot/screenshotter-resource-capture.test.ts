@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { devices } from 'playwright';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { connectBrowser } from '../browser-kit/index.js';
 import { __resetSourceSessionsForTests } from '../browser-kit/browser-kit.js';
@@ -66,6 +67,7 @@ function makePage( mobile: boolean, routedRequest?: object ) {
 			return { status: () => 200, text: async () => '<html><body></body></html>' };
 		} ),
 		url: () => currentUrl,
+		mainFrame: () => ( { childFrames: () => [] } ),
 		viewportSize: () => null,
 		content: vi
 			.fn()
@@ -79,6 +81,7 @@ function makePage( mobile: boolean, routedRequest?: object ) {
 		evaluate: vi.fn().mockImplementation( async ( callback: unknown ) => {
 			const source = String( callback );
 			if ( source.includes( 'glyphs.push' ) ) return [];
+			if ( source.includes( 'swap.still' ) ) return [];
 			if ( source.includes( 'ViewTimeline' ) ) return [];
 			// The serializer sweeps source cleanup in its own task, so match it first.
 			if ( source.includes( 'DOCTYPE' ) ) {
@@ -176,8 +179,7 @@ describe( 'screenshot resource capture', () => {
 				deviceScaleFactor: 3,
 				isMobile: true,
 				hasTouch: true,
-				userAgent:
-					'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.5 Mobile/15E148 Safari/604.1',
+				userAgent: devices[ 'iPhone 17' ].userAgent,
 			} );
 		} finally {
 			rmSync( outputDir, { recursive: true, force: true } );

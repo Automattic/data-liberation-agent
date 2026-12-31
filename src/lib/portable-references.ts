@@ -1,9 +1,10 @@
 import * as cheerio from 'cheerio';
 import { readDocument, releaseDocument, serializedDocument } from './parsed-documents.js';
 import { mapMetadataImages, metadataImageReferences } from './identity-resources.js';
-import { isInlineUrl } from './self-contain.js';
-import { isAudioLink, isDocumentDownloadLink, svgUseDocumentReferences } from './screenshot/resource-capture.js';
-import { isSrcsetShaped, rewriteCssUrlReferences, rewriteMediaReferences, rewriteSrcset, srcsetCandidates, srcsetReferences, stripImageSetCandidates } from './srcset.js';
+import { isInlineUrl, SOURCE_FAILED_CSS_URL } from './self-contain.js';
+import { isAudioLink, isDocumentDownloadLink, svgImageReferences, svgUseDocumentReferences } from './screenshot/resource-capture.js';
+import { cssUrlTokens, rewriteCssUrlReferences } from './css-url-escapes.js';
+import { isSrcsetShaped, rewriteMediaReferences, rewriteSrcset, srcsetCandidates, srcsetReferences, stripImageSetCandidates } from './srcset.js';
 import { URL_START_LOOKBEHIND, URL_TERMINATOR_LOOKAHEAD } from './streaming/media-url-rewrite.js';
 import { TRANSPARENT_IMAGE_DATA_URL } from './portable-assets.js';
 export interface PortableDependency {
@@ -97,6 +98,28 @@ export function preparePortableReplacements(
 		url => replaceUrl( url, documentUrl ),
 		other => other.replace( pattern, source => values.get( source ) ?? source )
 	);
+}
+
+/** Rewrite a page's markup but not the text its visitor reads: an address
+ * printed on the page is content, even when the file it names was saved. */
+export function rewriteAroundText( html: string, rewrite: ( markup: string ) => string ): string {
+	const markup = /<!--[\s\S]*?-->|<(script|style)\b[\s\S]*?<\/\1\s*>|<(?:[^"'>]|"[^"]*"|'[^']*')*>/gi;
+	let result = '';
+	let start = 0;
+	let end = 0;
+	const keep = ( until: number ) => {
+		const text = html.slice( end, until );
+		// Only an address could be rewritten: other text splits nothing.
+		if ( ! text.includes( '/' ) ) return;
+		result += rewrite( html.slice( start, end ) ) + text;
+		start = until;
+	};
+	for ( const match of html.matchAll( markup ) ) {
+		keep( match.index );
+		end = match.index + match[ 0 ].length;
+	}
+	keep( html.length );
+	return result + rewrite( html.slice( start ) );
 }
 
 /** Social images are inert metadata, not visual media: never apply image stubs
@@ -196,6 +219,7 @@ export function dependencyReferences(
 	let cssContent = searchableHtml;
 	const linkedFiles: string[] = [];
 	const svgUseDocuments: string[] = [];
+	const svgImages: string[] = [];
 	if ( ! cssOnly ) {
 		const $ = readDocument( html );
 		$( 'iframe[src]' ).each( ( _, element ) => { const source = $( element ).attr( 'src' ) ?? ''; if ( embeddedSources.has( source ) ) linkedFiles.push( source ); } );
@@ -206,6 +230,7 @@ export function dependencyReferences(
 		// Recorded without the fragment, so localizing the sprite file rewrites
 		// only its path and every `#symbol` reference into it survives.
 		svgUseDocuments.push( ...svgUseDocumentReferences( $, documentUrl ) );
+		svgImages.push( ...svgImageReferences( $ ) );
 		cssContent = [
 			...$( 'style' )
 				.map( ( _index, element ) => $( element ).html() ?? '' )
@@ -229,7 +254,8 @@ export function dependencyReferences(
 	for ( const reference of svgUseDocuments ) add( reference );
 	if ( ! cssOnly ) for ( const reference of metadataImageReferences( html ) ) add( reference );
 
-	const mediaReferences = new Set< string >();
+	const mediaReferences = new Set< string >( svgImages );
+	for ( const reference of svgImages ) add( reference );
 	const cssReferences = new Set< string >();
 	const stylesheetReferences = new Set< string >();
 	for ( const match of searchableHtml.matchAll(
@@ -272,21 +298,15 @@ export function dependencyReferences(
 		}
 	}
 	for ( const match of searchableHtml.matchAll(
-		/\bimport\s+(?:[^"']*?\s+from\s+)?(["'])([\s\S]*?)\1/g
+		/(?<!@)\bimport\s+(?:[^"']*?\s+from\s+)?(["'])([\s\S]*?)\1/g
 	) ) {
 		add( match[ 2 ] );
 	}
-	rewriteCssUrlReferences( cssContent, reference => {
-		if ( reference && ! reference.startsWith( '#' ) ) {
-			cssReferences.add( reference.replace( /&amp;/g, '&' ) );
-			add( reference );
-		}
-		return reference;
-	} );
-	for ( const match of cssContent.matchAll( /@import\s*(?:url\(\s*)?(["'])([\s\S]*?)\1/gi ) ) {
-		const reference = match[ 2 ];
-		cssReferences.add( reference.replace( /&amp;/g, '&' ) );
-		stylesheetReferences.add( reference.replace( /&amp;/g, '&' ) );
+	for ( const token of cssUrlTokens( cssContent ) ) {
+		if ( ! token.url || token.url.startsWith( '#' ) ) continue;
+		const reference = token.url.replace( /&amp;/g, '&' );
+		cssReferences.add( reference );
+		if ( token.stylesheet ) stylesheetReferences.add( reference );
 		add( reference );
 	}
 
@@ -336,6 +356,10 @@ export function localizedSrcsetRendition(
 export interface DanglingMediaSource {
 	reference: string;
 	url: string;
+	/** A failed download that keeps its source URL: only a captured rendition replaces it. */
+	retained?: boolean;
+	/** The image shown in its place. */
+	placeholder?: string;
 	/** Replacement state when this dependency failed, before later copies promote renditions. */
 	mediaReplacements: Map< string, string >;
 }
@@ -346,12 +370,29 @@ export function removeDanglingMediaSources(
 	rejectedKeys?: Set< string >
 ): string {
 	if ( dependencies.length === 0 ) return html;
+	// The rewrite below runs once per span between metadata and images, so a
+	// span cannot see whether its reference is a video/audio source elsewhere
+	// in the document. Decide that once against the whole document: a
+	// non-image source is never an image, so its URL must not be blanked in
+	// unrelated attributes (a canonical link, og:url, or a navigation anchor
+	// naming the same page).
+	const nonImageSources = nonImageMediaSources( html );
 	return rewriteAroundMetadataImages( html, content => {
-		for ( const { reference, url, mediaReplacements } of dependencies ) {
-			content = removeDanglingVisualMediaSource( content, reference, url, mediaReplacements, rejectedKeys );
+		for ( const { reference, url, retained, placeholder, mediaReplacements } of dependencies ) {
+			const nonImageSource = nonImageSources.has( reference.replace( /&amp;/g, '&' ) );
+			content = removeDanglingVisualMediaSource( content, reference, url, mediaReplacements, rejectedKeys, nonImageSource, retained, placeholder );
 		}
 		return content;
 	} );
+}
+
+function nonImageMediaSources( html: string ): Set< string > {
+	const sources = new Set< string >();
+	for ( const [ tag ] of html.matchAll( /<(?:source|video|audio)\b[^>]*>/gi ) ) {
+		const src = /\ssrc\s*=\s*(["'])([\s\S]*?)\1/i.exec( tag )?.[ 2 ].replace( /&amp;/g, '&' );
+		if ( src ) sources.add( src );
+	}
+	return sources;
 }
 
 function removeDanglingVisualMediaSource(
@@ -359,7 +400,10 @@ function removeDanglingVisualMediaSource(
 	reference: string,
 	resolvedUrl: string,
 	mediaReplacements: Map<string, string>,
-	rejectedKeys?: Set<string>
+	rejectedKeys?: Set<string>,
+	nonImageSource = false,
+	retained = false,
+	placeholder = TRANSPARENT_IMAGE_DATA_URL
 ): string {
 	const normalizedReference = reference.replace( /&amp;/g, '&' );
 	// A video/source/audio `src` that could not be localized must keep naming
@@ -388,7 +432,8 @@ function removeDanglingVisualMediaSource(
 							: attribute
 				);
 			}
-			return tag.replace( /\s+src\s*=\s*(["'])([\s\S]*?)\1/i, ` src="${ TRANSPARENT_IMAGE_DATA_URL }"` );
+			if ( retained ) return tag;
+			return tag.replace( /\s+src\s*=\s*(["'])([\s\S]*?)\1/i, ` src="${ placeholder }"` );
 		}
 		strippedNonImageSrc = true;
 		return tag.replace( /\s+src\s*=\s*(["'])([\s\S]*?)\1/i, ` src="${ resolvedUrl }"` );
@@ -398,7 +443,7 @@ function removeDanglingVisualMediaSource(
 	// contains `reference` as a trailing substring (a relative reference
 	// resolved against its document), and re-scanning would immediately
 	// mangle the replacement it just made.
-	if ( strippedNonImageSrc ) return withoutSources;
+	if ( strippedNonImageSrc || nonImageSource || retained ) return withoutSources;
 	if ( ! isSubstitutableReplacementKey( normalizedReference ) ) {
 		rejectedKeys?.add( reference );
 		return withoutSources;
@@ -427,22 +472,25 @@ function removeDanglingVisualMediaSource(
 	);
 	return rewriteMediaReferences(
 		withoutSources,
-		url => variants.includes( url ) ? TRANSPARENT_IMAGE_DATA_URL : url,
-		other => other.replace( pattern, TRANSPARENT_IMAGE_DATA_URL )
+		url => variants.includes( url ) ? placeholder : url,
+		other => other.replace( pattern, placeholder )
 	);
 }
 
 export function replaceDanglingCssUrls(
 	html: string,
 	references: readonly string[],
-	rejectedKeys?: Set< string >
+	rejectedKeys?: Set< string >,
+	sourceFailed: ReadonlySet< string > = new Set()
 ): string {
 	if ( references.length === 0 ) return html;
 	// An empty data: URL is a valid, zero-byte resource, so the browser reports a
 	// clean load for an asset the capture never got. about:blank cannot be fetched
 	// as a subresource, keeping the loss visible instead of silently successful.
 	// One pass for the batch: each pass rescans the whole document.
-	return preparePortableReplacements( new Map( references.map( reference => [ reference, 'about:blank' ] ) ), rejectedKeys )( html );
+	// A reference the source itself failed to load is marked, so self-contain
+	// can keep a font face built on it failing instead of dropping the face.
+	return preparePortableReplacements( new Map( references.map( reference => [ reference, sourceFailed.has( reference ) ? SOURCE_FAILED_CSS_URL : 'about:blank' ] ) ), rejectedKeys )( html );
 }
 
 /** Whether a rendered reference names one of the excluded source URLs, escaped

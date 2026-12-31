@@ -1,5 +1,6 @@
 import { classifyUrl, parseSitemapXml } from '../../lib/extraction/sitemap.js';
 import { ensureUrlScheme } from '../../lib/url/index.js';
+import { cancelsNavigation } from '../../lib/url/cancelled-navigation.js';
 import { launchBrowser } from '../../lib/browser-kit/index.js';
 import { withTimeout } from '../../lib/concurrency.js';
 import { discoverLinkedRoutes, resolveCanonicalSiteUrl } from './discovery-links.js';
@@ -133,13 +134,10 @@ export async function discover(url: string, opts: Record<string, unknown>): Prom
       loadLinks: async (routeUrl) => {
         await p.goto(routeUrl, { waitUntil: 'domcontentloaded', timeout: 15000 });
         await p.waitForTimeout(750);
-        return (await withTimeout(p.evaluate(() => [
-          ...new Set(
-            [...document.querySelectorAll('a[href]')]
-              .map((anchor) => (anchor as HTMLAnchorElement).href)
-              .filter(Boolean)
-          ),
-        ]), RENDERER_CALL_TIMEOUT_MS, 'wix discover linked routes')) as string[];
+        const links = await withTimeout(p.evaluate(() => [...document.querySelectorAll('a[href]')]
+          .map((anchor) => ({ href: (anchor as HTMLAnchorElement).href, onclick: anchor.getAttribute('onclick') }))
+        ), RENDERER_CALL_TIMEOUT_MS, 'wix discover linked routes') as Array<{ href: string; onclick: string | null }>;
+        return [...new Set(links.filter(({ href, onclick }) => href && !cancelsNavigation(onclick)).map(({ href }) => href))];
       },
     });
     const allUrls = linkedDiscovery.urls;

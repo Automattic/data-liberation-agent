@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { captureScreenshots } from '../screenshotter.ts';
+import { runWithTrustedOrigins } from '../../../index.ts';
 
 const server = createServer((_request, response) => {
   response.end('<!doctype html><html><body><main><h1>Deadline fixture</h1></main></body></html>');
@@ -14,7 +15,7 @@ let attempts = 0;
 let observerReturned;
 const unwound = new Promise(resolve => { observerReturned = resolve; });
 try {
-  const result = await captureScreenshots({
+  const result = await runWithTrustedOrigins([url], () => captureScreenshots({
     urls: [url], primaryUrl: url, outputDir, routeDeadlineMs: 8000,
     settleMs: 0, learnFluid: false, viewports: [{ id: 'desktop', width: 800, height: 600 }],
     observeSource: async page => {
@@ -26,7 +27,7 @@ try {
       observerReturned();
       throw new Error('fixture observer abandoned');
     },
-  });
+  }));
   assert.equal(attempts, 1, 'the deadline must reach observe-source');
   assert.deepEqual(result.routeDiagnostics.map(row => row.code), ['route_capture_timeout']);
   assert.match(result.routeDiagnostics[0].reason, /observe-source/);

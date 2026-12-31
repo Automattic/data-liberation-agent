@@ -1,8 +1,11 @@
+import { isEmbeddedDocumentPath } from './embedded-document-path.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { WebsiteInventory } from './website-inventory.js';
 import { join } from 'node:path';
 import * as cheerio from 'cheerio';
+import { cssUrlTokens } from './css-url-escapes.js';
 import { rewriteSrcset, srcsetReferences } from './srcset.js';
+import { isImagePlaceholder } from './portable-assets.js';
 
 // An empty data: URL is a *valid, zero-byte resource*: the browser loads it
 // successfully, so a stylesheet that lost its asset still reports a clean load
@@ -10,6 +13,10 @@ import { rewriteSrcset, srcsetReferences } from './srcset.js';
 // subresource, so the missing asset stays observable in devtools and in any
 // parity check that inspects failed requests.
 const UNAVAILABLE_CSS_URL = 'about:blank';
+// A dependency the source's own request failed for (resource manifest
+// failures), as opposed to one capture never fetched. It is unavailable like
+// any sentinel, but a font face built on it failed on the source too.
+export const SOURCE_FAILED_CSS_URL = `${ UNAVAILABLE_CSS_URL }#source-failed`;
 // Recognition is broader than emission. The legacy empty data: URL still arrives
 // inside source stylesheets — producers inject it themselves, and earlier
 // captures wrote it — so @font-face sentinel stripping must keep matching it
@@ -94,29 +101,43 @@ function splitTopLevel( value: string, separator: string ): string[] {
 	return parts;
 }
 
+// A face whose effective sources all failed on the source still matched its
+// weight there: the browser tried it, it failed, and the next family in the
+// stack painted. Browsers drop an @font-face without `src`, so dropping it here
+// lets font matching paint a neighbouring face (synthesized bold) instead. One
+// unfetchable source keeps such a face declared and failing. A face capture
+// never fetched (an unused weight or family) still loses its src as before.
+const UNAVAILABLE_FONT_FACE_SRC = `url("${ UNAVAILABLE_CSS_URL }")`;
+
 function omitEmptyFontFaceSrc( css: string ): string {
 	return css.replace( /(@font-face\s*\{)([^{}]*)\}/gi, ( _block, open: string, body: string ) => {
-		const declarations = splitTopLevel( body, ';' )
-			.map( ( declaration ) => {
+		const parts = splitTopLevel( body, ';' );
+		// Only the last src declaration is in effect (the cascade).
+		let lastSrc = -1;
+		parts.forEach( ( declaration, index ) => { if ( /^\s*src\s*:/i.test( declaration ) ) lastSrc = index; } );
+		const declarations = parts
+			.map( ( declaration, index ) => {
 				const prefix = /^\s*src\s*:\s*/i.exec( declaration );
 				if ( ! prefix ) return declaration;
+				let sourceFailed = false;
 				const kept = splitTopLevel( declaration.slice( prefix[ 0 ].length ), ',' ).filter( ( part ) => {
 					if ( ! part.trim() ) return false;
-					const urlMatch = /url\(\s*(?:["']([^"']*)["']|([^)]+))\s*\)/i.exec( part );
-					if ( ! urlMatch ) return true;
-					return ! isUnavailableCssAssetUrl( ( urlMatch[ 1 ] ?? urlMatch[ 2 ] ?? '' ).trim() );
+					const token = cssUrlTokens( part ).next().value;
+					if ( ! token ) return true;
+					const reference = token.url.trim();
+					if ( reference === SOURCE_FAILED_CSS_URL ) sourceFailed = true;
+					return ! isUnavailableCssAssetUrl( reference );
 				} );
 				// Local font extensions follow verified bytes, not the source's format hint.
-				const normalized = kept.map( part => part.replace(
-					/(url\(\s*(?:["']([^"']*)["']|([^\s)]+))\s*\))\s*format\([^)]*\)/gi,
-					( match, url, quoted, bare ) => {
-						const reference: string = quoted ?? bare;
-						const extension = reference.startsWith( '/' ) && /\.(woff2?|ttf|otf)(?:[?#]|$)/i.exec( reference );
-						const format = extension && { woff: 'woff', woff2: 'woff2', ttf: 'truetype', otf: 'opentype' }[ extension[ 1 ].toLowerCase() ];
-						return format ? `${ url } format("${ format }")` : match;
-					}
-				) );
-				return normalized.length === 0 ? '' : `${ prefix[ 0 ] }${ normalized.join( ',' ) }`;
+				const normalized = kept.map( part => {
+					const token = cssUrlTokens( part ).next().value;
+					if ( ! token?.url.startsWith( '/' ) ) return part;
+					const extension = /\.(woff2?|ttf|otf)(?:[?#]|$)/i.exec( token.url );
+					const format = extension && { woff: 'woff', woff2: 'woff2', ttf: 'truetype', otf: 'opentype' }[ extension[ 1 ].toLowerCase() ];
+					return format ? part.slice( 0, token.end ) + part.slice( token.end ).replace( /^\s*format\([^)]*\)/i, ` format("${ format }")` ) : part;
+				} );
+				if ( normalized.length > 0 ) return `${ prefix[ 0 ] }${ normalized.join( ',' ) }`;
+				return index === lastSrc && sourceFailed ? `${ prefix[ 0 ] }${ UNAVAILABLE_FONT_FACE_SRC }` : '';
 			} )
 			.filter( ( declaration ) => declaration.trim() !== '' );
 		return `${ open }${ declarations.join( ';' ) }}`;
@@ -124,30 +145,34 @@ function omitEmptyFontFaceSrc( css: string ): string {
 }
 
 export function stripRemoteCssUrls( css: string ): string {
-	return omitEmptyFontFaceSrc(
-		css
-			.replace( SOURCE_MAPPING_COMMENT, ( match, reference ) =>
-				isRemoteAssetUrl( reference ) ? '' : match
-			)
-			.replace( /url\(\s*(?:["']([^"']+)["']|([^\s)'";]+))\s*\)/gi, ( match, quoted, bare ) => {
-				const reference = quoted ?? bare;
-				return reference && isRemoteAssetUrl( reference ) ? `url("${ UNAVAILABLE_CSS_URL }")` : match;
-			} )
-			.replace( /@import\s*(?:url\(\s*)?["']([^"']+)["'][^;]*;?/gi, ( match, reference ) =>
-				isRemoteAssetUrl( reference ) ? `@import "${ UNAVAILABLE_CSS_URL }";` : match
-			)
-	);
+	const source = css.replace( SOURCE_MAPPING_COMMENT, ( match, reference ) => isRemoteAssetUrl( reference ) ? '' : match );
+	let result = '';
+	let offset = 0;
+	for ( const token of cssUrlTokens( source ) ) {
+		if ( token.start < offset || ! isRemoteAssetUrl( token.url ) ) continue;
+		result += source.slice( offset, token.start );
+		offset = token.end;
+		if ( token.stringImport ) {
+			result += `@import "${ UNAVAILABLE_CSS_URL }";`;
+			offset += /^[^;]*;?/.exec( source.slice( offset ) )![ 0 ].length;
+		} else {
+			result += `${ token.stylesheet ? '@import ' : '' }url("${ UNAVAILABLE_CSS_URL }")`;
+		}
+	}
+	return omitEmptyFontFaceSrc( result + source.slice( offset ) );
 }
 
-function withoutRemoteSrcset( srcset: string ): string {
+function withoutRemoteSrcset( srcset: string, retainedImages: ReadonlySet< string > ): string {
 	if ( ! srcsetReferences( srcset ).length ) return '';
 	return rewriteSrcset( srcset, url =>
-		url === TRANSPARENT_IMAGE_PAYLOAD || /^data:image\/gif;base64(?:$|,$|,R0lGODlhAQAB)/i.test( url ) || isRemoteAssetUrl( url )
+		url === TRANSPARENT_IMAGE_PAYLOAD || /^data:image\/gif;base64(?:$|,$|,R0lGODlhAQAB)/i.test( url ) || ( isRemoteAssetUrl( url ) && ! retainedImages.has( url ) )
 			? null : url
 	);
 }
 
-export function stripRemoteAssetRequests( html: string ): string {
+/** `retainedImages` names the images whose download failed: `src` and `srcset`
+ * keep those URLs, so the reader still sees a picture capture could not fetch. */
+export function stripRemoteAssetRequests( html: string, retainedImages: ReadonlySet< string > = new Set() ): string {
 	const $ = cheerio.load( html );
 	$( 'link[href]' ).each( ( _, element ) => {
 		const node = $( element );
@@ -164,9 +189,10 @@ export function stripRemoteAssetRequests( html: string ): string {
 			const value = node.attr( attribute );
 			// A successful 1x1 poster suppresses the video frame and introduces a
 			// square intrinsic ratio. A failed source poster has neither behavior.
-			if (tag === 'video' && attribute === 'poster' && value === TRANSPARENT_IMAGE) { node.removeAttr(attribute); continue; }
+			if (tag === 'video' && attribute === 'poster' && isImagePlaceholder( value )) { node.removeAttr(attribute); continue; }
 			if ( ! value || ! isRemoteAssetUrl( value ) ) continue;
 			if ( tag === 'img' && attribute === 'src' ) {
+				if ( retainedImages.has( value ) ) continue;
 				node.attr( 'src', TRANSPARENT_IMAGE );
 			} else if (
 				attribute === 'src' &&
@@ -186,7 +212,7 @@ export function stripRemoteAssetRequests( html: string ): string {
 	} );
 	$( '[srcset]' ).each( ( _, element ) => {
 		const node = $( element );
-		const kept = withoutRemoteSrcset( node.attr( 'srcset' ) ?? '' );
+		const kept = withoutRemoteSrcset( node.attr( 'srcset' ) ?? '', retainedImages );
 		if ( kept ) node.attr( 'srcset', kept );
 		else node.removeAttr( 'srcset' );
 	} );
@@ -219,11 +245,11 @@ export function stripRemoteAssetRequests( html: string ): string {
 	return $.html();
 }
 
-export function selfContainWebsite( websiteDir: string, inventory = new WebsiteInventory( websiteDir ) ): void {
+export function selfContainWebsite( websiteDir: string, inventory = new WebsiteInventory( websiteDir ), retainedImages?: ReadonlySet< string > ): void {
 	for ( const file of inventory.traversalFiles ) {
 		const path = join( websiteDir, file.path );
-		if ( file.path.endsWith( '.html' ) ) {
-			writeFileSync( path, stripRemoteAssetRequests( readFileSync( path, 'utf8' ) ) );
+		if ( file.path.endsWith( '.html' ) && ! isEmbeddedDocumentPath( file.path ) ) {
+			writeFileSync( path, stripRemoteAssetRequests( readFileSync( path, 'utf8' ), retainedImages ) );
 			inventory.add( file.path );
 		} else if ( file.path.endsWith( '.css' ) ) {
 			writeFileSync( path, stripRemoteCssUrls( readFileSync( path, 'utf8' ) ) );

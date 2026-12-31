@@ -2,6 +2,7 @@ import { resolveInteractionComponents, type ComponentPage } from './captured-int
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
+import * as cheerio from 'cheerio';
 import { expect } from 'vitest';
 import { it } from '../../test/browser.js';
 import { captureWebsite } from '../index.js';
@@ -91,6 +92,107 @@ it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('exports owned listbox semant
 		expect(await page.locator('#region-popper').count()).toBe(1);
 	} finally {
 
+		rmSync(root, { recursive: true, force: true });
+	}
+}, 180_000);
+
+// Reduced Canva nav (#2673): router-driven menu anchors carry an empty href,
+// so /about is reachable only by observing the click, like a header button.
+const emptyHrefNav = `<!doctype html><title>Shop</title>
+<nav><ul><li><a role="menuitem" href="">Home</a></li><li><a role="menuitem" href="">About us</a></li></ul></nav>
+<main></main>
+<script>
+document.querySelectorAll('nav a').forEach(a => a.addEventListener('click', e => { e.preventDefault(); history.pushState(null, '', a.textContent === 'About us' ? '/about' : '/'); render(); }));
+function render(){ document.querySelector('main').innerHTML = location.pathname === '/about' ? '<h1>About us</h1><p>Our story</p>' : '<h1>Products</h1>'; }
+render();
+</script>`;
+
+it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('captures and links the destination of a router-driven nav anchor with an empty href', async ({ serve }) => {
+	const parent = join(process.cwd(), '.tmp-test');
+	mkdirSync(parent, { recursive: true });
+	const root = mkdtempSync(join(parent, 'empty-href-navigation-'));
+	const { server } = await serve((request, response) => {
+		if (request.url?.includes('liberation-absent-')) {response.writeHead(404); response.end(); return;}
+		if (request.url === '/robots.txt') { response.end(''); return; }
+		if (request.url?.includes('sitemap')) { response.statusCode = 404; response.end(); return; }
+		response.setHeader('Content-Type', 'text/html');
+		response.end(emptyHrefNav);
+	});
+	const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
+	try {
+		const result = await captureWebsite({ url, outputDir: root, captureImages: false, trustedOrigins: [url], learnFluid: false }, {
+			findAdapter: () => ({ id: 'neutral-surfaces', detect: () => true, discover: async () => ({ urls: [{ url }] }) }),
+		});
+		expect(result.summary.routesFailed).toBe(0);
+		const receipt = JSON.parse(readFileSync(result.captureReceiptPath, 'utf8')) as { routes: Array<{ url: string }> };
+		expect(receipt.routes.map(route => route.url)).toContain(`${url}about`);
+		const evidence = JSON.parse(readFileSync(join(root, 'interaction-states.json'), 'utf8')) as { pages: Array<{ sourceUrl: string; routeNavigation?: Array<{ label: string; url: string }> }> };
+		expect(evidence.pages.find(page => page.sourceUrl === url)?.routeNavigation?.find(route => route.label === 'About us')?.url).toBe(`${url}about`);
+		const copyRoot = join(root, 'website');
+		expect(existsSync(join(copyRoot, 'about', 'index.html'))).toBe(true);
+		const $ = cheerio.load(readResolvedPage(copyRoot, join(copyRoot, 'index.html')));
+		const about = $('nav a').filter((_, element) => $(element).text().trim() === 'About us');
+		expect(about.length).toBeGreaterThan(0);
+		about.each((_, element) => {
+			expect($(element).attr('role')).toBe('menuitem');
+			expect(new URL($(element).attr('href') ?? '', url).pathname).toBe('/about/index.html');
+		});
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+}, 180_000);
+
+// Reduced Canva page links (#2679): body anchors carry a fragment no element
+// names (each twice, desktop and mobile copies) and the router pushes the page
+// route on click. Studio is linked only from a closed (inert, hidden) menu.
+// The site root is the authored <base>, so off the entrypoint the browser
+// resolves each fragment against the root document. A skip link naming a
+// real element stays an in-page jump.
+const fragmentRouteLinks = `<!doctype html><base href="/"><title>Gallery</title>
+<a class="skip" href="#content">Skip to content</a>
+<div class="menu" inert aria-hidden="true" style="visibility:hidden"><a href="#page-studio" target="_self">Studio</a></div>
+<main id="content"><h1></h1>
+<div class="desktop"><a href="#page-home" target="_self">Home</a> <a href="#page-murals" target="_self">Murals</a></div>
+<div class="mobile"><a href="#page-home" target="_self">Home</a> <a href="#page-murals" target="_self">Murals</a></div>
+</main>
+<script>
+const routes = { '#page-home': '/', '#page-murals': '/murals', '#page-studio': '/studio' };
+document.querySelectorAll('a[href^="#page-"]').forEach(a => a.addEventListener('click', e => { e.preventDefault(); history.pushState(null, '', routes[a.getAttribute('href')]); render(); }));
+function render(){ document.querySelector('h1').textContent = location.pathname === '/murals' ? 'Murals' : 'Gallery'; }
+render();
+</script>`;
+
+it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('links router-driven fragment anchors that name no element to their captured routes on every page', async ({ serve }) => {
+	const parent = join(process.cwd(), '.tmp-test');
+	mkdirSync(parent, { recursive: true });
+	const root = mkdtempSync(join(parent, 'fragment-route-links-'));
+	const { server } = await serve((request, response) => {
+		if (request.url?.includes('liberation-absent-')) {response.writeHead(404); response.end(); return;}
+		if (request.url === '/robots.txt') { response.end(''); return; }
+		if (request.url?.includes('sitemap')) { response.statusCode = 404; response.end(); return; }
+		response.setHeader('Content-Type', 'text/html');
+		response.end(fragmentRouteLinks);
+	});
+	const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
+	try {
+		// Both routes are discovered up front, as a sitemap lists them.
+		const result = await captureWebsite({ url, outputDir: root, captureImages: false, trustedOrigins: [url], learnFluid: false }, {
+			findAdapter: () => ({ id: 'neutral-surfaces', detect: () => true, discover: async () => ({ urls: [{ url }, { url: `${url}murals` }, { url: `${url}studio` }] }) }),
+		});
+		expect(result.summary.routesFailed).toBe(0);
+		const evidence = JSON.parse(readFileSync(join(root, 'interaction-states.json'), 'utf8')) as { pages: Array<{ sourceUrl: string; routeNavigation?: Array<{ href?: string; url: string }> }> };
+		expect(evidence.pages.find(page => page.sourceUrl === url)?.routeNavigation?.filter(route => route.href).map(route => [route.href, route.url])).toEqual([['#page-studio', `${url}studio`], ['#page-murals', `${url}murals`]]);
+		const copyRoot = join(root, 'website');
+		for (const [page, documentPath] of [['index.html', '/index.html'], [join('murals', 'index.html'), '/murals/index.html']]) {
+			const $ = cheerio.load(readResolvedPage(copyRoot, join(copyRoot, page)));
+			const destinations = (label: string) => $('main a').filter((_, element) => $(element).text().trim() === label)
+				.map((_, element) => new URL($(element).attr('href') ?? '', new URL(documentPath, url)).pathname).get();
+			expect(destinations('Murals')).toEqual(['/murals/index.html', '/murals/index.html']);
+			expect(destinations('Home')).toEqual(['/index.html', '/index.html']);
+			expect(new URL($('.menu a').attr('href') ?? '', new URL(documentPath, url)).pathname).toBe('/studio/index.html');
+			expect(new URL($('a.skip').attr('href') ?? '', new URL(documentPath, url)).hash).toBe('#content');
+		}
+	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
 }, 180_000);

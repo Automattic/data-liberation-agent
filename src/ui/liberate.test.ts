@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { captureWebsite } from '../lib/capture.js';
@@ -127,5 +127,43 @@ describe( 'liberateSite', () => {
 		expect( result.usable ).toBe( true );
 		expect( result.server ).toBeNull();
 		expect( result.websiteDir ).toBe( join( outputBase, 'example.com', 'website' ) );
+	} );
+
+	it( 'ends with website/ within the export budget after every post-export writer', async () => {
+		mkdirSync( root, { recursive: true } );
+		const outputBase = mkdtempSync( join( root, 'liberate-' ) );
+		dirs.push( outputBase );
+		vi.mocked( captureWebsite ).mockImplementationOnce( async ( options ) => {
+			// Export fit its budget (1500 bytes less a 100-byte reserve), then the
+			// homepage preview outgrew the reserve: 1700 bytes against 1500.
+			const websiteDir = join( options.outputDir, 'website' );
+			mkdirSync( join( websiteDir, 'box-tree' ), { recursive: true } );
+			writeFileSync( join( websiteDir, 'index.html' ), 'x'.repeat( 1000 ) );
+			writeFileSync( join( websiteDir, 'box-tree', 'index.json' ), 'x'.repeat( 300 ) );
+			writeFileSync( join( websiteDir, 'site-preview.png' ), Buffer.alloc( 400 ) );
+			writeFileSync( join( options.outputDir, 'capture-receipt.json' ), JSON.stringify( {
+				discoveryDiagnostics: [],
+				exportBudget: { maxTotalBytes: 1500, maxFiles: 100, reservedBytes: 100, reservedFiles: 1, totalBytes: 1300, files: 2, withinBudget: true, droppedBoxTrees: 0 },
+			} ) );
+			return {
+				captureReceiptPath: join( options.outputDir, 'capture-receipt.json' ),
+				outputDir: options.outputDir,
+				summary: { routesDiscovered: 1, routesCaptured: 1, routesSkipped: 0, routesFailed: 0, routesOmitted: 0, durationMs: 5, complete: true, entrypointCaptured: true },
+				complete: true,
+				entrypointCaptured: true,
+				missingRoutes: [],
+				failures: [],
+				discoveryDiagnostics: [],
+				unresolvedAnchors: [],
+				provenance: { provider: 'data-liberation/browser-capture', platform: 'wix' },
+			};
+		} );
+
+		const result = await liberateSite( { url: 'https://example.com/', outputBase, serve: false } );
+
+		expect( existsSync( join( result.websiteDir, 'box-tree', 'index.json' ) ) ).toBe( false );
+		expect( existsSync( join( result.websiteDir, 'site-preview.png' ) ) ).toBe( true );
+		const receipt = JSON.parse( readFileSync( result.receipt, 'utf8' ) );
+		expect( receipt.exportBudget ).toMatchObject( { droppedBoxTrees: 1, final: { totalBytes: 1400, files: 2, withinBudget: true } } );
 	} );
 } );

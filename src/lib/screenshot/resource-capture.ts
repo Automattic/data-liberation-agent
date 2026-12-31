@@ -1,20 +1,23 @@
 import { attributeSourceReplay } from '../browser-kit/source-traffic.js';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import * as cheerio from 'cheerio';
 import postcss from 'postcss';
 import { sourceSessionCookieHeader } from '../browser-kit/browser-kit.js';
 import { metadataImageReferences } from '../identity-resources.js';
-import { decodeCssUrl } from '../css-url-escapes.js';
+import { resourceContentType } from '../image-assets.js';
+import { cssUrlTokens } from '../css-url-escapes.js';
 import { srcsetCandidates } from '../srcset.js';
 import { portableSrcsetRepresentative } from '../portable-media-limits.js';
 import { BROWSER_IMAGE_ACCEPT, BROWSER_USER_AGENT, createSourceContext } from '../browser-kit/source-identity.js';
+import { boundFilename } from '../media-fetch/media.js';
 import { MAX_REDIRECTS, assertPublicHttpUrl, safeFetch, type SafeFetchResult } from '../media-fetch/safe-fetch.js';
 import { uniqueAssetPath } from '../portable-assets.js';
 import type { BrowserContext, Page, Request, Response } from 'playwright';
 import { orElse } from '../failure-class.js';
+import { DEFAULT_MAX_FILE_BYTES } from '../export-file-limit.js';
 import { profileStylesheetKey } from './profile-stylesheet.js';
 
 const CAPTURED_RESOURCE_TYPES = new Set( [
@@ -41,7 +44,7 @@ const REPLAY_RESPONSE_HEADERS = new Set( [
 	'cross-origin-resource-policy',
 	'timing-allow-origin',
 ] );
-// Tuned for the common case — images, fonts, stylesheets, scripts. Video/audio
+// Tuned for the common case — images, stylesheets, scripts. Video/audio
 // get their own, much wider ceiling below: a flat 10 MB cap rejects ordinary
 // web video outright regardless of how much of the run's aggregate budget
 // (MAX_CAPTURED_RESOURCE_TOTAL_BYTES) is actually free.
@@ -55,6 +58,11 @@ const MAX_CAPTURED_RESOURCE_BYTES = 10 * 1024 * 1024;
 // Exported so tests can assert against the real values instead of duplicating
 // (and risking drift from) the constants below.
 export const MAX_CAPTURED_VIDEO_RESOURCE_BYTES = 100 * 1024 * 1024;
+// A font a page rendered with. Faces with a very large character set run past the
+// common limit, and without its font the text falls back to another typeface.
+// Nothing larger than the export's per-file limit could ship anyway. A browser
+// only requests the faces it draws text with, so unused ones never count here.
+export const MAX_CAPTURED_RENDERED_FONT_BYTES = DEFAULT_MAX_FILE_BYTES;
 export const MAX_CAPTURED_RESOURCE_TOTAL_BYTES = 256 * 1024 * 1024;
 // The slice of the aggregate budget reserved for render-critical resources
 // (stylesheets and fonts). Media and every other resource kind may not draw
@@ -70,6 +78,8 @@ export const CAPTURED_RESOURCE_TIMEOUT_MS = 10_000;
 // allowed to be — a stalled connection must not hang a capture run
 // indefinitely just because the resource was permitted a wide byte ceiling.
 export const CAPTURED_RESOURCE_TIMEOUT_CEILING_MS = 90_000;
+// How long a large media body may go without a byte before it counts as stalled.
+export const CAPTURED_MEDIA_IDLE_MS = 10_000;
 // Conservative assumed minimum throughput used to scale a resource's read
 // timeout with the bytes it may need to transfer. This only sets an UPPER
 // bound on patience — a fast response still returns as soon as it arrives.
@@ -198,12 +208,17 @@ export interface CapturedResourceFailure {
 	error: string;
 }
 
+/** The recorded failure of a dependency the source answered without a body. */
+export const EMPTY_RESOURCE_BODY = 'render dependency response body is empty';
+
 export interface CapturedResourceManifest {
 	version: 1;
 	resources: Record< string, CapturedResourceEntry >;
 	failures: CapturedResourceFailure[];
 	/** Renditions deliberately represented by another URL, not failed downloads. */
 	omissions?: Array< { url: string; representative: string; reason: 'redundant-srcset-rendition' } >;
+	/** Files the browser drew in a responsive image slot at the widths a copy is compared at. */
+	selected?: string[];
 }
 
 export interface CapturedResourceReplay {
@@ -319,6 +334,14 @@ async function responseBodyWithTimeout(
 	}
 }
 
+/**
+ * A browser hands over a font declared as text or JSON decoded to UTF-8, with
+ * every invalid byte replaced: the file is damaged although the page drew it.
+ */
+function decodedFontBody( resourceType: string, body: Buffer ): boolean {
+	return resourceType === 'font' && body.includes( '\uFFFD' ) && ! resourceContentType( body, 'font' );
+}
+
 function pathWithin( root: string, candidate: string ): boolean {
 	const rel = relative( resolve( root ), resolve( candidate ) );
 	return rel === '' || ( ! rel.startsWith( `..${ sep }` ) && rel !== '..' );
@@ -348,6 +371,9 @@ function originRequestUrl( request: Request, fallback: URL ): URL {
 		return fallback;
 	}
 }
+
+/** Leaves room under the 255-byte name limit for the content hash `uniqueAssetPath` may add. */
+const MAX_SEGMENT_BYTES = 240;
 
 function resourcePath( url: URL, contentType = '', sourceOrigin?: string ): string {
 	let pathname: string;
@@ -385,11 +411,13 @@ function resourcePath( url: URL, contentType = '', sourceOrigin?: string ): stri
 	const pathWithSuffix = /\.[a-z0-9]+$/i.test( cleanPath )
 		? cleanPath.replace( /(\.[a-z0-9]+)$/i, `${ querySuffix }${ extension ?? '$1' }` )
 		: undefined;
-	const path =
+	const fullPath =
 		pathWithSuffix ??
 		( extension
 			? `${ cleanPath }${ querySuffix }${ extension }`
 			: `${ cleanPath }${ querySuffix }` );
+	// A URL segment can exceed the filesystem's name limit, as image proxy tokens do.
+	const path = fullPath.split( '/' ).map( segment => boundFilename( segment, segment, MAX_SEGMENT_BYTES ) ).join( '/' );
 	return sourceOrigin && url.origin !== sourceOrigin
 		? `external/${ createHash( 'sha256' )
 				.update( url.origin )
@@ -439,6 +467,16 @@ export function svgUseDocumentReferences( $: cheerio.CheerioAPI, documentUrl: st
 		}
 	} );
 	return [ ...references ];
+}
+
+/**
+ * The picture each SVG `<image>` names, through `href` or the legacy
+ * `xlink:href`. The parser keeps one of the two: whichever is written last.
+ */
+export function svgImageReferences( $: cheerio.CheerioAPI ): string[] {
+	return $( 'image' ).toArray()
+		.map( element => ( $( element ).attr( 'href' ) ?? $( element ).attr( 'xlink:href' ) ?? '' ).trim() )
+		.filter( reference => reference && ! /^(?:#|data:|blob:)/i.test( reference ) );
 }
 
 export function isAudioLink( reference: string, documentUrl: string ): boolean {
@@ -537,6 +575,12 @@ export class CapturedResourceStore {
 				attribution: { phase: 'media' },
 				maxBytes,
 				timeoutMs,
+				// A resource allowed more than the flat timeout is large media. A
+				// video that arrives slower than the assumed throughput is still
+				// arriving: only a stall, or the hard ceiling, ends it.
+				...( timeoutMs > CAPTURED_RESOURCE_TIMEOUT_MS
+					? { body: { idleMs: CAPTURED_MEDIA_IDLE_MS, maxMs: CAPTURED_RESOURCE_TIMEOUT_CEILING_MS } }
+					: {} ),
 				headers: resourceRequestHeaders( url ),
 				headersForOrigin: async ( origin ) => {
 					const cookie = await sourceSessionCookieHeader( origin );
@@ -586,6 +630,11 @@ export class CapturedResourceStore {
 		} catch {
 			// A response without a usable url or request has no profile variant.
 		}
+	}
+
+	/** Read the stylesheet bytes this render observed, including subframe requests. */
+	async readPageStylesheet( page: Page, url: string ): Promise<string | undefined> {
+		return ( await this.pageStylesheets.get( page )?.get( url ) )?.toString( 'utf8' ) ?? this.storedText( url );
 	}
 
 	/**
@@ -757,6 +806,8 @@ export class CapturedResourceStore {
 						new Promise<void>( resolve => setTimeout( resolve, 2000 ) ),
 					] ) );
 				}
+				const drawn = await probe.locator( 'img' ).evaluateAll( images => images.map( image => ( image as HTMLImageElement ).currentSrc ) );
+				this.manifest.selected = [ ...new Set( [ ...this.manifest.selected ?? [], ...drawn.filter( url => /^https?:/i.test( url ) ) ] ) ].sort();
 				await this.settle( probe );
 			} finally { await context.close(); }
 		} ) );
@@ -778,7 +829,9 @@ export class CapturedResourceStore {
 			await this.captureDeferredImages();
 			await Promise.all( [ ...this.captures.values(), ...this.replayCaptures.values() ] );
 			mkdirSync( dirname( this.manifestPath ), { recursive: true } );
-			writeFileSync( this.manifestPath, `${ JSON.stringify( this.manifest, null, 2 ) }\n` );
+			// Response completion order is not part of the URL index on disk.
+			const resources = Object.fromEntries( Object.keys( this.manifest.resources ).sort().map( url => [ url, this.manifest.resources[ url ] ] ) );
+			writeFileSync( this.manifestPath, `${ JSON.stringify( { ...this.manifest, resources }, null, 2 ) }\n` );
 		} finally {
 			if ( this.replayDir ) rmSync( this.replayDir, { recursive: true, force: true } );
 		}
@@ -805,7 +858,7 @@ export class CapturedResourceStore {
 	 * posters) and metadata images are reported instead of downloaded, unless
 	 * already captured; stylesheets, fonts and other dependencies still capture.
 	 */
-	async captureDomDependencies( html: string, documentUrl: string, options: { deferMedia?: ( url: string ) => void } = {} ): Promise< void > {
+	async captureDomDependencies( html: string, documentUrl: string, options: { deferMedia?: ( url: string ) => void; references?: readonly string[] } = {} ): Promise< void > {
 		const { deferMedia } = options;
 		const pending = new Map< string, string >();
 		const renditions = new Map< string, string >();
@@ -900,8 +953,14 @@ export class CapturedResourceStore {
 						add( value, baseUrl, true, true );
 				}
 			} );
-			$( 'a[href],area[href]' ).each( ( _, element ) => {
-				const href = $( element ).attr( 'href' ) ?? '';
+			for ( const reference of svgImageReferences( $ ) ) {
+				const url = deferMedia && absolute( reference, baseUrl );
+				if ( ! deferMedia ) add( reference, baseUrl, true, true );
+				else if ( url && ! this.manifest.resources[ url ] ) deferMedia( url );
+			}
+			// `references`: addresses the document names outside `href`, read like links.
+			const links = $( 'a[href],area[href]' ).toArray().map( element => $( element ).attr( 'href' ) ?? '' );
+			for ( const href of cssOnly ? links : [ ...links, ...( options.references ?? [] ) ] ) {
 				if ( isAudioLink( href, baseUrl ) || isDocumentDownloadLink( href, baseUrl ) ||
 					MEDIA_EXTENSION_RE.test( absolute( href, baseUrl )?.split( /[?#]/, 1 )[ 0 ] ?? '' ) ||
 					renditions.has( absolute( href, baseUrl ) ?? '' ) ) {
@@ -909,10 +968,11 @@ export class CapturedResourceStore {
 					if ( ! deferMedia ) add( href, baseUrl );
 					else if ( url && ! this.manifest.resources[ url ] ) deferMedia( url );
 				}
-			} );
+			}
 			if ( deferMedia && ! cssOnly ) $( '[style]' ).each( ( _, element ) => {
-				for ( const match of ( $( element ).attr( 'style' ) ?? '' ).matchAll( /url\(\s*(?:["']([^"']+)["']|([^\s)'";]+))\s*\)/gi ) ) {
-					const url = absolute( decodeCssUrl( match[ 1 ] ?? match[ 2 ] ?? '' ), baseUrl );
+				for ( const token of cssUrlTokens( $( element ).attr( 'style' ) ?? '' ) ) {
+					if ( ! token.url.trim() || token.url.startsWith( '#' ) ) continue;
+					const url = absolute( token.url, baseUrl );
 					if ( url && ! this.manifest.resources[ url ] ) deferMedia( url );
 				}
 			} );
@@ -951,12 +1011,10 @@ export class CapturedResourceStore {
 				sheet.walkAtRules( rule => { if ( rule.name.toLowerCase() === 'font-face' ) rule.remove(); } );
 				dependencyCss = sheet.toString();
 			} catch { return; /* Malformed CSS has no reliable dependency inventory. */ }
-			for ( const match of dependencyCss.matchAll(
-				/(?:url\(\s*(?:["']([^"']+)["']|([^\s)'";]+))\s*\)|@import\s*(?:url\(\s*)?["']([^"']+)["'])/gi
-			) )
+			for ( const token of cssUrlTokens( dependencyCss ) )
 				// CSS images, unlike <img src>, are blockable rather than
 				// automatically upgraded mixed content; so are imports and fonts.
-				add( decodeCssUrl( match[ 1 ] ?? match[ 2 ] ?? match[ 3 ] ?? '' ), baseUrl, true );
+				add( token.url, baseUrl, true );
 		};
 
 		// Declared metadata images (JSON-LD, og:image) are few and name the
@@ -1174,14 +1232,17 @@ export class CapturedResourceStore {
 			const metadata = replayableResponseMetadata( response.status(), headers, await replayRequestHeaders( response, headers ) );
 			if ( ! metadata ) { this.markUncacheableReplay(url); return; }
 			const declaredBytes = Number( headers[ 'content-length' ] );
+			const resourceType = response.request().resourceType();
+			const ceiling = resourceType === 'font' ? MAX_CAPTURED_RENDERED_FONT_BYTES : MAX_CAPTURED_RESOURCE_BYTES;
 			if (
 				Number.isFinite( declaredBytes ) &&
-				declaredBytes > MAX_CAPTURED_RESOURCE_BYTES
+				declaredBytes > ceiling
 			)
 				return;
-			const body = await responseBodyWithTimeout( response );
+			const body = await responseBodyWithTimeout( response, declaredBytes > MAX_CAPTURED_RESOURCE_BYTES ? resourceTimeoutMs( ceiling ) : undefined );
+			if ( decodedFontBody( resourceType, body ) ) { this.markUncacheableReplay( url ); return; }
 			if (
-				body.length > MAX_CAPTURED_RESOURCE_BYTES ||
+				body.length > ceiling ||
 				this.replayBytes + body.length > this.totalByteLimit
 			)
 				return;
@@ -1233,7 +1294,8 @@ export class CapturedResourceStore {
 			// An empty stylesheet is a valid no-op. Empty fonts/images are not
 			// usable assets and must remain visible failures.
 			if ( fetched.body.length === 0 && contentType !== 'text/css' )
-				throw new Error( 'render dependency response body is empty' );
+				// failure-class: representability:asset
+				throw new Error( EMPTY_RESOURCE_BODY );
 			if (
 				! /^(?:text\/css|image\/|audio\/|video\/|font\/|application\/(?:json|manifest\+json|font|x-font|font-woff|octet-stream|pdf|msword|vnd\.openxmlformats-officedocument\.wordprocessingml\.document))/i.test(
 					contentType
@@ -1314,7 +1376,7 @@ export class CapturedResourceStore {
 			( isRenderCriticalResourceType( resourceType ) || isRenderCriticalContentType( contentType ) );
 		const byteCeiling = fetched
 			? mediaByteCeiling
-			: this.resourceByteCeiling( isVideoOrAudioContentType( contentType ), renderCritical );
+			: this.resourceByteCeiling( isVideoOrAudioContentType( contentType ), renderCritical, resourceType === 'font' );
 		const declaredBytes = Number( headers[ 'content-length' ] );
 		if ( Number.isFinite( declaredBytes ) && declaredBytes > byteCeiling ) {
 			throw new Error( `resource body ${ declaredBytes } bytes exceeds max ${ byteCeiling }` );
@@ -1324,15 +1386,21 @@ export class CapturedResourceStore {
 		if ( ! pathWithin( this.resourceDir, destination ) ) {
 			throw new Error( 'resource path escapes the capture directory' );
 		}
-		const body =
-			fetched?.body ??
-			( await responseBodyWithTimeout(
-				response,
-				resourceTimeoutMs( Number.isFinite( declaredBytes ) ? declaredBytes : byteCeiling )
-			) );
+		// A large font downloads beside the rest of the page, so it gets its limit's time, not its size's.
+		const largeFont = resourceType === 'font' && declaredBytes > MAX_CAPTURED_RESOURCE_BYTES;
+		const timeoutMs = resourceTimeoutMs( Number.isFinite( declaredBytes ) && ! largeFont ? declaredBytes : byteCeiling );
+		let body = fetched?.body ?? ( await responseBodyWithTimeout( response, timeoutMs ) );
+		if ( decodedFontBody( resourceType, body ) ) {
+			const original = await this.fetchMedia( requestedUrl.href, byteCeiling, timeoutMs );
+			if ( original.status < 200 || original.status >= 300 )
+				// failure-class: representability:asset
+				throw new Error( `HTTP ${ original.status }` );
+			body = original.body;
+		}
 		// Empty CSS is valid; other empty render dependencies remain failures.
 		if ( body.length === 0 && contentType !== 'text/css' ) {
-			throw new Error( 'render dependency response body is empty' );
+			// failure-class: representability:asset
+			throw new Error( EMPTY_RESOURCE_BODY );
 		}
 		if ( body.length > byteCeiling ) {
 			throw new Error( `resource body ${ body.length } bytes exceeds max ${ byteCeiling }` );
@@ -1369,9 +1437,9 @@ export class CapturedResourceStore {
 		// Two different responses can share one declared-format name (`main.scss`
 		// and `main.css` both served as text/css; two CDN variants transcoded to
 		// WebP). Suffix the later one instead of overwriting the first.
-		const requestedPath = relativePath.replace( /\\/g, '/' );
+		const requestedPath = this.unblockedPath( relativePath.replace( /\\/g, '/' ) );
 		const storedPath = uniqueAssetPath( requestedPath, contentHash, this.storedPaths );
-		const target = storedPath === requestedPath ? destination : resolve( this.resourceDir, storedPath );
+		const target = storedPath === relativePath ? destination : resolve( this.resourceDir, storedPath );
 		this.reserveBytes( body.length, renderCritical );
 		mkdirSync( dirname( target ), { recursive: true } );
 		writeFileSync( target, body );
@@ -1383,8 +1451,22 @@ export class CapturedResourceStore {
 	}
 
 	/**
-	 * The byte ceiling for a single resource capture. Video/audio get a much
-	 * wider ceiling than the flat limit tuned for images — but never wider
+	 * Image CDNs serve an original at `photo.png` and its renditions below it
+	 * (`photo.png/v1/fill/…`), which one disk path cannot be at once. Whichever
+	 * is stored second moves aside.
+	 */
+	private unblockedPath( path: string ): string {
+		const segments = path.split( '/' );
+		for ( let index = 0; index < segments.length - 1; index++ )
+			while ( this.storedPaths.has( segments.slice( 0, index + 1 ).join( '/' ) ) ) segments[ index ] += '-files';
+		const free = segments.join( '/' );
+		return statSync( resolve( this.resourceDir, free ), { throwIfNoEntry: false } )?.isDirectory()
+			? free.replace( /(\.[^./]+)?$/, '-original$1' ) : free;
+	}
+
+	/**
+	 * The byte ceiling for a single resource capture. Video/audio and fonts a
+	 * page rendered with get a wider ceiling than the flat limit — but never wider
 	 * than what remains of the run's aggregate resource budget
 	 * ({@link MAX_CAPTURED_RESOURCE_TOTAL_BYTES}) AT THE TIME IT IS CALLED, so
 	 * a single large asset cannot request more than the run has left. This is
@@ -1399,8 +1481,8 @@ export class CapturedResourceStore {
 	 * the media limit (the run budget less the render-critical reserve), so it can never spend the slice
 	 * reserved for render-critical resources.
 	 */
-	private resourceByteCeiling( isVideoLike: boolean, renderCritical: boolean ): number {
-		const typeCeiling = isVideoLike ? MAX_CAPTURED_VIDEO_RESOURCE_BYTES : MAX_CAPTURED_RESOURCE_BYTES;
+	private resourceByteCeiling( isVideoLike: boolean, renderCritical: boolean, renderedFont = false ): number {
+		const typeCeiling = isVideoLike ? MAX_CAPTURED_VIDEO_RESOURCE_BYTES : renderedFont ? MAX_CAPTURED_RENDERED_FONT_BYTES : MAX_CAPTURED_RESOURCE_BYTES;
 		const budget = renderCritical ? this.totalByteLimit : this.mediaByteLimit;
 		const remaining = Math.max( 0, budget - this.capturedBytes );
 		return Math.min( typeCeiling, remaining );
@@ -1439,9 +1521,22 @@ export class CapturedResourceStore {
 	}
 }
 
+const replayInstallations = new WeakMap< Page | BrowserContext, { store: CapturedResourceStore; publicUrlsOnly: boolean } >();
+
+/**
+ * Let `target` render from the scripts, stylesheets and fonts `source` replays.
+ * Images still come from the source: whether each one loads is evidence the
+ * observing page must establish itself. Install before `target`'s navigation.
+ */
+export async function shareResourceReplay( source: Page, target: Page ): Promise< void > {
+	const installed = replayInstallations.get( source );
+	if ( installed && source !== target ) await installResourceReplay( target, installed.store, installed.publicUrlsOnly, false );
+}
+
 /** Install before blocking routes: later page routes must get first refusal. */
-export async function installResourceReplay( target: Page | BrowserContext, store: CapturedResourceStore, publicUrlsOnly = false ): Promise< void > {
+export async function installResourceReplay( target: Page | BrowserContext, store: CapturedResourceStore, publicUrlsOnly = false, images = true ): Promise< void > {
 	const context = 'context' in target ? target.context() : target;
+	replayInstallations.set( target, { store, publicUrlsOnly } );
 	await target.route( '**/*', async ( route ) => {
 		const request = route.request();
 		try {
@@ -1450,6 +1545,7 @@ export async function installResourceReplay( target: Page | BrowserContext, stor
 			await route.abort( 'blockedbyclient' );
 			return;
 		}
+		if ( ! images && request.resourceType() === 'image' ) return route.fallback();
 		const requestHeaders = request.headers();
 		if ( request.resourceType() === 'image' ) requestHeaders.accept = BROWSER_IMAGE_ACCEPT;
 		// No cookie guard: a cookie-dependent response must declare `Vary: Cookie`, which the store already refuses.

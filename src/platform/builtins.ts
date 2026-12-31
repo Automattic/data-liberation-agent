@@ -9,14 +9,18 @@
 // Adding a built-in platform = create src/adapters/<platform>/ (declaring its
 // own detection signals) and add its adapter to the builtins list below.
 // No enum, no switch, no separate detection table.
+// Before any adapter or stage parses HTML.
+import '../lib/bulk-html-text.js';
 import type { Platform } from './types.js';
 import { registerPlatform } from './registry.js';
 import { registerHost } from './host.js';
 import { netlifyHost } from '../hosts/netlify.js';
 import { boltHost } from '../hosts/bolt.js';
+import { manusHost } from '../hosts/manus.js';
 import { nextjsAdapter } from '../adapters/nextjs/index.js';
 import { atombioAdapter } from '../adapters/atombio/index.js';
 import { amebaOwndAdapter } from '../adapters/ameba-ownd/index.js';
+import { canvaAdapter } from '../adapters/canva/index.js';
 import { carrdAdapter } from '../adapters/carrd/index.js';
 import { claudeArtifactAdapter } from '../adapters/claude-artifact/index.js';
 import { bloggerAdapter } from '../adapters/blogger/index.js';
@@ -33,12 +37,14 @@ import { godaddyWmAdapter } from '../adapters/godaddy-wm/index.js';
 import { hostingerAdapter } from '../adapters/hostinger/index.js';
 import { hubspotAdapter } from '../adapters/hubspot/index.js';
 import { mediumAdapter } from '../adapters/medium/index.js';
+import { naverBlogAdapter } from '../adapters/naver-blog/index.js';
 import { odooAdapter } from '../adapters/odoo/index.js';
 import { bigcommerceAdapter } from '../adapters/bigcommerce/index.js';
 import { shopifyAdapter } from '../adapters/shopify/index.js';
 import { soloistAdapter } from '../adapters/soloist/index.js';
 import { squarespaceAdapter } from '../adapters/squarespace/index.js';
 import { substackAdapter } from '../adapters/substack/index.js';
+import { tildaAdapter } from '../adapters/tilda/index.js';
 import { lovableAdapter } from '../adapters/lovable/index.js';
 import { webflowAdapter } from '../adapters/webflow/index.js';
 import { weeblyAdapter } from '../adapters/weebly/index.js';
@@ -58,6 +64,7 @@ const builtins: Platform[] = [
 	atombioAdapter,
 	bloggerAdapter,
 	brandcrowdAdapter,
+	canvaAdapter,
 	carrdAdapter,
 	claudeArtifactAdapter,
 	dudaAdapter,
@@ -72,12 +79,14 @@ const builtins: Platform[] = [
 	hubspotAdapter,
 	lovableAdapter,
 	mediumAdapter,
+	naverBlogAdapter,
 	odooAdapter,
 	bigcommerceAdapter,
 	shopifyAdapter,
 	soloistAdapter,
 	squarespaceAdapter,
 	substackAdapter,
+	tildaAdapter,
 	webflowAdapter,
 	weeblyAdapter,
 	wixAdapter,
@@ -91,6 +100,6 @@ for ( const platform of builtins ) {
 // Deployment hosts register through the same public API, and are deliberately
 // a separate list: a host is not a platform, and detecting one says nothing
 // about what built the site.
-for ( const host of [ netlifyHost, boltHost ] ) {
+for ( const host of [ netlifyHost, boltHost, manusHost ] ) {
 	registerHost( host );
 }

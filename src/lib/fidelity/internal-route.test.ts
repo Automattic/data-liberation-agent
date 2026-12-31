@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import { request } from 'playwright';
 import { describe, expect, it, vi } from 'vitest';
-import { checkInternalRoute } from './internal-route.js';
+import { checkInternalRoute, InternalRouteChecks, type InternalRouteOutcome } from './internal-route.js';
 
 async function listen( server: Server ): Promise<string> {
 	await new Promise<void>( resolve => server.listen( 0, '127.0.0.1', resolve ) );
@@ -82,5 +82,34 @@ describe( 'candidate-local HTTP inspection', () => {
 			expect( forbiddenRequests ).toBe( 0 );
 			expect( seen.some( path => path.includes( '/never' ) || path.startsWith( 'localhost:' ) ) ).toBe( false );
 		} finally { await context.dispose(); await close( server ); await close( forbidden ); }
+	} );
+} );
+
+describe( 'route checks shared by one comparison', () => {
+	const outcome = ( path: string, status: number ): InternalRouteOutcome => ( { path, status, redirects: 0, outcome: status === 200 ? 'reachable' : 'http-error' } );
+
+	it( 'requests a reachable route once per scope, also for concurrent pages', async () => {
+		const checks = new InternalRouteChecks();
+		const run = vi.fn( async () => outcome( '/about/', 200 ) );
+		const results = await Promise.all( [ 1, 2, 3 ].map( () => checks.check( 'phone', '/about/', run ) ) );
+		results.push( await checks.check( 'phone', '/about/', run ) );
+		expect( run ).toHaveBeenCalledTimes( 1 );
+		expect( results ).toEqual( Array( 4 ).fill( outcome( '/about/', 200 ) ) );
+		await checks.check( 'desktop', '/about/', run );
+		await checks.check( 'phone', '/contact/', run );
+		expect( run ).toHaveBeenCalledTimes( 3 );
+	} );
+
+	it( 'never shares a failed check', async () => {
+		const checks = new InternalRouteChecks();
+		const run = vi.fn<() => Promise<InternalRouteOutcome>>()
+			.mockResolvedValueOnce( outcome( '/a/', 500 ) ).mockRejectedValueOnce( new Error( 'closed' ) ).mockResolvedValue( outcome( '/a/', 200 ) );
+		// Concurrent: the second page does not inherit the first one's failure.
+		const [ first, second ] = await Promise.allSettled( [ checks.check( 's', '/a/', run ), checks.check( 's', '/a/', run ) ] );
+		expect( first ).toMatchObject( { value: { status: 500 } } );
+		expect( second.status ).toBe( 'rejected' );
+		expect( await checks.check( 's', '/a/', run ) ).toMatchObject( { outcome: 'reachable' } );
+		await checks.check( 's', '/a/', run );
+		expect( run ).toHaveBeenCalledTimes( 3 );
 	} );
 } );

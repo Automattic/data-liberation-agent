@@ -3,7 +3,7 @@
  *
  * An adapter can name a source for an image that capture still has to
  * acquire, because the one the page served is not enough to reproduce it at
- * every width (Wix's whole-frame `fill` rendition, `frameWixFillRenditions`).
+ * every width (Wix's whole-frame rendition, `frameWixFillRenditions`).
  * That replacement is a separate request, so it can fail, be throttled, come
  * back empty or arrive after the deadline. The serialized `<img>` keeps the
  * source it was captured with in {@link FALLBACK_SRC_ATTRIBUTE}:

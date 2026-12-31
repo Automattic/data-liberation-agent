@@ -5,7 +5,9 @@
  * reads only these facts, so capture keeps them instead of whole documents:
  *
  * - every `<img src srcset>` outside `<picture>` and without `sizes`, as its
- *   raw `src`, `srcset`, `alt` and `class` attributes (at most 500);
+ *   raw `src`, `srcset`, `alt` and `class` attributes;
+ * - each `<picture>`'s identity, loaded image URL and source-selection inputs.
+ *   Image facts are capped at 500 entries total and 4096 characters per entry;
  * - for each loader slot the baseline document held (given as child-index paths
  *   from `<body>`), a skeleton of the live body: elements on the path keep their
  *   children as tag/id/class shells, the slot's neighbours keep their text and
@@ -23,8 +25,19 @@ export interface ImageSlotFact {
 	class: string;
 }
 
+export interface PictureRenditionFact {
+	ancestorId: string;
+	position: number;
+	alt: string;
+	currentSrc: string;
+	/** Unchanged inputs across widths mean the browser already selects the right files. */
+	selection?: string;
+	ambiguous?: boolean;
+}
+
 export interface ImageRenditionFacts {
 	images: ImageSlotFact[];
+	pictures?: PictureRenditionFact[];
 	/** Skeleton body for the baseline's loader slots; absent when it had none. */
 	loaders?: string;
 }
@@ -36,7 +49,35 @@ export function collectImageRenditionFacts( { slotPaths, maxImages = 500 }: { sl
 		.slice( 0, maxImages )
 		.map( image => ( { src: image.getAttribute( 'src' )!, srcset: image.getAttribute( 'srcset' )!, alt: image.getAttribute( 'alt' ) ?? '', class: image.getAttribute( 'class' ) ?? '' } ) )
 		.filter( image => image.src.length + image.srcset.length + image.alt.length + image.class.length <= 4096 );
-	if ( ! slotPaths.length || ! document.body ) return { images };
+	const pictures: PictureRenditionFact[] = [];
+	const nodes = Array.from( document.querySelectorAll( 'picture' ) );
+	if ( nodes.length ) {
+		const ids = new Map< string, number >();
+		for ( const node of document.querySelectorAll( '[id]:not([id=""])' ) ) ids.set( node.id, ( ids.get( node.id ) ?? 0 ) + 1 );
+		const positions = new Map< Element, Map< Element, number > >();
+		for ( const [ index, picture ] of nodes.slice( 0, Math.max( 0, maxImages - images.length ) ).entries() ) {
+			const children = Array.from( picture.children );
+			const images = children.filter( node => node.localName === 'img' );
+			const image = images[ 0 ] as HTMLImageElement | undefined;
+			if ( ! image ) continue;
+			const ancestor = picture.parentElement?.closest( '[id]:not([id=""])' );
+			if ( ancestor && ! positions.has( ancestor ) ) positions.set( ancestor, new Map( Array.from( ancestor.querySelectorAll( 'picture' ), ( node, i ) => [ node, i ] ) ) );
+			const ancestorId = ancestor?.id ?? '';
+			const position = ancestor ? positions.get( ancestor )!.get( picture )! : index;
+			const { currentSrc, alt } = image;
+			if ( ancestorId.length + currentSrc.length + alt.length > 4096 ) continue;
+			const inputs = ( node: Element, names: string[] ) => names.map( name => node.getAttribute( name ) );
+			const selection = JSON.stringify( [ document.baseURI, inputs( image, [ 'src', 'srcset', 'sizes', 'width', 'height' ] ),
+				children.slice( 0, children.indexOf( image ) ).filter( node => node.localName === 'source' )
+					.map( node => inputs( node, [ 'media', 'type', 'srcset', 'sizes', 'width', 'height' ] ) ) ] );
+			pictures.push( { ancestorId, position, alt, currentSrc,
+				...( ancestorId.length + currentSrc.length + alt.length + selection.length <= 4096 ? { selection } : {} ),
+				...( ( ids.get( ancestorId ) ?? 0 ) > 1 || images.length !== 1 ? { ambiguous: true } : {} ),
+			} );
+		}
+	}
+	const facts = { images, ...( pictures.length ? { pictures } : {} ) };
+	if ( ! slotPaths.length || ! document.body ) return facts;
 	const onPath = new Set< Element >();
 	const slots = new Set< Element >();
 	for ( const path of slotPaths ) {
@@ -74,5 +115,5 @@ export function collectImageRenditionFacts( { slotPaths, maxImages = 500 }: { sl
 		return `${ open( element ) }${ inner }</${ tag }>`;
 	};
 	const loaders = `<!doctype html><html><head></head>${ serialize( document.body ) }</html>`;
-	return loaders.length <= 64 * 1024 ? { images, loaders } : { images };
+	return loaders.length <= 64 * 1024 ? { ...facts, loaders } : facts;
 }

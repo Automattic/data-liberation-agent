@@ -4,11 +4,12 @@ import { copyExclusive, moveExclusive } from './media-fetch/exclusive-file.js';
 import { basename, extname, join, resolve as resolvePath } from 'node:path';
 import postcss from 'postcss';
 import { imageSize } from 'image-size';
-import { rewriteCssUrlReferences, srcsetCandidates } from './srcset.js';
+import { cssUrlTokens } from './css-url-escapes.js';
+import { srcsetCandidates } from './srcset.js';
 import { metadataImageReferences } from './identity-resources.js';
 import { readDocument, withParsedDocuments } from './parsed-documents.js';
 import { MAX_PORTABLE_MEDIA_BYTES, MAX_PORTABLE_MEDIA_DIMENSION, boundedResponsiveRenditions, portableSrcsetRepresentative } from './portable-media-limits.js';
-import { deriveFilenameFromUrl, downloadMedia, existingMediaNames, extensionFromContentType, resolveMediaPath, safeFilename, type DownloadResult } from './media-fetch/media.js';
+import { deriveFilenameFromUrl, downloadMedia, existingMediaNames, extensionFromContentType, imageContentType, resolveMediaPath, safeFilename, type DownloadResult } from './media-fetch/media.js';
 import { isIntegrityError } from './failure-class.js';
 import { launchChromium } from './browser-kit/index.js';
 import { logCaptureMemory } from './capture-memory.js';
@@ -72,16 +73,7 @@ export function resolvedImageOriginal( value: string, resolve?: ImageResolver ):
 	return value;
 }
 
-/** Signature identification is followed by real decode before a record is verified. */
-export function imageContentType( bytes: Buffer ): string | undefined {
-	if ( bytes.subarray( 0, 8 ).equals( Buffer.from( [ 137, 80, 78, 71, 13, 10, 26, 10 ] ) ) ) return 'image/png';
-	if ( bytes[ 0 ] === 255 && bytes[ 1 ] === 216 && bytes[ 2 ] === 255 ) return 'image/jpeg';
-	if ( /^GIF8[79]a$/.test( bytes.toString( 'ascii', 0, 6 ) ) ) return 'image/gif';
-	if ( bytes.toString( 'ascii', 0, 4 ) === 'RIFF' && bytes.toString( 'ascii', 8, 12 ) === 'WEBP' ) return 'image/webp';
-	if ( bytes.toString( 'ascii', 4, 8 ) === 'ftyp' && /avif|avis/.test( bytes.toString( 'ascii', 8, 32 ) ) ) return 'image/avif';
-	if ( /^(?:\s*<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)?<svg[\s>]/i.test( bytes.toString( 'utf8' ).trimStart() ) ) return 'image/svg+xml';
-	return undefined;
-}
+export { imageContentType } from './media-fetch/media.js';
 
 /** Fail closed on unknown signatures; response headers and extensions are not evidence. */
 export function resourceContentType( bytes: Buffer, kind: NonNullable<AssetRecord['kind']>, declaredPath?: string ): string | undefined {
@@ -256,22 +248,24 @@ export function collectAssets( documents: ImageDocuments, resolve?: ImageResolve
 						} );
 						// Browsers load only the face's last src (the cascade), and no current one loads EOT.
 						if ( sources.at( -1 ) !== declaration ) return;
-						for ( const match of declaration.value.matchAll( /url\(\s*["']?([^\s"')]+)["']?\s*\)(?:\s*format\(\s*["']?([^"')]+)["']?\s*\))?/gi ) ) {
-							if ( match[ 2 ]?.toLowerCase() === 'embedded-opentype' ) continue;
-							const refs = reference( match[ 1 ], 'CSS', location );
+						for ( const token of cssUrlTokens( declaration.value ) ) {
+							if ( ! token.url.trim() ) continue;
+							const format = /^\s*format\(\s*["']?([^"')]+)["']?\s*\)/i.exec( declaration.value.slice( token.end ) )?.[ 1 ];
+							if ( format?.toLowerCase() === 'embedded-opentype' ) continue;
+							const refs = reference( token.url, 'CSS', location );
 							// Capture keeps only observed sources, not unused formats, weights or ranges.
 							if ( ! refs.length || ! storedFont( refs[ 0 ].source_url ) ) continue;
-							for ( const ref of refs ) ref.font_face = { family: descriptors.get( 'font-family' ), weight: descriptors.get( 'font-weight' ), style: descriptors.get( 'font-style' ), unicode_range: descriptors.get( 'unicode-range' ), format: match[ 2 ] };
-							add( [ match[ 1 ] ], match[ 1 ], url, refs, 0, 'font' );
+							for ( const ref of refs ) ref.font_face = { family: descriptors.get( 'font-family' ), weight: descriptors.get( 'font-weight' ), style: descriptors.get( 'font-style' ), unicode_range: descriptors.get( 'unicode-range' ), format };
+							add( [ token.url ], token.url, url, refs, 0, 'font' );
 						}
 						return;
 					}
 					if ( ! /^(?:background(?:-image)?|(?:-webkit-)?mask(?:-image)?|border-image(?:-source)?|list-style(?:-image)?|content)$/i.test( declaration.prop ) ) return;
 					const location = `declaration:${ declarationIndex++ }:${ declaration.prop }`;
-					rewriteCssUrlReferences( declaration.value, source => {
+					for ( const token of cssUrlTokens( declaration.value ) ) {
 						// A local-document URL does not identify an image, even in a captured sheet.
-						const value = source.trim();
-						if ( ! value || value.startsWith( '#' ) ) return source;
+						const value = token.url.trim();
+						if ( ! value || value.startsWith( '#' ) ) continue;
 						const refs = reference( value, 'CSS', location ).filter( ref => {
 							const target = new URL( ref.source_url );
 							const document = new URL( documentUrl );
@@ -279,8 +273,7 @@ export function collectAssets( documents: ImageDocuments, resolve?: ImageResolve
 							return target.href !== document.href;
 						} );
 						if ( refs.length ) add( [ value ], value, url, refs );
-						return source;
-					} );
+					}
 				} );
 			} catch { /* The stylesheet owner reports malformed CSS. */ }
 		}
@@ -356,8 +349,54 @@ export function svgDeclaredSize( bytes: Buffer ): { width: number; height: numbe
 	return { width: Math.max( 1, Math.round( width ) ), height: Math.max( 1, Math.round( height ) ) };
 }
 
+/** Only skip the pixel check for formats that cannot encode transparency in these bytes. */
+function needsAlphaCheck( bytes: Buffer, detectedType: string ): boolean {
+	if ( detectedType === 'image/jpeg' ) return false;
+	if ( detectedType === 'image/png' ) {
+		if ( bytes.length < 33 || bytes.readUInt32BE( 8 ) !== 13 || bytes.toString( 'latin1', 12, 16 ) !== 'IHDR' ) return true;
+		// Grayscale, RGB and indexed color have no alpha channel, but can use tRNS.
+		const colorType = bytes[ 25 ];
+		if ( colorType !== 0 && colorType !== 2 && colorType !== 3 ) return true;
+		let hasImageData = false;
+		for ( let offset = 33; offset + 12 <= bytes.length; ) {
+			const size = bytes.readUInt32BE( offset );
+			const next = offset + 12 + size; // Length, type, payload, CRC.
+			if ( next > bytes.length ) return true;
+			const chunk = bytes.toString( 'latin1', offset + 4, offset + 8 );
+			// Animation can composite a frame against a transparent background.
+			if ( chunk === 'tRNS' || chunk === 'acTL' || chunk === 'fcTL' || chunk === 'fdAT' ) return true;
+			if ( chunk === 'IDAT' ) hasImageData = true;
+			if ( chunk === 'IEND' ) return ! hasImageData || size !== 0;
+			offset = next;
+		}
+	}
+	if ( detectedType === 'image/webp' ) {
+		const end = 8 + bytes.readUInt32LE( 4 );
+		if ( end > bytes.length ) return true;
+		let hasLossyData = false;
+		let offset = 12;
+		for ( ; offset + 8 <= end; ) {
+			const chunk = bytes.toString( 'latin1', offset, offset + 4 );
+			const size = bytes.readUInt32LE( offset + 4 );
+			const next = offset + 8 + size + ( size % 2 ); // RIFF pads odd-sized chunks.
+			if ( next > end ) return true;
+			if ( chunk === 'VP8X' ) {
+				if ( offset !== 12 || size !== 10 || ( bytes[ offset + 8 ] & 0x12 ) !== 0 ) return true; // Alpha or animation.
+			} else if ( chunk === 'VP8 ' ) {
+				hasLossyData = true;
+			} else if ( chunk !== 'ICCP' && chunk !== 'EXIF' && chunk !== 'XMP ' ) {
+				// Includes ALPH, lossless VP8L, animation and unknown chunks.
+				return true;
+			}
+			offset = next;
+		}
+		return ! hasLossyData || offset !== end;
+	}
+	return true;
+}
+
 async function decodeImage( page: import('playwright').Page, bytes: Buffer, contentType: string ) {
-	return page.evaluate( async ( { data, downscale, maxBytes, maxDimension } ) => {
+	return page.evaluate( async ( { data, checkAlpha, downscale, maxBytes, maxDimension } ) => {
 		const image = new Image();
 		image.src = data;
 		let timer: ReturnType<typeof setTimeout> | undefined;
@@ -377,6 +416,11 @@ async function decodeImage( page: import('playwright').Page, bytes: Buffer, cont
 		const overBound = image.width * image.height > 40_000_000;
 		if ( overBound && ! ( downscale && scale < 1 ) )
 			throw new Error( 'image dimensions outside decode bound' ); // failure-class: operational
+		if ( ! checkAlpha && ! ( downscale && scale < 1 ) ) {
+			const { width, height } = image;
+			image.removeAttribute( 'src' );
+			return { width, height, alpha: false };
+		}
 		let source: CanvasImageSource = image;
 		if ( overBound ) {
 			const binary = atob( data.slice( data.indexOf( ',' ) + 1 ) );
@@ -419,6 +463,7 @@ async function decodeImage( page: import('playwright').Page, bytes: Buffer, cont
 			image.removeAttribute( 'src' );
 		}
 	}, { data: `data:${ contentType };base64,${ bytes.toString( 'base64' ) }`,
+		checkAlpha: needsAlphaCheck( bytes, contentType ),
 		downscale: contentType !== 'image/svg+xml' && bytes.length > MAX_PORTABLE_MEDIA_BYTES,
 		maxBytes: MAX_PORTABLE_MEDIA_BYTES, maxDimension: MAX_PORTABLE_MEDIA_DIMENSION } );
 }
@@ -464,7 +509,7 @@ interface Acquired {
  * Stub aliases are a compatibility projection, never evidence of rendition bytes.
  * Alternatives use the same download/signature/decode path and remain distinct records.
  */
-export async function captureAssets( root: string, documents: ImageDocuments, deadline?: number, resolve?: ImageResolver ): Promise<AssetRecord[]> {
+export async function captureAssets( root: string, documents: ImageDocuments, deadline?: number, resolve?: ImageResolver, preferredUrl?: import('../platform/types.js').ImageAcquisition['preferredUrl'] ): Promise<AssetRecord[]> {
 	const widths = new Map<string, { width: number; rendered: number }>();
 	// Preserve responsive hints while streaming documents through identity collection.
 	function* inventory(): ImageDocuments {
@@ -486,8 +531,9 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 		}
 	}
 	const manifestPath = join( root, 'resources', 'manifest.json' );
-	const resources: CapturedResourceManifest['resources'] = existsSync( manifestPath )
-		? JSON.parse( readFileSync( manifestPath, 'utf8' ) ).resources ?? {} : {};
+	const manifest: Partial<CapturedResourceManifest> = existsSync( manifestPath ) ? JSON.parse( readFileSync( manifestPath, 'utf8' ) ) : {};
+	const resources = manifest.resources ?? {};
+	const drawn = new Set( manifest.selected );
 	// The hint pass, identity collection and metadata references share one parse per document.
 	const images = withParsedDocuments( () => collectAssets( inventory(), resolve, source => Boolean( resources[ source ] ) ) );
 	logCaptureMemory( 'asset-inventory-complete' );
@@ -584,8 +630,10 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 				images.map( record => ( { record, rendition: false } ) );
 			for ( const parent of images ) {
 				if ( parent.kind !== 'image' ) continue;
-				const captured = parent.source_urls.filter( url => url !== parent.resolved_original && resources[ url ] );
-				for ( const url of boundedResponsiveRenditions( captured, parent.rendition_widths ) ) {
+				// A retired rendition is recorded under the representative's file; it is not one of its own.
+				const representative = resources[ parent.resolved_original ]?.path;
+				const captured = parent.source_urls.filter( url => url !== parent.resolved_original && resources[ url ] && resources[ url ].path !== representative );
+				for ( const url of boundedResponsiveRenditions( captured, parent.rendition_widths, drawn ) ) {
 					jobs.push( { record: {
 						kind: 'image', destination_owner: parent.destination_owner,
 						source_urls: [ url ], references: parent.references.filter( reference => reference.source_url === url ),
@@ -618,7 +666,7 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 						throw new Error( 'resource acquisition deadline reached' ); // failure-class: operational
 					if ( ! cachedPath ) {
 						// Download into a private directory; publication names it in media/.
-						const result = await downloadMedia( source, stageJob(), reserved, undefined, { preserveOriginal: true, deadline } );
+						const result = await downloadMedia( source, stageJob(), reserved, undefined, { preserveOriginal: true, deadline, preferredUrl: record.kind === 'image' ? preferredUrl?.( source ) : undefined } );
 						if ( ! result.localPath ) throw new Error( result.error ?? 'resource download failed' ); // failure-class: operational
 						staged = { path: result.localPath, filename: result.filename! };
 					}

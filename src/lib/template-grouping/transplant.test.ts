@@ -195,6 +195,16 @@ it('derives the member\'s own images where a runtime or the server painted them 
 	expect(derived.ok && compareDerivedWithCapture({ derivedHtml: derived.html, realHtml: expected, baseUrl: 'https://fixture.example/blog/member' }).equal).toBe(true);
 });
 
+it('keeps the representative\'s featured image on a shared listing card that links to the representative', () => {
+	const cdn = 'https://images.example/content/v1';
+	const card = `<footer><div class="recent-posts"><a href="/blog/sample-post/"><img src="${cdn}/rep/banner.jpg?format=750w" alt="Sample Post"></a><a href="/blog/other-post/"><img src="${cdn}/other/banner.jpg" alt="Other Post"></a></div></footer>`;
+	const server = `<html><head></head><body><div class="banner"></div><h1>Post</h1>${card}</body></html>`;
+	const painted = (image: string) => `<html><head></head><body><div class="banner" style="background-image: url(&quot;${image}?format=1500w&quot;)"></div><h1>Post</h1>${card}</body></html>`;
+	const derived = deriveMemberDocument({ repServerHtml: server, repProcessedHtml: painted(`${cdn}/rep/banner.jpg`), memberServerHtml: server, baseUrl: 'https://fixture.example/blog/sample-post', featuredImages: { representative: `${cdn}/rep/banner.jpg`, member: `${cdn}/member/banner.jpg` } });
+	expect(derived.ok && derived.html).toContain(`<a href="/blog/sample-post/"><img src="${cdn}/rep/banner.jpg?format=750w"`);
+	expect(derived.ok && derived.html).toContain(`url(&quot;${cdn}/member/banner.jpg?format=1500w&quot;)`);
+});
+
 /**
  * The #784 phase-1 fixture, reduced from the 24-route acceptance fixture: a
  * home page and six posts sharing one template, one post with a two-column
@@ -302,6 +312,31 @@ describe( 'template-clusters (phase 1 transplant, #784)', () => {
 		}
 	} );
 
+	describe( 'alternate-language links (#2916)', () => {
+		const pair = ( slug: string, language = 'en' ): string => `<link rel="alternate" hreflang="ar" href="${ BASE }/ar/${ slug }/"><link rel="alternate" hreflang="${ language }" href="${ BASE }/en/${ slug }/">`;
+		const feed = ( slug: string ): string => `<link rel="alternate" type="application/rss+xml" href="${ BASE }/${ slug }/feed/">`;
+		const page = ( slug: string, head: string ): string => serverDocument( slug, undefined, head );
+		const alternates = ( repHead: string, memberHead: string ): string[] => {
+			const repHtml = page( 'post-1', repHead );
+			const derivation = deriveMemberDocument( { repServerHtml: repHtml, repProcessedHtml: repHtml, memberServerHtml: page( 'post-2', memberHead ), baseUrl: BASE } );
+			if ( ! derivation.ok ) throw new Error( derivation.gate.reason );
+			expect( derivation.html ).toContain( '<h1 class="post-title">post-2</h1>' );
+			const [ head ] = derivation.html.split( '</head>' );
+			return head!.match( /<link rel="alternate"[^>]*>/g ) ?? [];
+		};
+		const links = ( html: string ): string[] => html.match( /<link[^>]*>/g )!;
+
+		it.each( [
+			[ 'replaces the representative pair, matching hreflang in any case', pair( 'post-1', 'EN' ), pair( 'post-2' ), links( pair( 'post-2' ) ) ],
+			[ 'pairs by language, not by order', pair( 'post-1' ), links( pair( 'post-2' ) ).reverse().join( '' ), links( pair( 'post-2' ) ) ],
+			[ 'adds a pair only the member declares', '', pair( 'post-2' ), links( pair( 'post-2' ) ) ],
+			[ 'drops a pair only the representative declares', pair( 'post-1' ), '', [] ],
+			[ 'leaves alternates without a language alone', feed( 'post-1' ) + pair( 'post-1' ), feed( 'post-2' ) + pair( 'post-2' ), links( feed( 'post-1' ) + pair( 'post-2' ) ) ],
+		] )( '%s', ( _name, repHead, memberHead, expected ) => {
+			expect( alternates( repHead, memberHead ) ).toEqual( expected );
+		} );
+	} );
+
 	it( 'transplants responsive image attributes and detects stale srcsets (#1475)', () => {
 		const page = ( name: string, width: number, height: number ) => serverDocument( 'Post', `<div width="${ width }" height="${ height }"><picture><source srcset="/img/${ name }.webp 1x" sizes="${ width }px" width="${ width }" height="${ height }"><img src="/img/${ name }.jpg" srcset="/img/${ name }.jpg ${ width }w" sizes="${ width }px" width="${ width }" height="${ height }"></picture></div>` );
 		const repServerHtml = page( 'representative', 1672, 941 );
@@ -319,6 +354,51 @@ describe( 'template-clusters (phase 1 transplant, #784)', () => {
 		expect.soft( compareImages( memberServerHtml.replace( 'member.webp', 'representative.webp' ) ) ).toBe( false );
 		expect( compareImages( result.html ) ).toBe( true );
 		expect( compareImages( memberServerHtml, memberServerHtml.replaceAll( '/img/', `${ BASE }/img/` ) ) ).toBe( true );
+	} );
+
+	// A lightbox link names the full image in an attribute its script chose.
+	it( 'gives a member its own files and links in script-owned attributes, unless capture saw a script write them', () => {
+		const page = ( photo: string, extra = '' ) => serverDocument( 'Photo', `<a id="photo" data-zoom data-full="img/${ photo }-large.jpg" data-set="/img/${ photo }.jpg 1x, /img/${ photo }-large.jpg 2x" data-count="${ photo.length }"${ extra }><img src="img/${ photo }.jpg"></a>` );
+		const repServerHtml = page( 'first', ' data-next="/photos/second"' );
+		const memberServerHtml = page( 'second' );
+		const derive = ( repProcessedHtml: string ) => {
+			const result = deriveMemberDocument( { repServerHtml, repProcessedHtml, memberServerHtml, baseUrl: BASE } );
+			if ( ! result.ok ) throw new Error( result.gate.reason );
+			return result;
+		};
+		const derived = derive( repServerHtml );
+		expect( derived.html ).toContain( 'data-full="img/second-large.jpg" data-set="/img/second.jpg 1x, /img/second-large.jpg 2x" data-count="5"><img src="img/second.jpg">' );
+		expect( derived.references ).toEqual( [ 'img/second-large.jpg', '/img/second.jpg', '/img/second-large.jpg' ] );
+		// Written by a script: the captured value is not the server's, so it stays.
+		const written = derive( repServerHtml.replace( 'data-full="img/first-large.jpg"', 'data-full="blob:9f"' ) );
+		expect( written.html ).toContain( 'data-full="blob:9f"' );
+		// An element capture dropped does not cost the member its derivation.
+		const hint = ( photo: string ) => `<template-hint data-src-page="/photos/${ photo }"></template-hint>`;
+		const dropped = deriveMemberDocument( { repServerHtml: repServerHtml.replace( '</main>', `${ hint( 'first' ) }</main>` ), repProcessedHtml: repServerHtml, memberServerHtml: memberServerHtml.replace( '</main>', `${ hint( 'second' ) }</main>` ), baseUrl: BASE } );
+		expect( dropped.ok ).toBe( true );
+
+		const links = ( derivedHtml: string, realHtml: string ) => compareDerivedWithCapture( { derivedHtml, realHtml, repServerHtml, memberServerHtml, baseUrl: BASE } ).checks.links;
+		expect( links( derived.html, memberServerHtml ) ).toBe( true );
+		const stale = derived.html.replace( 'data-full="img/second-large.jpg"', 'data-full="img/first-large.jpg"' );
+		expect( links( stale, memberServerHtml ) ).toBe( false );
+		// The member's real capture no longer holds the server value either: no evidence.
+		expect( links( stale, memberServerHtml.replace( 'data-full="img/second-large.jpg"', 'data-full="blob:77"' ) ) ).toBe( true );
+	} );
+
+	it( 'points a member\'s controls and named anchors at its own elements, unless capture saw a script write them', () => {
+		const page = ( post: number ) => serverDocument( 'Post', `<a name="${ post }"></a><button aria-controls="share-${ post }" aria-owns="share-${ post }">Share</button><ul id="share-${ post }"><li>Mail</li></ul><label for="mail-${ post }">Mail</label><input id="mail-${ post }">` );
+		const derive = ( repProcessedHtml: string ) => {
+			const result = deriveMemberDocument( { repServerHtml: page( 101 ), repProcessedHtml, memberServerHtml: page( 102 ), baseUrl: BASE } );
+			if ( ! result.ok ) throw new Error( result.gate.reason );
+			return result;
+		};
+		const derived = derive( page( 101 ) );
+		expect( derived.html ).toContain( '<a name="102"></a><button aria-controls="share-102" aria-owns="share-102">Share</button><ul id="share-102">' );
+		expect( derived.html ).toContain( '<label for="mail-102">' );
+		expect( derived.references ).toEqual( [] );
+		expect( derive( page( 101 ).replace( 'aria-controls="share-101"', 'aria-controls="popover-7"' ) ).html ).toContain( 'aria-controls="popover-7" aria-owns="share-102"' );
+		const stale = derived.html.replace( 'aria-controls="share-102"', 'aria-controls="share-101"' );
+		expect( compareDerivedWithCapture( { derivedHtml: stale, realHtml: page( 102 ), repServerHtml: page( 101 ), memberServerHtml: page( 102 ), baseUrl: BASE } ).equal ).toBe( false );
 	} );
 
 	it( 'derives member text and body classes when only volatile post IDs differ (#1455)', () => {
@@ -693,5 +773,78 @@ describe( 'verification compares rendered text (#784)', () => {
 	it( 'still fails on a rendered text difference', () => {
 		const comparison = compareDerivedWithCapture( { derivedHtml: page( 1, '260 views' ), realHtml: page( 1, '87 views' ), baseUrl: BASE } );
 		expect( comparison.checks.text ).toBe( false );
+	} );
+} );
+
+describe( 'feature-detection residue in light renders', () => {
+	// A Modernizr build can leave its test styles at the end of the body on
+	// some page loads and not others: runtime timing, not template.
+	const residue = '<div id="modernizrx" style="display: none;"><style id="smodernizrx">@media (touch-enabled),(modernizr){#modernizr{top:9px;position:absolute}}</style></div>';
+	const render = ( title: string, extra = '' ) => `<html><head><title>${ title }</title><style>.post{margin:0}</style></head><body><main id="content"><article class="post"><h1>${ title }</h1><p>${ title } body.</p></article></main>${ extra }</body></html>`;
+	const base = { baseUrl: 'https://fixture.test/blog/first-post/' };
+
+	it( 'derives a member whose light render lacks the representative\'s leftover test styles', () => {
+		const result = deriveMemberDocument( { ...base, repServerHtml: render( 'First Post', residue ), repProcessedHtml: render( 'First Post' ), memberServerHtml: render( 'Second Post' ) } );
+		expect( result.ok ).toBe( true );
+		if ( result.ok ) expect( result.html ).toContain( '<h1>Second Post</h1>' );
+		const reverse = deriveMemberDocument( { ...base, repServerHtml: render( 'First Post' ), repProcessedHtml: render( 'First Post' ), memberServerHtml: render( 'Second Post', residue ) } );
+		expect( reverse.ok ).toBe( true );
+		if ( reverse.ok ) expect( reverse.html ).not.toContain( 'modernizr' );
+	} );
+
+	it( 'still splits on an authored style difference', () => {
+		const authored = '<style>.post{margin:2rem}</style>';
+		expect( deriveMemberDocument( { ...base, repServerHtml: render( 'First Post' ), repProcessedHtml: render( 'First Post' ), memberServerHtml: render( 'Second Post', authored ) } ) ).toMatchObject( { ok: false, gate: { code: 'cluster_key_mismatch' } } );
+	} );
+} );
+
+describe( 'per-load tokens in script URLs (#2712)', () => {
+	const part = ( value: unknown ) => Buffer.from( JSON.stringify( value ) ).toString( 'base64url' );
+	/** A synthetic JWT: real shape, neutral claims, no real signature. */
+	const token = ( issued: number ) => `${ part( { alg: 'HS256', typ: 'JWT' } ) }.${ part( { sub: 'fixture', exp: issued } ) }.${ part( `signature ${ issued }` ) }`;
+	const render = ( title: string, src: string ) => `<html><head><title>${ title }</title></head><body><main><h1>${ title }</h1><p>${ title } body</p></main><script src="${ src }"></script></body></html>`;
+	const tracker = ( issued: number, path = '/tracker.js', mode = 'live' ) => `${ path }?mode=${ mode }&amp;session=${ token( issued ) }`;
+	const derive = ( memberSrc: string, options: Partial< Parameters< typeof deriveMemberDocument >[ 0 ] > = {} ) => deriveMemberDocument( {
+		repServerHtml: render( 'One', tracker( 1001 ) ),
+		// The capture is another page load than the light render, so it holds a third token.
+		repProcessedHtml: render( 'One', `https://fixture.test${ tracker( 1000 ) }` ),
+		memberServerHtml: render( 'Two', memberSrc ),
+		baseUrl: 'https://fixture.test/one/',
+		...options,
+	} );
+
+	it( 'derives a member whose script URL carries its own token, and ships that token', () => {
+		const result = derive( tracker( 1002 ) );
+		expect( result ).toMatchObject( { ok: true } );
+		if ( ! result.ok ) return;
+		expect( result.html ).toContain( '<h1>Two</h1>' );
+		expect( result.html ).toContain( `https://fixture.test${ tracker( 1002 ) }` );
+		expect( result.html ).not.toContain( token( 1000 ) );
+		expect( result.html ).not.toContain( token( 1001 ) );
+	} );
+
+	it.each( [
+		[ 'path', tracker( 1002, '/other.js' ) ],
+		[ 'host', tracker( 1002, 'https://other.test/tracker.js' ) ],
+		[ 'ordinary parameter', tracker( 1002, '/tracker.js', 'test' ) ],
+		[ 'token parameter name', tracker( 1002 ).replace( 'session=', 'visitor=' ) ],
+		[ 'missing token parameter', '/tracker.js?mode=live' ],
+		[ 'token replaced by an ordinary value', '/tracker.js?mode=live&amp;session=abc' ],
+		[ 'dotted value that is not a token', '/tracker.js?mode=live&amp;session=1.22.333' ],
+	] )( 'still rejects a different %s', ( _name, src ) => {
+		expect( derive( src ) ).toMatchObject( { ok: false, gate: { code: 'cluster_key_mismatch' } } );
+	} );
+
+	it( 'still rejects dotted ordinary values that differ', () => {
+		const versioned = ( version: string ) => `/tracker.js?v=${ version }`;
+		expect( derive( versioned( '1.2.4' ), { repServerHtml: render( 'One', versioned( '1.2.3' ) ) } ) ).toMatchObject( { ok: false, gate: { code: 'cluster_key_mismatch' } } );
+	} );
+
+	it( 'names the documents the gate compared', () => {
+		const other = '/other.js';
+		expect( derive( other ) ).toMatchObject( { gate: { reason: 'the member server document no longer matches its cluster fingerprint' } } );
+		expect( derive( other, { documents: 'rendered' } ) ).toMatchObject( { gate: { reason: 'the member rendered document no longer matches its cluster fingerprint' } } );
+		const rewritten = { repProcessedHtml: render( 'Rewritten', tracker( 1000 ) ), documents: 'rendered' as const };
+		expect( derive( tracker( 1001 ), rewritten ) ).toMatchObject( { gate: { code: 'slot_anchor_unmapped', reason: expect.stringMatching( /than in its rendered document$/ ) } } );
 	} );
 } );

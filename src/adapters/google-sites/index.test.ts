@@ -5,6 +5,9 @@ import { describe, expect } from 'vitest';
 import { it, test } from '../../../test/browser.js';
 import { findAdapter } from '../index.js';
 import { applyCaptureRemovals } from '../../lib/screenshot/apply-removals.js';
+import { canonicalizeInteractionReport } from '../../lib/screenshot/canonicalize-interaction-report.js';
+import { wireCapturedComponents } from '../../lib/static-components.js';
+import type { CapturedComponent } from '../../lib/screenshot/component-states.js';
 import { googleSitesAdapter, canonicalizeGoogleSitesHtml, authoredEmbedDocument } from './index.js';
 import { detection } from './detection.js';
 
@@ -55,6 +58,23 @@ describe('Google Sites adapter', () => {
     const panel = canonicalizeGoogleSitesHtml('<div jscontroller="Panel"><a jsaction="click:go" href="/about">About</a></div>');
     expect(panel).toBe('<div><a href="/about">About</a></div>');
     expect(canonicalizeGoogleSitesHtml('<!DOCTYPE html><html><head></head><body><p jsname="x">x</p></body></html>')).toBe('<!DOCTYPE html><html><head></head><body><p>x</p></body></html>');
+  });
+
+  it('keeps interaction selectors intact while canonicalizing their markup', () => {
+    const selector = 'body > main:nth-of-type(1) > section:nth-of-type(3) > div:nth-of-type(1) > div:nth-of-type(2)';
+    const panel = 'body > main:nth-of-type(1) > section:nth-of-type(3) > div:nth-of-type(1) > div:nth-of-type(3)';
+    const components: CapturedComponent[] = [{ selector, panel, kind: 'tabs', status: 'captured', initial: 'tab-0', transitions: [{ from: 'tab-0', to: 'tab-1', trigger: { selector: `${selector} > button:nth-of-type(2)`, action: 'click' } }], states: [
+      { id: 'tab-0', html: '<div role="tabpanel" id="p0" jsname="x">One</div>' },
+      { id: 'tab-1', html: '<div role="tabpanel" id="p1" jsname="x">Two</div>' },
+    ] }];
+    const report = canonicalizeInteractionReport({ components }, canonicalizeGoogleSitesHtml);
+    const [component] = report.components;
+    expect(component.selector).toBe(selector);
+    expect(component.panel).toBe(panel);
+    expect(component.transitions[0].trigger.selector).toBe(`${selector} > button:nth-of-type(2)`);
+    expect(component.states[0].html).toBe('<div role="tabpanel" id="p0">One</div>');
+    const page = '<!DOCTYPE html><html><body><main><section></section><section></section><section><div><h2>Units</h2><div role="tablist"><button role="tab">A</button><button role="tab">B</button></div><div id="region"></div></div></section></main></body></html>';
+    expect(() => wireCapturedComponents(page, report.components)).not.toThrow();
   });
 });
 

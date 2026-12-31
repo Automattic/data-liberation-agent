@@ -12,17 +12,144 @@ import {
 	combineMediaQueries,
 	DESKTOP_DOCUMENT_CLASS,
 	documentsDiffer,
+	identitySubsetMerge,
 	MIDDLE_DOCUMENT_CLASS,
 	MOBILE_DOCUMENT_CLASS,
 	projectResponsiveIdentityCss,
 	type ResponsiveAssembly,
 	routePhoneDocumentFragments,
 } from './responsive-assembly.js';
+import { readDocument, withParsedDocuments } from './parsed-documents.js';
 import { scopeCss } from './css-scope.js';
 import { middleLayoutSampleWidth } from './screenshot/device-mode.js';
 import { projectViewportClassRules, VIEWPORT_CLASS_RULES_ATTRIBUTE } from './screenshot/viewport-class-states.js';
 
 const dirs: string[] = [];
+
+it.each( [
+	[ 'separate parents', ( id: string ) => `<p><label for="${ id }">City</label></p><p><input id="${ id }"></p>` ],
+	[ 'a select', ( id: string ) => `<label for="${ id }">City</label><select id="${ id }"><option>Paris</option></select>` ],
+	[ 'overlapping ids', ( id: string ) => `<div><label for="${ id }">City</label><input id="${ id }"></div><div><label for="${ id }x">Country</label><input id="${ id }x"></div>` ],
+	[ 'a new caption', ( id: string ) => `<label for="city">${ id === 'x' ? 'City' : 'Town' }</label><input id="city">` ],
+	[ 'a nested hint', ( id: string ) => `<label for="city">City</label><input id="city"><small>${ id === 'x' ? 'Optional' : 'Required' }</small>` ],
+	[ 'an instruction', ( id: string ) => `${ id === 'x' ? '' : 'Required' }<div><label for="city">City</label><input id="city"></div>` ],
+] as const )( 'preserves phone field associations and text with %s', ( _, fields ) => {
+	const form = ( id: string ) => page( `<main id="page"><form>${ fields( id ) }</form></main>` );
+	const desktop = form( 'x' );
+	const phone = form( 'xx' );
+	const result = assembleResponsiveCapture( {
+		rawDesktopHtml: desktop, portableDesktopHtml: desktop, rawMobileHtml: phone, portableMobileHtml: phone, switchWidth: 767,
+	} );
+	const $ = cheerio.load( routePhoneDocumentFragments( result.html, '/index.html' ) );
+	$( `.${ DESKTOP_DOCUMENT_CLASS }, .data-blocks-engine-capture-desktop-only` ).remove();
+	expect( $( 'form' ).text() ).toBe( cheerio.load( phone )( 'form' ).text() );
+	expect( $( 'label' ).map( ( _, label ) => label.attribs.for ).get() ).toEqual(
+		$( 'input,select' ).map( ( _, field ) => field.attribs.id ).get()
+	);
+} );
+
+it( 'preserves phone field instructions beside the form', () => {
+	const layout = ( verb: string ) => page( `<main id="page"><form><label for="city">City</label><input id="city"></form><p>${ verb } to send</p></main>` );
+	const desktop = layout( 'Click' );
+	const phone = layout( 'Tap' );
+	const result = assembleResponsiveCapture( {
+		rawDesktopHtml: desktop, portableDesktopHtml: desktop, rawMobileHtml: phone, portableMobileHtml: phone, switchWidth: 767,
+	} );
+	const $ = cheerio.load( result.html );
+	$( `.${ DESKTOP_DOCUMENT_CLASS }, .data-blocks-engine-capture-desktop-only` ).remove();
+	expect( $( 'p' ).text() ).toBe( 'Tap to send' );
+} );
+
+it.each( [
+	{ name: 'a desktop search form', prefix: '<form id="search"><label for="s">Search</label><input id="s"></form>' },
+	{ name: 'a wrapped search label', prefix: '<form id="search"><label>Search <input id="s"></label></form>' },
+	{ name: 'a line break', hint: [ '<p>By sending you agree</p>', '<p>By sending<br>you agree</p>' ] },
+	{ name: 'separate menus', suffix: [ '<nav id="links">Links</nav>', '<nav id="menu">Menu</nav>' ] },
+] )( 'shares stable fields across two widths with $name', ( { prefix, hint, suffix } ) => {
+	const layout = ( index: number ) => page( `<main id="page">${ index === 0 ? prefix ?? '' : '' }<form><label for="city">City</label><input id="city">${ hint?.[ index ] ?? '' }</form>${ suffix?.[ index ] ?? '' }</main>` );
+	const desktop = layout( 0 );
+	const phone = layout( 1 );
+	const result = assembleResponsiveCapture( {
+		rawDesktopHtml: desktop, portableDesktopHtml: desktop, rawMobileHtml: phone, portableMobileHtml: phone, switchWidth: 767,
+	} );
+	expect( cheerio.load( result.html )( 'main' ) ).toHaveLength( 1 );
+} );
+
+it( 'shows one labelled city field when its form id changes', () => {
+	const layout = ( id: string ) => page( `<main id="page"><h1 id="title">Contact</h1><form id="${ id }"><div>Required${ id === 'wide' ? '' : ' ' }<label for="city">City</label><input id="city"></div></form></main>` );
+	const desktop = layout( 'wide' );
+	const phone = layout( 'narrow' );
+	const result = assembleResponsiveCapture( {
+		rawDesktopHtml: desktop, portableDesktopHtml: desktop, rawMobileHtml: phone, portableMobileHtml: phone, switchWidth: 767,
+	} );
+	const $ = cheerio.load( routePhoneDocumentFragments( result.html, '/index.html' ) );
+	$( `.${ DESKTOP_DOCUMENT_CLASS }, .data-blocks-engine-capture-desktop-only` ).remove();
+	expect( $( 'input' ) ).toHaveLength( 1 );
+	expect( $( 'label' ).attr( 'for' ) ).toBe( $( 'input' ).attr( 'id' ) );
+} );
+
+it( 'keeps the desktop search form available to later export stages', () => {
+	const desktop = page( '<main id="page"><form id="search"><label for="s">Search</label><input id="s"></form><h1>Contact</h1></main>' );
+	const phone = page( '<main id="page"><h1>Contact</h1></main>' );
+	withParsedDocuments( () => {
+		const source = readDocument( desktop );
+		assembleResponsiveCapture( {
+			rawDesktopHtml: desktop, portableDesktopHtml: desktop, rawMobileHtml: phone, portableMobileHtml: phone, switchWidth: 767,
+		} );
+		expect( source( '#search label' ).text() ).toBe( 'Search' );
+	} );
+} );
+
+it.each( [
+	{
+		name: 'the desktop also has a search form',
+		wide: '<form id="search"><label for="s">Search</label><input id="s"></form><form id="contact-wide"><label for="fielda">City</label><input id="fielda"><button>Send</button></form>',
+		narrow: '<form id="contact-narrow"><label for="fieldb">City</label><input id="fieldb"><button>Send</button></form>',
+	},
+	{
+		name: 'a generated form id changes',
+		wide: '<form id=":r1:"><label>City <input name="city"></label><p>Optional</p></form>',
+		narrow: '<form id=":r2:"><label>Town <input name="city"></label><p>Required</p></form>',
+	},
+] )( 'keeps the phone form intact when $name', ( { wide, narrow } ) => {
+	const desktop = page( `<main id="page">${ wide }</main>` );
+	const phone = page( `<main id="page">${ narrow }</main>` );
+	const result = assembleResponsiveCapture( {
+		rawDesktopHtml: desktop, portableDesktopHtml: desktop, rawMobileHtml: phone, portableMobileHtml: phone, switchWidth: 767,
+	} );
+	const $ = cheerio.load( routePhoneDocumentFragments( result.html, '/index.html' ) );
+	$( `.${ DESKTOP_DOCUMENT_CLASS }, .data-blocks-engine-capture-desktop-only` ).remove();
+	expect( $( 'form' ).text() ).toBe( cheerio.load( phone )( 'form' ).text() );
+	expect( $( 'input' ) ).toHaveLength( 1 );
+} );
+
+it( 'keeps different labelled inputs attached despite a shared attribute', () => {
+	const document = ( id: string, placeholder: string ) => `<html><body><main id="application" data-testid="page"><form><input data-testid="email" id="${ id }" placeholder="${ placeholder }"><label for="${ id }">Email</label></form></main></body></html>`;
+	const result = identitySubsetMerge( document( 'input3', 'Full address' ), document( 'input6', 'Address' ) );
+	const $ = cheerio.load( result?.body ?? '' );
+	expect( $( 'input' ).map( ( _, node ) => node.attribs.id ).get().sort() ).toEqual( [ 'input3', 'input6' ] );
+	expect( $( 'label' ).map( ( _, node ) => node.attribs.for ).get().sort() ).toEqual( [ 'input3', 'input6' ] );
+} );
+
+it( 'shows only the desktop fields when two phone forms wrap their email rows', () => {
+	const row = ( id: string, caption = 'Email' ) => `<div><label for="${ id }">${ caption }</label><input id="${ id }"></div>`;
+	const form = ( fields: string ) => `<form>${ fields }<button>Send</button></form>`;
+	const desktop = page( `<main id="page">${ form( row( 'input3' ) + row( 'input4', 'City' ) ) }${ form( row( 'input6' ) ) }</main>` );
+	const phone = page( `<main id="page">${ form( `<section>${ row( 'input9' ) }</section>` + row( 'input10', 'City' ) ) }${ form( `<section>${ row( 'input12' ) }</section>` ) }</main>` );
+	const result = assembleResponsiveCapture( {
+		rawDesktopHtml: desktop, portableDesktopHtml: desktop, rawMobileHtml: phone, portableMobileHtml: phone, switchWidth: 767,
+	} );
+	const $ = cheerio.load( result.html );
+	$( `.${ MOBILE_DOCUMENT_CLASS }, .data-blocks-engine-capture-mobile-only` ).remove();
+	expect( $( 'form input' ).toArray().map( input => input.attribs.id ) ).toEqual( [ 'input3', 'input4', 'input6' ] );
+} );
+
+it( 'keeps matching fields distinct when the form destinations differ', () => {
+	const document = ( id: string, action: string ) => `<html><body><main id="page"><form action="${ action }"><input id="${ id }"><label for="${ id }">Email</label></form></main></body></html>`;
+	const result = identitySubsetMerge( document( 'field1', '/subscribe' ), document( 'field2', '/contact' ), 1023, 'mobile' );
+	const $ = cheerio.load( result?.body ?? '' );
+	expect( $( 'form input' ).map( ( _index, node ) => $( node ).attr( 'id' ) ).get().sort() ).toEqual( [ 'field1', 'field2' ] );
+} );
 
 it.each( [
 	{ name: 'truncated prefixes', desktop: 'The same excerpt continues with more words…', mobile: 'The same excerpt…', clamped: true },
@@ -640,6 +767,26 @@ function evidenceMatchesTree( assembly: ResponsiveAssembly ): void {
 }
 
 describe( 'assembleResponsiveCapture', () => {
+	it.each( [
+		[ 'label input', 'small label input' ],
+		[ 'input label', 'input small label' ],
+		[ 'input label small', 'input small label' ],
+	] )( 'preserves phone hint order from %s to %s', ( desktop, phone ) => {
+		const form = ( id: string, order: string ) => {
+			const fields = order.split( ' ' ).map( tag => tag === 'small' ? '<small>Help</small>' :
+				tag === 'input' ? `<input id="${ id }">` : `<label for="${ id }">Email</label>` );
+			return page( `<main id="page"><form><div>${ fields.join( '' ) }</div></form></main>` );
+		};
+		const wide = form( 'wide1', desktop ), narrow = form( 'small1', phone );
+		const result = assembleResponsiveCapture( {
+			rawDesktopHtml: wide, portableDesktopHtml: wide, rawMobileHtml: narrow, portableMobileHtml: narrow, switchWidth: 767,
+		} );
+		const $ = cheerio.load( result.html );
+		$( `.${ DESKTOP_DOCUMENT_CLASS }, .data-blocks-engine-capture-desktop-only` ).remove();
+		expect( $( 'form div' ).children().toArray().map( node => node.tagName ) ).toEqual( phone.split( ' ' ) );
+		expect( $( 'label' ).attr( 'for' ) ).toBe( $( 'input' ).attr( 'id' ) );
+	} );
+
 	it( 'ships one island when captures differ only in equivalent absolute link spellings (#968)', () => {
 		// The provider evidence had identical island state, but hydration had
 		// canonicalized links in only one viewport. Assembly created the hidden
@@ -719,6 +866,15 @@ describe( 'assembleResponsiveCapture', () => {
 			const target = $( element ).attr( 'for' );
 			expect( $( element ).parent().find( 'input' ).attr( 'id' ) ).toBe( target );
 		} );
+	} );
+
+	it( 'collapses when an unchanged inline style conflicts with authored important CSS', () => {
+		const css = '<style>.post a[imageanchor="1"]{margin-left:0!important}</style>';
+		const post = '<main class="post"><a imageanchor="1" style="margin-left:1em">Post image</a></main>';
+		const desktop = page( `${ post }<iframe style="display:none"></iframe>`, css );
+		const mobile = page( post, css );
+		const result = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+		expect( result.hasMobileDocument ).toBe( false );
 	} );
 
 	it.each( [
@@ -872,6 +1028,94 @@ describe( 'assembleResponsiveCapture', () => {
 		expect( assembly.portableNormalization ).toBe( 'pending' );
 	} );
 
+	it( 'keeps the phone size of a box that holds only a picture when the documents are otherwise equivalent', () => {
+		const box = ( width: string, pictures = 1 ) => page( `<main><h1>About</h1><div class="frame"><div class="crop" style="width:${ width }">${ '<img src="/a.jpg">'.repeat( pictures ) }</div></div></main>` );
+		const assemble = ( rawDesktopHtml: string, rawMobileHtml: string ) =>
+			assembleResponsiveCapture( { rawDesktopHtml, rawMobileHtml, portableDesktopHtml: rawDesktopHtml, portableMobileHtml: rawMobileHtml } );
+		const assembly = assemble( box( '100%' ), box( '1517px' ) );
+		evidenceMatchesTree( assembly );
+		expect( assembly.evidence ).toMatchObject( { outcome: 'collapsed-equivalent', projectedInlineStyles: 1 } );
+		expect( assembly.html ).toContain( 'width:1517px!important' );
+		expect( assembly.html ).toContain( 'style="width:100%"' );
+		// A picture one capture never mounted leaves nothing to pair, and does not undo the collapse.
+		const unmounted = assemble( box( '100%' ), box( '1517px', 0 ) );
+		expect( unmounted.evidence ).toMatchObject( { variants: 1, outcome: 'collapsed-equivalent' } );
+		expect( unmounted.html ).not.toContain( '1517px' );
+	} );
+
+	it( 'keeps the desktop size of a picture box under a learned scale, which was fitted to it', () => {
+		const head = '<style data-blocks-engine-capture-fluid-rules="">@media (max-width:767px){[data-blocks-engine-capture-fluid-segment="desktop-0"]{transform:scale(.5)!important}}</style>';
+		const box = ( size: number, device: string ) => page( `<main><h1>About</h1><div data-blocks-engine-capture-fluid-segment="${ device }-0" style="transform:scale(1)"><div style="width:${ size }px"><img src="/a.jpg"></div></div></main>`, head );
+		const desktop = box( 500, 'desktop' ), mobile = box( 256, 'mobile' );
+		const { html } = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+		expect( html ).toContain( 'style="width:500px"' );
+		expect( html ).not.toContain( '256px' );
+	} );
+
+	it.each( [
+		{ name: 'an equivalent tree', attribute: '', extra: '', outcome: 'collapsed-equivalent' },
+		{ name: 'an identity subset', attribute: ' id="comp-photo"', extra: '<span id="comp-phone">Phone</span>', outcome: 'collapsed-identity-subset' },
+		{ name: 'corresponding content', attribute: '', extra: '<button>Menu</button>', outcome: 'collapsed-identity-subset' },
+	] )( 'keeps a size only the phone capture learned, in $name', async ( { attribute, extra, outcome } ) => {
+		const rule = ( device: string, media: string, css: string ) => `@media ${ media }{:is(#data-blocks-engine-capture-fluid-specificity, [data-blocks-engine-capture-fluid-segment="${ device }-0"]){${ css } !important}}`;
+		const head = ( rules: string ) => `<style data-blocks-engine-capture-fluid-rules="">${ rules }</style>`;
+		const box = ( device: string, style: string, rules: string, more = '' ) => page( `<main${ attribute && ' id="comp-root"' }><h1${ attribute && ' id="comp-title"' }>About the studio</h1><p>Paintings and murals</p><div${ attribute } data-blocks-engine-capture-fluid-segment="${ device }-0" style="${ style }"><img src="/a.jpg" alt="Tree"></div>${ more }</main>`, head( rules ) );
+		const desktop = box( 'desktop', 'width:105%;height:137%', '' );
+		const phone = rule( 'mobile', '(max-width:599px)', 'height: 26vw' ) + rule( 'mobile', '(min-width:600px) and (max-width:899px)', 'height: 27vw' ) + rule( 'mobile', '(min-width:900px)', 'height: 28vw' );
+		const mobile = box( 'mobile', 'width:105%', phone, extra );
+		const assemble = ( rawDesktopHtml: string ) => assembleResponsiveCapture( { rawDesktopHtml, rawMobileHtml: mobile, portableDesktopHtml: rawDesktopHtml, portableMobileHtml: mobile } );
+		const { html, evidence } = assemble( desktop );
+		expect( evidence?.outcome ).toBe( outcome );
+		expect( html ).toMatch( /@media\(max-width:767px\) and \(max-width:599px\)\{[^{]+\{height:26vw!important\}\}/ );
+		expect( html ).toMatch( /@media\(max-width:767px\) and \(min-width:600px\) and \(max-width:899px\)\{[^{]+\{height:27vw!important\}\}/ );
+		// Regimes above the switch belong to the desktop rendering.
+		expect( html ).not.toContain( 'height:28vw!important' );
+		// A height the desktop learned too already covers phone widths.
+		const both = assemble( box( 'desktop', 'width:105%;height:137%', rule( 'desktop', '(max-width:1439px)', 'height: 25vw' ) ) );
+		expect( both.html ).not.toContain( 'height:26vw!important' );
+	} );
+
+	it.each( [
+		{ name: 'keeps it when neither capture left an inline style', kept: [ '' ] },
+		{ name: 'keeps it when both captures left the same inline style', desktopStyle: 'opacity:1', phoneStyle: 'opacity:1', kept: [ '' ] },
+		{ name: 'keeps it when the desktop learned the property only above the switch', desktopMedia: [ '(min-width:1200px)' ], kept: [ '' ] },
+		{ name: 'keeps it in a stretch of phone widths the desktop model skips', desktopMedia: [ '(max-width:499px)', '(min-width:900px)' ], phoneMedia: [ '(max-width:499px)', '(min-width:500px)' ], kept: [ ' and (min-width:500px)' ] },
+		// Unchanged behavior.
+		{ name: 'keeps it beside a desktop inline value', desktopStyle: 'transform:translate(9px, 0px)', kept: [ '' ] },
+		{ name: 'leaves phone widths to a desktop model that covers them', desktopMedia: [ '(max-width:599px)', '(min-width:600px)' ], kept: [] },
+		{ name: 'leaves widths above the switch to the desktop', phoneMedia: [ '(min-width:900px)' ], kept: [] },
+		{ name: 'adds nothing when the phone learned nothing', phoneMedia: [], kept: [] },
+	] as Array<{ name: string; desktopStyle?: string; phoneStyle?: string; desktopMedia?: string[]; phoneMedia?: string[]; kept: string[] }> )( 'phone-learned geometry on a shared element: $name', ( { desktopStyle = '', phoneStyle = '', desktopMedia = [], phoneMedia = [ '' ], kept } ) => {
+		const rules = ( device: string, medias: string[], value: string ) => medias.map( media => {
+			const css = `:is(#data-blocks-engine-capture-fluid-specificity, [data-blocks-engine-capture-fluid-segment="${ device }-0"]) { transform: ${ value } !important; }`;
+			return media ? `@media ${ media } {${ css }}` : css;
+		} ).join( '' );
+		for ( const { id, extra, outcome } of [
+			{ id: '', extra: '', outcome: 'collapsed-equivalent' },
+			{ id: 'comp-slide', extra: '<span id="comp-phone">Phone</span>', outcome: 'collapsed-identity-subset' },
+			{ id: '', extra: '<button>Menu</button>', outcome: 'collapsed-identity-subset' },
+		] ) {
+			const slide = ( device: string, style: string, css: string, more = '' ) => page(
+				`<main${ id && ' id="comp-root"' }><h1${ id && ' id="comp-title"' }>Partners</h1><p>Our partners</p><div${ id && ` id="${ id }"` } class="slide" style="${ style }" data-blocks-engine-capture-fluid-segment="${ device }-0"><p>First</p></div>${ more }</main>`,
+				`<style>.slide{transform:translateX(-9999px)}</style><style data-blocks-engine-capture-fluid-rules="">${ css }</style>`
+			);
+			const desktop = slide( 'desktop', desktopStyle, rules( 'desktop', desktopMedia, 'translate(5px, 0px)' ) );
+			const mobile = slide( 'mobile', phoneStyle, rules( 'mobile', phoneMedia, 'translate(0px, 0px)' ), extra );
+			const { html, evidence } = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+			expect( evidence?.outcome ).toBe( outcome );
+			const $ = cheerio.load( html );
+			const element = $( '.slide' );
+			expect( element ).toHaveLength( 1 );
+			// The desktop's own segment still carries its geometry.
+			expect( element.attr( 'data-blocks-engine-capture-fluid-segment' ) ).toBe( 'desktop-0' );
+			const projected = [ ...html.matchAll( /@media\(max-width:767px\)([^{]*)\{([^{}]+)\{transform:translate\(0px, 0px\)!important\}\}/g ) ];
+			expect( projected.map( match => match[ 1 ] ) ).toEqual( kept );
+			for ( const match of projected ) expect( element.is( match[ 2 ] ) ).toBe( true );
+			// Equal inline styles stay where they are: only the learned rules move.
+			if ( desktopStyle === phoneStyle ) expect( element.attr( 'style' ) ).toBe( desktopStyle );
+		}
+	} );
+
 	it( 'collapses an identity subset and records the inserted mobile-only element', () => {
 		const rawDesktop = page( '<div id="comp-root"><p id="comp-copy">Desktop</p></div>' );
 		const rawMobile = page( '<div id="comp-root"><p id="comp-copy">Desktop</p><span id="comp-phone">Phone</span></div>' );
@@ -911,6 +1155,31 @@ describe( 'assembleResponsiveCapture', () => {
 			expect( $( 'body' ).text().match( /Shared heading/g ) ).toHaveLength( 1 );
 			expect( $( 'body' ).text().match( /Shared paragraph/g ) ).toHaveLength( 1 );
 		}
+	} );
+
+	it( 'pairs components whose ids each render names afresh instead of shipping them twice', () => {
+		// A client-rendered design names its tiles with ids generated per load:
+		// the desktop and the phone load of one tile carry different ids that
+		// nothing references. The phone-only menu keeps the pair an identity
+		// subset; the tiles must ship once, with per-width geometry.
+		const tile = ( id: string, src: string, x: number, y: number ) =>
+			`<div id="${ id }" class="tile" style="transform: translate(${ x }px, ${ y }px)"><div class="frame"><img class="pic" src="${ src }" alt=""></div></div>`;
+		const rawDesktop = page( `<main id="site"><section id="gallery"><h2>Gallery</h2>${ tile( 'rA1xK9', '/a.jpg', 10, 0 ) }${ tile( 'rB2yL8', '/b.jpg', 300, 0 ) }</section></main>` );
+		const rawMobile = page( `<main id="site"><button id="menu">Menu</button><section id="gallery"><h2>Gallery</h2>${ tile( 'qZ9kM7', '/a.jpg', 0, 10 ) }${ tile( 'qW8jN6', '/b.jpg', 0, 200 ) }</section></main>` );
+		const assembly = assembleResponsiveCapture( { rawDesktopHtml: rawDesktop, rawMobileHtml: rawMobile, portableDesktopHtml: rawDesktop, portableMobileHtml: rawMobile } );
+		evidenceMatchesTree( assembly );
+		expect( assembly.evidence ).toMatchObject( { outcome: 'collapsed-identity-subset', desktopOnlyElements: 0, mobileOnlyElements: 1 } );
+		const $ = cheerio.load( assembly.html );
+		expect( $( 'img[src="/a.jpg"]' ) ).toHaveLength( 1 );
+		expect( $( 'img[src="/b.jpg"]' ) ).toHaveLength( 1 );
+		expect( $( '.tile.data-blocks-engine-capture-desktop-only, .tile.data-blocks-engine-capture-mobile-only' ) ).toHaveLength( 0 );
+		expect( $( '#menu.data-blocks-engine-capture-mobile-only' ) ).toHaveLength( 1 );
+		expect( assembly.html ).toContain( 'translate(0px, 200px)' );
+
+		// A device-only tile with no counterpart keeps its identity.
+		const extra = rawMobile.replace( '</section>', `${ tile( 'qV7hP5', '/c.jpg', 0, 400 ) }</section>` );
+		const deviceOnly = assembleResponsiveCapture( { rawDesktopHtml: rawDesktop, rawMobileHtml: extra, portableDesktopHtml: rawDesktop, portableMobileHtml: extra } );
+		expect( cheerio.load( deviceOnly.html )( '#qV7hP5.data-blocks-engine-capture-mobile-only' ) ).toHaveLength( 1 );
 	} );
 
 	it( 'swaps id-less chrome per device and pairs components by attribute when an id is one-sided', () => {
@@ -1118,6 +1387,32 @@ describe( 'exportWebsiteCapture responsive assembly', () => {
 		expect( profile.documentsPerRoute ).toBe( dual ? 2 : 1 );
 	}
 
+	it.each( [
+		{ name: 'class styling', css: '.field{color:red}', merged: true },
+		{ name: 'a phone selector', css: '#input6{color:red}', merged: false },
+		{ name: 'a desktop selector', css: '#input3{color:red}', merged: false },
+		{ name: 'a scoped rule', css: '@scope (#input6) { :scope{color:red} }', merged: false },
+		{ name: 'a missing sheet', css: undefined, merged: false },
+		{ name: 'an unknown import', css: '@import "other.css";', merged: false },
+	] )( 'preserves labelled inputs across widths with $name in the phone stylesheet', ( { css, merged } ) => {
+		const form = ( id: string ) => `<main id="page"><form><input class="field" id="${ id }"><label for="${ id }">Email</label></form></main>`;
+		const exported = exportPair( page( form( 'input3' ) ), page( form( 'input6' ), '<link rel="stylesheet" href="/layout.css">' ), css );
+		const $ = cheerio.load( exported.html );
+		expect( wrappers( exported.html ) ).toEqual( { desktop: 0, mobile: 0 } );
+		const expected = merged ? [ 'input3' ] : [ 'input3', 'input6' ];
+		expect( $( 'form input' ).map( ( _, node ) => node.attribs.id ).get().sort() ).toEqual( expected );
+		expect( $( 'form label' ).map( ( _, node ) => node.attribs.for ).get().sort() ).toEqual( expected );
+	} );
+
+	it( 'keeps CSS-sensitive input IDs in the content fallback', () => {
+		const form = ( id: string ) => `<main id="page"><h1>Application</h1><form><input id="${ id }"><label for="${ id }">Email</label></form></main>`;
+		const exported = exportPair( page( form( 'input3' ) ), page( form( 'input6' ) + '<p>Phone only</p>', '<link rel="stylesheet" href="/layout.css">' ) );
+		const $ = cheerio.load( exported.html );
+		expect( $( 'h1' ).text() ).toBe( 'Application' );
+		expect( $( 'input' ).map( ( _, node ) => node.attribs.id ).get().sort() ).toEqual( [ 'input3', 'input6' ] );
+		expect( $( 'label' ).map( ( _, node ) => node.attribs.for ).get().sort() ).toEqual( [ 'input3', 'input6' ] );
+	} );
+
 	it( 'resolves inline and linked phone clips outside the hidden desktop document', async () => {
 		const head = '<link rel="stylesheet" href="https://example.com/layout.css"><style>body:not(.phone){color:black}</style>';
 		const content = '<svg width="0" height="0"><defs><clipPath id="c"><rect width="20" height="40"/></clipPath></defs></svg>' +
@@ -1304,10 +1599,227 @@ describe( 'middle width ranges (#1379)', () => {
 		expect( result.html ).toMatch( /<style media="\(min-width:800px\) and \(max-width:1279px\)">[^<]*:where\(\.data-blocks-engine-capture-middle-document\) \.grid\{display:grid\}/ );
 	} );
 
+	const title = ( css: string, body = '<header><h1 id="title">Title</h1></header><main id="content"><p>Text</p></main>' ) => doc( body, css );
+	const ranges = ( desktop: string, middle: string, mobile: string ) => assembleResponsiveCapture( {
+		rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile, switchWidth: 767,
+		portableMiddleHtml: [ { html: middle, minWidth: 768, maxWidth: 1023 } ],
+	} );
+
+	it( 'keeps phone labels attached when a tablet fold would reuse another field’s id', () => {
+		const form = ( start: number ) => page( `<main id="page"><form>${ [ 'Email', 'City' ].map( ( caption, index ) => {
+			const id = `input${ start + index }`;
+			return `<div><label for="${ id }">${ caption }</label><input id="${ id }"></div>`;
+		} ).join( '' ) }</form></main>` );
+		const $ = cheerio.load( routePhoneDocumentFragments( ranges( form( 1 ), form( 3 ), form( 2 ) ).html, '/index.html' ) );
+		const phone = $( `.${ MOBILE_DOCUMENT_CLASS }` );
+		expect( phone.find( 'input' ).toArray().map( input =>
+			$( input ).siblings( 'label' ).filter( ( _, label ) => label.attribs.for === input.attribs.id ).text()
+		) ).toEqual( [ 'Email', 'City' ] );
+	} );
+
+	it.each( [
+		[ '', 'Required|', 'Required|' ],
+		[ '|Required', '', '' ],
+		[ 'Required|', '|Required', 'Required|' ],
+	] )( 'preserves plain field hints across widths (%s, %s, %s)', ( wide, middle, phone ) => {
+		const form = ( id: string, hint: string ) => page( `<main id="page"><form><div>${ ( hint || '|' ).replace( '|', `<label for="${ id }">Email</label><input id="${ id }">` ) }</div></form></main>` );
+		const $ = cheerio.load( ranges( form( 'wide1', wide ), form( 'medium1', middle ), form( 'small1', phone ) ).html );
+		const text = [ DESKTOP_DOCUMENT_CLASS, MIDDLE_DOCUMENT_CLASS, MOBILE_DOCUMENT_CLASS ].map( name => $( `.${ name } form` ).text() );
+		expect( text ).toEqual( [ wide, middle, phone ].map( hint => ( hint || '|' ).replace( '|', 'Email' ) ) );
+	} );
+
+	it.each( [
+		[ 'caption', 'Email *', '', '' ],
+		[ 'outer hint', 'Email', 'Required', '' ],
+		[ 'extra control', 'Email', '', '<select></select>' ],
+	] )( 'keeps the phone field and its %s after a tablet fold', ( _, caption, hint, extra ) => {
+		const form = ( id: string, text = 'Email', prefix = '', suffix = '' ) =>
+			page( `<main id="page"><form><div>${ prefix }<p><label for="${ id }">${ text }</label><input id="${ id }"></p></div>${ suffix }</form></main>` );
+		const result = ranges( form( 'g0x' ), form( 'g1x' ), form( 'g2x', caption, hint, extra ) );
+		const $ = cheerio.load( routePhoneDocumentFragments( result.html, '/index.html' ) );
+		const phone = $( `.${ MOBILE_DOCUMENT_CLASS } form` );
+		expect( phone.text() ).toBe( hint + caption );
+		expect( phone.find( 'label' ).attr( 'for' ) ).toBe( phone.find( 'input' ).attr( 'id' ) );
+		expect( phone.find( 'select' ) ).toHaveLength( extra ? 1 : 0 );
+	} );
+
+	it.each( [
+		[ 'repeated ids', '<input type="hidden" id="token"><input type="hidden" id="token">', '', '' ],
+		[ 'a phone search box', '', '<div id="search">Search<input id="query"></div>', '' ],
+		[ 'spacing in a hint', '', '', ' ' ],
+	] )( 'keeps one document with %s', ( _, prefix, phoneOnly, space ) => {
+		const form = ( phone: boolean ) => page( `<main id="page">${ phone ? phoneOnly : '' }<form>${ prefix }<div>Required${ phone ? space : '' }<label for="email">Email</label><input id="email"></div></form></main>` );
+		const result = ranges( form( false ), form( false ), form( true ) );
+		expect( cheerio.load( result.html )( 'main' ) ).toHaveLength( 1 );
+	} );
+
+	it( 'avoids hidden label targets when two forms reuse a stable input id', () => {
+		const form = ( caption: string ) => `<form><div><label for="email">${ caption }</label><input id="email"></div></form>`;
+		const layout = ( caption: string ) => page( `<main id="page">${ form( caption ) }${ form( 'Email' ) }</main>` );
+		const result = ranges( layout( 'Email' ), layout( 'Email address' ), layout( 'Email' ) );
+		const $ = cheerio.load( routePhoneDocumentFragments( result.html, '/index.html' ) );
+		expect( $( 'main' ) ).toHaveLength( 1 );
+		expect( $( 'form input' ) ).toHaveLength( 2 );
+	} );
+
+	it( 'keeps one document when only a line break changes outside a stable form', () => {
+		const form = ( gap: string ) => page( `<main id="page"><p id="t">Plain${ gap }words here</p><form><label for="email">Email</label><input id="email"></form></main>` );
+		const result = ranges( form( ' ' ), form( ' ' ), form( '<br>' ) );
+		expect( cheerio.load( result.html )( 'main' ) ).toHaveLength( 1 );
+	} );
+
+	it( 'shows one form with a working label when its structure changes on phones', async () => {
+		const form = ( id: string, wrapLabel = false ) => {
+			const label = `<label for="${ id }">Email</label>`;
+			return `<form><div>${ wrapLabel ? `<div>${ label }</div>` : label }<input id="${ id }"></div><button>Send</button></form>`;
+		};
+		const layout = ( content: string ) => page( `<main id="page">${ content }</main>` );
+		const browser = await chromium.launch();
+		try {
+			const tab = await browser.newPage();
+			for ( const change of [ 'form wrapper', 'sibling container', 'label wrapper' ] ) {
+				const wide = ( id: string ) => layout( change === 'sibling container' ? `<div><p>Info</p>${ form( id ) }</div>` : form( id ) );
+				const phone = change === 'sibling container' ? `<div><p>Info</p></div><div>${ form( 'g2x0' ) }</div>` :
+					change === 'form wrapper' ? `<div>${ form( 'g2x0' ) }</div>` : form( 'g2x0', true );
+				const result = ranges( wide( 'g0x0' ), wide( 'g1x0' ), layout( phone ) );
+				await tab.setContent( routePhoneDocumentFragments( result.html, '/index.html' ) );
+				for ( const width of [ 390, 768, 1280, 1440 ] ) {
+					await tab.setViewportSize( { width, height: 800 } );
+					const context = `${ change } at ${ width }px`;
+					const visible = await tab.locator( 'label:visible,input:visible,button:visible' ).evaluateAll( nodes => nodes.map( node => node.tagName ) );
+					expect.soft( visible, context ).toEqual( [ 'LABEL', 'INPUT', 'BUTTON' ] );
+					if ( ! visible.includes( 'LABEL' ) ) continue;
+					await tab.locator( 'label:visible' ).click();
+					expect.soft( await tab.locator( 'input:visible:focus' ).count(), context ).toBe( 1 );
+				}
+			}
+		} finally { await browser.close(); }
+	} );
+
+	it( 'keeps one labelled field across three ranges with a captured class stylesheet', () => {
+		const form = ( id: string ) => page( `<main id="page"><form><input class="field" id="${ id }"><label for="${ id }">Name</label></form></main>`, '<link rel="stylesheet" href="/layout.css">' );
+		const css = new Map( [ [ '/layout.css', '.field{color:red}' ] ] );
+		const desktop = form( 'input3' ), phone = form( 'input9' );
+		const result = assembleResponsiveCapture( {
+			rawDesktopHtml: desktop, rawMobileHtml: phone, portableDesktopHtml: desktop, portableMobileHtml: phone, switchWidth: 767,
+			portableMiddleHtml: [ { html: form( 'input6' ), minWidth: 768, maxWidth: 1023 } ],
+			readLinkedStylesheet: href => css.get( href ),
+		} );
+		const $ = cheerio.load( result.html );
+		expect( $( 'form input' ).map( ( _, node ) => node.attribs.id ).get() ).toEqual( [ 'input3' ] );
+		expect( $( 'form label' ).map( ( _, node ) => node.attribs.for ).get() ).toEqual( [ 'input3' ] );
+	} );
+
+	it( 'keeps the tablet field visible when only the phone has a hint', async () => {
+		const form = ( id: string, hint = '' ) => page( `<main id="page"><form><div><label for="${ id }">Email</label><input id="${ id }">${ hint }</div></form></main>` );
+		const result = ranges( form( 'wide1' ), form( 'medium1' ), form( 'small1', '<small>Help</small>' ) );
+		const browser = await chromium.launch();
+		try {
+			const tab = await browser.newPage( { viewport: { width: 768, height: 800 } } );
+			await tab.setContent( result.html );
+			expect( await tab.locator( 'label:visible' ).allTextContents() ).toEqual( [ 'Email' ] );
+			await tab.locator( 'label:visible' ).click();
+			expect( await tab.locator( 'input:visible:focus' ).count() ).toBe( 1 );
+		} finally { await browser.close(); }
+	} );
+
+	it( 'keeps a shared label id attached when the phone field cannot be renamed', () => {
+		const form = ( id: string, hint = '' ) => page( `<main id="page"><form><div><label id="lab" for="${ id }">Email</label><input id="${ id }">${ hint }</div></form></main>` );
+		const result = ranges( form( 'wide1' ), form( 'medium1' ), form( 'small1', '<small>Help</small>' ) );
+		const $ = cheerio.load( routePhoneDocumentFragments( result.html, '/index.html' ) );
+		expect( $( 'label[for="small1"]' ).text() ).toBe( 'Email' );
+		expect( $( '#lab' ) ).toHaveLength( 1 );
+	} );
+
+	it( 'hides a phone line break on desktop even when all other elements match', () => {
+		const text = ( gap: string ) => page( `<main id="page"><p id="t">Plain${ gap }words here</p></main>` );
+		const result = assembleResponsiveCapture( {
+			rawDesktopHtml: text( ' ' ), portableDesktopHtml: text( ' ' ),
+			rawMobileHtml: text( '<br>' ), portableMobileHtml: text( '<br>' ), switchWidth: 767,
+		} );
+		const $ = cheerio.load( result.html );
+		expect( $( 'style' ).text() ).toContain( `@media(min-width:768px){.${ $( 'br' ).attr( 'class' ) }{display:none!important}}` );
+	} );
+
+	it( 'ships one document when every width range has the same structure, with each style in its own range (#2755)', () => {
+		const result = ranges( title( '#title{font-size:62px}' ), title( '#title{font-size:48px}' ), title( '#title{font-size:24px}' ) );
+		expect( result.hasMobileDocument ).toBe( false );
+		expect( result.evidence ).toMatchObject( { variants: 1, outcome: 'collapsed-equivalent' } );
+		expect( result.evidence?.reason ).toMatch( /^the source selects 3 layouts by width and all reconcile; / );
+		const $ = cheerio.load( result.html );
+		expect( $( 'h1' ) ).toHaveLength( 1 );
+		expect( $( `.${ MIDDLE_DOCUMENT_CLASS }` ) ).toHaveLength( 0 );
+		const media = ( size: string ) => $( 'style' ).toArray().filter( node => $( node ).text().includes( `font-size:${ size }` ) ).map( node => $( node ).attr( 'media' ) );
+		expect( media( '62px' ) ).toEqual( [ '(min-width:768px) and (min-width:1024px)' ] );
+		expect( media( '48px' ) ).toEqual( [ '(min-width:768px) and (max-width:1023px)' ] );
+		expect( media( '24px' ) ).toEqual( [ '(max-width:767px)' ] );
+	} );
+
+	it( 'ships every document when one width range does not reconcile', () => {
+		const desktop = title( '#title{font-size:62px}' );
+		const result = ranges( desktop, title( '#title{font-size:48px}' ), doc( '<section class="stack"><ul><li>Phone only</li></ul></section>' ) );
+		expect( result.evidence ).toMatchObject( { variants: 3, outcome: 'dual-structural' } );
+	} );
+
+	it( 'keeps one runtime class number apart in each width range', () => {
+		// A CSS-in-JS runtime numbers classes per render: `.r1` is a different rule at every width.
+		const page = ( css: string, a: string, b: string ) => title( css, `<main id="content"><p id="a" class="${ a }">A</p><p id="b" class="${ b }">B</p></main>` );
+		const result = ranges(
+			page( '.r1{color:red}.r2{color:orange}', 'r1', 'r2' ),
+			page( '.r3{color:green}.r1{color:lime}', 'r3', 'r1' ),
+			page( '.r3{color:blue}.r1{color:navy}', 'r1', 'r3' )
+		);
+		expect( result.evidence?.variants ).toBe( 1 );
+		const $ = cheerio.load( result.html );
+		// Every generated class on #b that a phone-only stylesheet styles must be the phone's own (.r3, blue).
+		const phoneCss = $( 'style' ).toArray().filter( node => $( node ).attr( 'media' ) === '(max-width:767px)' ).map( node => $( node ).text() ).join( '' );
+		const reached = ( id: string ) => ( $( id ).attr( 'class' ) ?? '' ).split( ' ' )
+			.flatMap( token => [ ...phoneCss.matchAll( /([^{}]+)\{color:(\w+)\}/g ) ].filter( rule => new RegExp( `\\.${ token }(?![\\w-])` ).test( rule[ 1 ] ) ).map( rule => rule[ 2 ] ) );
+		expect( new Set( reached( '#a' ) ) ).toEqual( new Set( [ 'navy' ] ) );
+		expect( new Set( reached( '#b' ) ) ).toEqual( new Set( [ 'blue' ] ) );
+	} );
+
+	it( 'ships every document when only part of the middle layout matches desktop', () => {
+		const desktop = title( '', '<main id="content"><p id="shared">Text</p><aside>Wide</aside></main>' );
+		const middle = title( '', '<main id="content"><p id="shared">Text</p><ul><li>Middle only</li></ul></main>' );
+		expect( ranges( desktop, middle, desktop ).evidence ).toMatchObject( { variants: 3, outcome: 'dual-structural' } );
+	} );
+
+	it( 'ships every document when the middle layout has its own body classes', () => {
+		const desktop = title( '#title{font-size:62px}' );
+		const middle = title( '#title{font-size:48px}' ).replace( '<body>', '<body class="tablet">' );
+		expect( ranges( desktop, middle, title( '#title{font-size:24px}' ) ).evidence ).toMatchObject( { variants: 3, outcome: 'dual-structural' } );
+	} );
+
 	it( 'samples a common tablet width inside the range, else its midpoint', () => {
 		expect( middleLayoutSampleWidth( { minWidth: 800, maxWidth: 1279 } ) ).toBe( 1024 );
 		expect( middleLayoutSampleWidth( { minWidth: 1100, maxWidth: 1199 } ) ).toBe( 1149 );
 		expect( middleLayoutSampleWidth( { minWidth: 800 } ) ).toBeUndefined();
+	} );
+} );
+
+describe( 'phone stylesheet order in a collapsed document', () => {
+	// The phone base sheet differs from desktop's; the narrow sheet after it is
+	// shared and overrides the base at equal specificity.
+	const page = ( base: string, extra = '' ) => `<!DOCTYPE html><html><head><style data-sheet="base">${ base }</style><style data-sheet="narrow">@media (max-width:767px){.pad{padding-top:40px}}</style>${ extra }</head><body><section id="band" class="pad"><p id="copy">Text</p></section></body></html>`;
+	const collapse = ( desktop: string, mobile: string ) => assembleResponsiveCapture( {
+		rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile, switchWidth: 767,
+	} );
+
+	it( 'replays a differing phone stylesheet before the shared one that overrides it', () => {
+		const result = collapse( page( '.pad{padding-top:0;color:red}' ), page( '.pad{padding-top:0;color:blue}' ) );
+		expect( result.evidence?.variants ).toBe( 1 );
+		expect( result.html.indexOf( 'color:blue' ) ).toBeGreaterThan( result.html.indexOf( 'color:red' ) );
+		expect( result.html.indexOf( 'color:blue' ) ).toBeLessThan( result.html.indexOf( 'padding-top:40px' ) );
+		expect( result.html ).not.toContain( 'phone replay' );
+	} );
+
+	it( 'keeps the order around a shared linked stylesheet, and replays a later phone sheet last', () => {
+		const tail = ( color: string ) => `<link rel="stylesheet" href="/shared.css"><style>#copy{color:${ color }}</style>`;
+		const { html } = collapse( page( '.pad{padding-top:0;color:red}', tail( 'black' ) ), page( '.pad{padding-top:0;color:blue}', tail( 'green' ) ) );
+		const at = [ 'color:blue', 'padding-top:40px', '/shared.css', 'color:green' ].map( text => html.indexOf( text ) );
+		expect( at ).not.toContain( -1 );
+		expect( at ).toEqual( [ ...at ].sort( ( a, b ) => a - b ) );
 	} );
 } );
 

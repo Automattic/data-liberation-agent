@@ -3,12 +3,12 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { chromium } from 'playwright';
 import { describe, expect } from 'vitest';
 import { it } from '../../test/browser.js';
-import { documentRedirect, isNavigationTimeout, sameRouteScriptNavigation, navigateSourceDocument, inspectSourceDocument, SOURCE_NAVIGATION_LIMITS, SourceNavigationError, storeExternalBoundary, validateExternalBoundary } from './source-navigation.js';
+import { documentRedirect, isNavigationTimeout, sameRouteScriptNavigation, navigateSourceDocument, navigateSlowSourceDocument, reuseSourceDocument, SLOW_SOURCE_BUDGET_FACTOR, inspectSourceDocument, SOURCE_NAVIGATION_LIMITS, SourceNavigationError, storeExternalBoundary, validateExternalBoundary } from './source-navigation.js';
 import { join } from 'node:path';
 import { SOURCE_DOCUMENT_MAX_BYTES, SOURCE_DOCUMENT_MAX_TOTAL_BYTES } from './source-document-policy.js';
 import { isRouteDrift, navigationDocumentUrl } from './screenshot/document-integrity.js';
 import { SourceRequestGovernors } from './source-request-governor.js';
-import { governSourceContext } from './browser-kit/source-traffic.js';
+import { attributeSourceDocuments, governSourceContext, shareSourceTraffic } from './browser-kit/source-traffic.js';
 
 describe('source response declarations', () => {
 	it('uses the canonical same-site protocol/www boundary without admitting other hosts or ports', async () => {
@@ -55,7 +55,7 @@ describe('source response declarations', () => {
 		const requested = 'https://source.test/';
 		const acquire = (html: string) => async (url: string) => ({url,status:200,headers:{'content-type':'text/html'},body:html});
 		expect((await inspectSourceDocument(requested, acquire(body))).boundary).toBeUndefined();
-		await expect(inspectSourceDocument(requested, acquire(`${body}<meta http-equiv="refresh" content="0;url=http://127.0.0.1/private">`), true)).rejects.toThrow(/internal\/loopback/);
+		await expect(inspectSourceDocument(requested, acquire(`${body}<meta http-equiv="refresh" content="0;url=http://10.0.0.1/private">`), true)).rejects.toThrow(/internal\/loopback/);
 		const requests: string[] = [];
 		const same = await inspectSourceDocument(requested, async url => {
 			requests.push(url);
@@ -67,6 +67,23 @@ describe('source response declarations', () => {
 });
 
 describe.skipIf(!!process.env.SKIP_BROWSER_TESTS || !existsSync(chromium.executablePath()))('bounded main-document navigation', () => {
+	it('delivers a query-only phone redirect without aliasing the scoped route', async ({ serve, newPage }) => {
+		const { origin } = await serve((request, response) => {
+			if (request.url === '/p.html' && request.headers['user-agent']?.includes('Phone')) {
+				response.writeHead(302, {location: '/p.html?m=1'}).end();
+				return;
+			}
+			response.setHeader('content-type', 'text/html');
+			response.end(request.url === '/p.html?m=1' ? '<h1>Phone post</h1>' : '<h1>Desktop post</h1>');
+		});
+		const page = await newPage({userAgent: 'Test Phone', isMobile: true, viewport: {width: 390, height: 844}});
+		const result = await navigateSourceDocument(page, `${origin}/p.html`, {routeScope: {origin, pathPrefixes: ['/'], ignoredQueryParams: []}});
+		expect(result.redirectedTo).toBeUndefined();
+		expect(result.boundary).toBeUndefined();
+		expect(result.navigationUrl).toBe(`${origin}/p.html?m=1`);
+		expect(result.response?.status()).toBe(200);
+		expect(await page.locator('h1').textContent()).toBe('Phone post');
+	});
 	it('admits full large decoded HTML and revalidates late external declarations without fetching them', async ({ serve, newPage }) => {
 		const padding = 'x'.repeat(2 * 1024 * 1024 + 128);
 		const image = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="8" height="8"%3E%3Crect width="8" height="8" fill="red"/%3E%3C/svg%3E';
@@ -141,6 +158,45 @@ describe.skipIf(!!process.env.SKIP_BROWSER_TESTS || !existsSync(chromium.executa
 
 		}
 	}, 60_000);
+	it('renders a second page from the first page\'s response once, unless the source varies by viewport', async ({ serve, newContext }) => {
+		const requests: string[] = [];
+		const { origin } = await serve((request, response) => {
+			if (request.url === '/favicon.ico') { response.end(); return; }
+			requests.push(request.url!);
+			response.setHeader('content-type', 'text/html');
+			// Keeps these out of the device-check handoff, as hosted builders do.
+			response.setHeader('set-cookie', 'edge=seen; Path=/');
+			if (request.url === '/varies') response.setHeader('vary', 'Accept-Encoding, Sec-CH-Viewport-Width');
+			if (request.url === '/moved') { response.writeHead(302, {location: '/moved?full=1'}); response.end(); return; }
+			response.end(`<h1>Response ${requests.length}</h1>`);
+		});
+		const governors = new SourceRequestGovernors();
+		const context = await newContext();
+		await governSourceContext(context, governors, origin);
+		attributeSourceDocuments(context, 'capture-desktop');
+		const source = await context.newPage();
+		const observerContext = await newContext({viewport: {width: 1440, height: 900}});
+		await shareSourceTraffic(context, observerContext);
+		const observer = await observerContext.newPage();
+		attributeSourceDocuments(observer, 'reference-1440', `${origin}/moved`);
+
+		await navigateSourceDocument(source, `${origin}/moved`);
+		reuseSourceDocument(source, observer);
+		await navigateSourceDocument(observer, `${origin}/moved`);
+		expect(requests).toEqual(['/moved', '/moved?full=1']);
+		expect(await observer.locator('h1').textContent()).toBe('Response 2');
+		expect(governors.documentLoads.route(`${origin}/moved`).reused).toEqual({'reference-1440': 2});
+		// The handoff serves one navigation; a later one asks the source.
+		await navigateSourceDocument(observer, `${origin}/moved`);
+		expect(requests).toHaveLength(4);
+		expect(governors.documentLoads.route(`${origin}/moved`).loads['reference-1440']).toBe(2);
+
+		requests.length = 0;
+		await navigateSourceDocument(source, `${origin}/varies`);
+		reuseSourceDocument(source, observer);
+		await navigateSourceDocument(observer, `${origin}/varies`);
+		expect(requests).toEqual(['/varies', '/varies']);
+	});
 	it('uses real HTTP/meta/Refresh evidence without fetching foreign documents and retains same-origin browser identity', async ({ serve, newContext, newPage }) => {
 		let outbound = 0;
 		const { server: foreign } = await serve((_request, response) => { outbound++; response.end('foreign'); });
@@ -301,6 +357,88 @@ describe.skipIf(!!process.env.SKIP_BROWSER_TESTS || !existsSync(chromium.executa
 			}
 		}
 	}, 60_000);
+	it('gives frozen source evidence the single slow-source retry when a cold document outlasts the budget', async ({ serve, newPage }) => {
+		// A cold server-rendered cache: the first request outlasts the budget,
+		// the retry is answered within the slow-source budget.
+		let requests = 0;
+		const { origin } = await serve((request, response) => {
+			response.setHeader('content-type', 'text/html');
+			if (request.url === '/never') return;
+			if (request.url === '/refused') { response.writeHead(302, {location: 'https://foreign.test/'}); response.end(); return; }
+			const delay = ++requests === 1 ? 2_000 : 1_200;
+			setTimeout(() => response.end('<h1 id="text">Cold document</h1>'), delay);
+		});
+		const page = await newPage();
+		const cold = await navigateSlowSourceDocument(page, `${origin}/privacy-policy`, {timeoutMs: 1_000});
+		expect(cold.response?.status()).toBe(200);
+		expect(await page.locator('#text').textContent()).toBe('Cold document');
+		expect(cold.slow).toMatchObject({budgetMs: 1_000, retryBudgetMs: 1_000 * SLOW_SOURCE_BUDGET_FACTOR});
+		expect(isNavigationTimeout(new Error(cold.slow!.error))).toBe(true);
+		// The retry is single and bounded: a dead document still times out.
+		const started = Date.now();
+		const never = await navigateSlowSourceDocument(page, `${origin}/never`, {timeoutMs: 1_000}).catch((error: unknown) => error);
+		expect(isNavigationTimeout(never)).toBe(true);
+		expect(Date.now() - started).toBeLessThan(1_000 * (1 + SLOW_SOURCE_BUDGET_FACTOR) + 2_000);
+		// Non-timeout outcomes are returned as they were, never retried.
+		const served = requests;
+		expect((await navigateSlowSourceDocument(page, `${origin}/refused`, {timeoutMs: 1_000})).boundary).toBeDefined();
+		expect(requests).toBe(served);
+	}, 30_000);
+	it('asks once more for frozen source evidence when the connection died under the request', async ({ serve, newPage }) => {
+		const { origin } = await serve((_request, response) => { response.setHeader('content-type', 'text/html'); response.end('<h1 id="text">Second connection</h1>'); });
+		const page = await newPage();
+		// The kernel's own timeout takes minutes to provoke, so the first fetches report it.
+		let failures = 1;
+		let fetches = 0;
+		const route = page.route.bind(page);
+		page.route = (url, handler, options) => route(url, (intercepted, request) => {
+			const fetch = intercepted.fetch.bind(intercepted);
+			intercepted.fetch = async (...args) => {
+				fetches++;
+				if (failures-- > 0) throw new Error(`route.fetch: read ETIMEDOUT\nCall log:\n  - → GET ${request.url()}`);
+				return fetch(...args);
+			};
+			return handler(intercepted, request);
+		}, options);
+		const recovered = await navigateSlowSourceDocument(page, `${origin}/article`, {timeoutMs: 5_000});
+		expect(recovered.response?.status()).toBe(200);
+		expect(recovered.slow).toBeUndefined();
+		expect(await page.locator('#text').textContent()).toBe('Second connection');
+		expect(fetches).toBe(2);
+		// Bounded: a connection that dies twice is reported.
+		failures = 2;
+		await expect(navigateSlowSourceDocument(page, `${origin}/article`, {timeoutMs: 5_000})).rejects.toThrow('read ETIMEDOUT');
+		expect(fetches).toBe(4);
+	}, 30_000);
+	it('keeps the homepage navigation alive through a source cooldown longer than its timeout', async ({ serve, newContext }) => {
+		let refused = 0;
+		let probes = 0;
+		const { server } = await serve((request, response) => {
+			if (request.method === 'HEAD') probes++;
+			else if (!probes) {
+				refused++;
+				response.writeHead(429, {'retry-after': '0'}).end('Slow down');
+				return;
+			}
+			response.writeHead(200, {'content-type': 'text/html'}).end('<h1>Recovered homepage</h1>');
+		});
+		const origin = `http://127.0.0.1:${(server.address() as {port: number}).port}`;
+		const governors = new SourceRequestGovernors({captureDeadline: Date.now() + 120_000, throttlePausesMs: [1_200]});
+		const governor = governors.forOrigin(origin);
+		// Model successful inventory requests followed by a throttle across routes.
+		for (let i = 0; i < 100; i++) governor.observeBrowserOutcome(200);
+		governor.observeBrowserOutcome(429, '0', undefined, `${origin}/a`);
+		for (const path of ['/a', '/b']) governor.observeBrowserOutcome(429, '0', undefined, origin + path, governor.refusalAdmission());
+		const context = await newContext();
+		await governSourceContext(context, governors, origin);
+		const page = await context.newPage();
+		const result = await navigateSourceDocument(page, `${origin}/`, {timeoutMs: 900});
+		expect(result.response?.status()).toBe(200);
+		expect(await page.locator('h1').textContent()).toBe('Recovered homepage');
+		expect({ refused, probes }).toEqual({ refused: 1, probes: 1 });
+		expect(governor.stats().throttleWaitMs).toBeGreaterThanOrEqual(1_200);
+	}, 15_000);
+
 	it('bounds origin admission by the navigation budget while a throttled slot is held', async ({ serve, newContext }) => {
 		const { server } = await serve((_request, response) => { response.setHeader('content-type', 'text/html'); response.end('<h1>Admitted</h1>'); });
 

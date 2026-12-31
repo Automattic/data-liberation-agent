@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { captureScreenshots } from '../screenshotter.ts';
+import { runWithTrustedOrigins } from '../../../index.ts';
 
 const persistent = process.argv[2] === 'persistent';
 const server = createServer((request, response) => {
@@ -33,7 +34,7 @@ function trackPending(kind, promise) {
 const cleanup = [];
 const logs = [];
 try {
-  const result = await captureScreenshots({
+  const result = await runWithTrustedOrigins([origin], () => captureScreenshots({
     urls: [origin + '/', origin + '/healthy'], primaryUrl: origin + '/', outputDir,
     concurrency: 1, settleMs: 0, evaluateTimeoutMs: 1000, captureImages: true,
     viewports: [{ id: 'desktop', width: 800, height: 600 }],
@@ -63,7 +64,7 @@ try {
       assert.equal(browser.isConnected(), true, 'only the renderer must fail');
     },
     onProgress: () => cleanup.push(browser.contexts().length),
-  });
+  }));
   const manifest = JSON.parse(readFileSync(result.manifestPath, 'utf8'));
   const failurePath = join(outputDir, 'screenshots/failures.json');
   const failures = existsSync(failurePath) ? JSON.parse(readFileSync(failurePath, 'utf8')) : [];

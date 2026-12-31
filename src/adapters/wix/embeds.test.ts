@@ -32,6 +32,18 @@ const APP_WIDGET = `https://dev-wix-languages.appspot.com/widget?pageId=vt13i&co
 const APP_MAP = `https://events.wixapps.net/events-server/html/google-map-v2?locale=de&lat=51.3396955&lng=12.3730747&instance=${ INSTANCE }`;
 const HTML_EMBED = 'https://www-example-hoa-test.filesusr.com/html/cf2dfb_0123456789abcdef0123456789abcdef.html';
 
+it( 'recognizes site-authored documents only at the parsed Wix file host and HTML path', () => {
+	const page = new URL( 'https://studio.example/' );
+	const matches = wixAdapter.liberation!.isEmbeddedDocument!;
+	expect( matches( new URL( 'https://synthetic.filesusr.com/html/viewer' ), page ) ).toBe( true );
+	for ( const src of [
+		'https://synthetic.filesusr.com/media/viewer',
+		'https://synthetic.filesusr.com.example/html/viewer',
+		'https://filesusr.com/html/viewer',
+		'https://video.example/embed?src=https://synthetic.filesusr.com/html/viewer',
+	] ) expect( matches( new URL( src ), page ) ).toBe( false );
+} );
+
 describe( 'isWixGoogleMapFrame', () => {
 	it( 'recognises the Wix map wrapper page', () => {
 		expect( isWixGoogleMapFrame( MAP_WRAPPER ) ).toBe( true );
@@ -181,6 +193,44 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix runtime embed
 		}
 	}, 30_000 );
 
+	const COMMENTS = '<style>body{margin:0;font-family:SiteFont,Verdana,sans-serif;color:rgb(0,71,255)}h2{margin:0;padding:12px 30px;font-size:22px;font-weight:400}#root{height:220px;box-sizing:border-box;display:flex;flex-direction:column}hr{width:100%;box-sizing:border-box}.empty{flex:1;display:flex;flex-direction:column;justify-content:center;line-height:1.5}.empty div{margin:0 auto;max-width:400px}</style><div id="root"><div></div><h2>Blog comments</h2><hr><div class="empty"><div>No comments yet</div><div>Check back soon.</div></div></div>';
+	const appPage = async ( page: Page, body: string ): Promise< void > => {
+		await page.route( 'https://dev-wix-languages.appspot.com/**', ( route ) => route.fulfill( { contentType: 'text/html', body } ) );
+		await page.setContent( `<style>@font-face{font-family:SiteFont;src:local("Courier New"),local("Liberation Mono"),local("DejaVu Sans Mono")}body{margin:0}h2{font:700 40px serif;margin:20px;color:red}iframe{border:0;display:block;width:600px;height:220px}</style><iframe title="Blog Comments" src="${ APP_WIDGET.replace( /&/g, '&amp;' ) }"></iframe><p style="font-family:SiteFont">After</p>` );
+	};
+
+	it( 'rebuilds an App Market widget that only shows text', async ({ newPage }) => {
+		const page = await newPage();
+		await appPage( page, `<div id="late"></div><script>setTimeout( () => { document.getElementById( 'late' ).outerHTML = ${ JSON.stringify( COMMENTS ) }; }, 300 )</script>` );
+		await expect.poll( () => page.frames()[ 1 ].evaluate( () => document.body.innerText ) ).toContain( 'Check back soon.' );
+		const lines = ( scope: Page | import('playwright').Frame ) => scope.evaluate( () => [ ...document.querySelectorAll( 'h2, .empty div, [data-blocks-engine-capture-ported-text] div' ) ].filter( ( line ) => ! line.children.length ).map( ( line ) => {
+			const box = line.getBoundingClientRect();
+			return [ line.textContent, Math.round( box.x ), Math.round( box.y ), Math.round( box.width ), Math.round( box.height ), getComputedStyle( line ).color, getComputedStyle( line ).fontSize ];
+		} ) );
+		const before = await lines( page.frames()[ 1 ] );
+		expect( before ).toHaveLength( 3 );
+		await portWixRuntimeEmbeds( page );
+		expect( await page.locator( 'iframe, [data-blocks-engine-capture-unported-embed]' ).count() ).toBe( 0 );
+		expect( await page.locator( '[data-blocks-engine-capture-ported-text="wix"] h2' ).textContent() ).toBe( 'Blog comments' );
+		expect( await page.content() ).not.toContain( 'instance=' );
+		expect( await lines( page ) ).toEqual( before );
+	}, 30_000 );
+
+	for ( const [ name, extra ] of [
+		[ 'a control', '<button>Log in</button>' ],
+		[ 'a link', '<a href="https://example.test/">Read more</a>' ],
+		[ 'a picture', '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="20" height="20">' ],
+		[ 'a drawn background', '<div style="background-image:linear-gradient(red,blue)">Banner</div>' ],
+		[ 'more than fits its frame', '<div style="height:900px">Tall</div>' ],
+		[ 'a box the page would lay out differently', '<div style="width:123px">Narrow box</div>' ],
+	] ) it( `keeps the note for an App Market widget that shows ${ name }`, async ({ newPage }) => {
+		const page = await newPage();
+		await appPage( page, COMMENTS + extra );
+		await portWixRuntimeEmbeds( page );
+		expect( await page.locator( '[data-blocks-engine-capture-unported-embed="wix"]' ).textContent() ).toBe( wixEmbedNote( 'Blog Comments' ) );
+		expect( await page.locator( 'iframe, [data-blocks-engine-capture-ported-text]' ).count() ).toBe( 0 );
+	}, 30_000 );
+
 	it( 'points an App Market map widget at a Google Maps embed of the location in its URL', async ({ newPage }) => {
 
 		{
@@ -245,10 +295,16 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix runtime embed
 
 		{
 			const page = await newPage();
-			await page.setContent(`<style>#pinnedBottomLeft,#pinnedBottomRight{position:fixed;bottom:0}iframe{width:180px;height:60px}</style>
-			<div id="pinnedBottomRight"><div id="comp-chat-pinned-layer"><iframe title="Wix Chat" src="${APP_WIDGET}"></iframe></div><div id="comp-top-pinned-layer"><a href="#">Back to top</a></div></div>
+			const chatFrame = `https://www.wix.com/_partials/wix-chat-widget/?instance=synthetic.${ base64Url( { appDefId: '14517e1a-3ff0-af98-408e-2bd6953c36a2' } ) }`;
+			await page.route( '**/*', route => route.fulfill( { body: '' } ) );
+			const html = `<style>#pinnedBottomLeft,#pinnedBottomRight{position:fixed;bottom:0}iframe{width:180px;height:60px}</style>
+			<div id="pinnedBottomRight"><div id="comp-chat-pinned-layer"><iframe title="Contact support" src="${chatFrame}"></iframe></div><div id="comp-top-pinned-layer"><a href="#">Back to top</a></div><div id="comp-messenger-pinned-layer"><iframe title="Chat" src="https://messenger.example/embed"></iframe></div></div>
 			<div id="pinnedBottomLeft"><div id="comp-ai-pinned-layer"><div data-hook="AiAssistantWidgetContainer" role="dialog"><textarea></textarea></div></div><div id="comp-ai-min-pinned-layer"><div data-hook="minimizedChat"><button data-hook="minimizedChatButton" aria-label="Chat with AI"></button></div></div></div>
-			<div><iframe title="PDF File Viewer" src="${APP_WIDGET}"></iframe></div>`);
+			<div><iframe title="PDF File Viewer" src="${APP_WIDGET}"></iframe></div>`;
+			const canonical = capture.canonicalizeHtml!( html );
+			expect( canonical ).not.toContain( 'comp-chat-pinned-layer' );
+			expect( canonical ).toContain( 'comp-messenger-pinned-layer' );
+			await page.setContent( html );
 			const policy = cleanupPolicy( wixAdapter.liberation?.cleanupRules );
 			await portWixRuntimeEmbeds(page);
 			await applySourceCleanup(page, policy);
@@ -257,6 +313,7 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix runtime embed
 			expect(report.records.map(record => record.rule)).toEqual(expect.arrayContaining(['wix-chat-launcher','wix-ai-assistant']));
 			expect(await page.locator('[data-blocks-engine-capture-unported-embed="wix"]').count()).toBe(1);
 			expect(await page.locator('#comp-top-pinned-layer a').count()).toBe(1);
+			expect(await page.locator('#comp-messenger-pinned-layer iframe').count()).toBe(1);
 		}
 	} );
 

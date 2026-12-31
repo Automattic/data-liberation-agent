@@ -5,7 +5,7 @@ import { SourceRequestGovernors } from '../source-request-governor.js';
 import { categorizeSourceContext, continueSourceRoute, governSourceContext, sourceLoadInterruptions } from './source-traffic.js';
 
 it('observes native outcomes and paces recovery traffic without holding admission slots', async () => {
-  const context = new EventEmitter() as EventEmitter & BrowserContext;
+  const context = Object.assign(new EventEmitter(), { route: vi.fn() }) as unknown as EventEmitter & BrowserContext;
   const governors = new SourceRequestGovernors({ concurrency: 2, recoveryStep: 1, fallbackRetryAfterMs: 0 });
   const governor = governors.forOrigin('https://source.test');
   governSourceContext(context, governors, 'https://source.test');

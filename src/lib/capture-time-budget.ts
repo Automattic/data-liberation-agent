@@ -66,10 +66,10 @@ export const CAPTURE_BUDGET_DRAIN_MS = 5_000;
  * Sane per-route deadline floor (ms). One route's bounded duration never
  * drops below this, however small the time budget or large the concurrency:
  * the deadline exists to bound a stalled route, not to cap a slow but
- * progressing one. The slowest routes observed during profiling completed in
- * about 8 minutes, so the floor sits above them.
+ * progressing one. Routes with three device documents have needed more than 10
+ * minutes on a busy machine, so the floor sits above that.
  */
-export const ROUTE_DEADLINE_MIN_MS = 600_000;
+export const ROUTE_DEADLINE_MIN_MS = 900_000;
 
 export function validateRouteDeadlineMs( routeDeadlineMs: unknown ): void {
 	if ( routeDeadlineMs !== undefined && ( typeof routeDeadlineMs !== 'number' || ! Number.isSafeInteger( routeDeadlineMs ) || routeDeadlineMs < 0 ) )
@@ -206,6 +206,8 @@ export class RouteTimeBudget {
 	start( url: string ): void {
 		this.started.add( url );
 		this.running.add( url );
+		// A second attempt has its own outcome to commit.
+		this.committed.delete( url );
 		this.startTimes.set( url, this.now() );
 	}
 
@@ -241,11 +243,22 @@ export class RouteTimeBudget {
 		return true;
 	}
 
-	/** Wait for a running route to settle, waking at the deadline if one is due. */
+	/** Running routes the deadline abandons now; none while the entrypoint still runs. */
+	private due(): string[] {
+		if ( this.abandoning || this.now() < this.window.abandonAt || this.running.has( this.entrypoint ) ) return [];
+		return [ ...this.running ].filter( url => ! this.committed.has( url ) );
+	}
+
+	/**
+	 * Wait for a running route to settle, waking at the deadline if one is due.
+	 * The deadline can pass between `abandonIfDue` and this call (a timer may
+	 * also fire just before the clock reaches it), so a route already due
+	 * returns at once: it may never settle.
+	 */
 	async wait( running: ReadonlySet< Promise< void > > ): Promise< void > {
 		const remaining = this.window.abandonAt - this.now();
 		if ( remaining > 0 ) await bounded( Promise.race( running ), remaining );
-		else await Promise.race( running );
+		else if ( ! this.due().length ) await Promise.race( running );
 	}
 
 	/**
@@ -255,8 +268,7 @@ export class RouteTimeBudget {
 	 * most `CAPTURE_BUDGET_DRAIN_MS`. Returns whether routes were abandoned.
 	 */
 	async abandonIfDue( running: ReadonlySet< Promise< void > >, close: () => Promise< void > ): Promise< boolean > {
-		if ( this.abandoning || this.now() < this.window.abandonAt || this.running.has( this.entrypoint ) ) return false;
-		const abandoned = [ ...this.running ].filter( url => ! this.committed.has( url ) );
+		const abandoned = this.due();
 		if ( ! abandoned.length ) return false;
 		for ( const url of abandoned ) this.abandoned.add( url );
 		this.abandoning = true;
@@ -321,7 +333,7 @@ export interface RouteDeadlineAbandonment {
  * (`routeProfileTimeoutDiagnostic`). Routes that finish in time are unaffected.
  */
 export class RouteDeadlines {
-	private readonly timers = new Map< string, NodeJS.Timeout >();
+	private readonly timers = new Map< string, () => void >();
 	private readonly current = new Map< string, RouteDeadlineAbandonment >();
 	private readonly profilePhases = new Map< string, Record< string, string > >();
 	private readonly abandoned = new Map< string, RouteDeadlineAbandonment >();
@@ -331,7 +343,7 @@ export class RouteDeadlines {
 	private navigationAbandonments = 0;
 	private stall = false;
 
-	constructor( readonly deadlineMs: number, private readonly abandon: ( url: string, abandonment: RouteDeadlineAbandonment ) => void, private readonly entrypoint?: string ) {}
+	constructor( readonly deadlineMs: number, private readonly abandon: ( url: string, abandonment: RouteDeadlineAbandonment ) => void, private readonly entrypoint?: string, private readonly scheduleTimeout?: ( url: string, callback: () => void, ms: number ) => () => void ) {}
 
 	/** Admission stays closed once repeated navigation abandonments prove a stall. */
 	get stalled(): boolean {
@@ -363,9 +375,12 @@ export class RouteDeadlines {
 		// Disabled, the promise settles only when the route finishes: the caller
 		// races it against the route to free the slot, so it must never settle first.
 		if ( ! this.enabled ) return expiry;
-		const timer = setTimeout( () => this.fire( url ), this.deadlineMs );
-		timer.unref?.();
-		this.timers.set( url, timer );
+		const fire = () => this.fire( url );
+		const cancel = this.scheduleTimeout?.( url, fire, this.deadlineMs ) ?? (() => {
+			const timer = setTimeout( fire, this.deadlineMs ).unref();
+			return () => clearTimeout( timer );
+		})();
+		this.timers.set( url, cancel );
 		return expiry;
 	}
 
@@ -405,7 +420,7 @@ export class RouteDeadlines {
 	finish( url: string ): void {
 		const timer = this.timers.get( url );
 		if ( timer ) {
-			clearTimeout( timer );
+			timer();
 			this.timers.delete( url );
 		}
 		this.current.delete( url );

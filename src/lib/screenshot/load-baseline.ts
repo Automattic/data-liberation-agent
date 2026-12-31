@@ -6,12 +6,13 @@ import type { PhaseLedger } from './phase-ledger.js';
 import { lockMainFrameNavigation } from './probe-guards.js';
 import { sourceGovernorFor, sourcePacingDelayMs } from '../browser-kit/source-traffic.js';
 import { isSourceTransportThrottle } from '../source-request-governor.js';
+import { SsrfBlockedError } from '../source-address.js';
 import { onSiteOrigin, sameHttpSite } from './same-origin.js';
-import { externalNavigationMessage, navigateSourceDocument, storeExternalBoundary, isNavigationTimeout, maxSourceNavigationBudgetMs, SOURCE_LOAD_INCOMPLETE, SOURCE_SCRIPT_NAVIGATION, SOURCE_NAVIGATION_LIMITS, SOURCE_NAVIGATION_SLOW, SOURCE_NAVIGATION_PACED, SourceNavigationError } from '../source-navigation.js';
+import { externalNavigationMessage, navigateSourceDocument, reuseSourceDocument, storeExternalBoundary, isNavigationTimeout, maxSourceNavigationBudgetMs, SOURCE_LOAD_INCOMPLETE, SOURCE_SCRIPT_NAVIGATION, SOURCE_SCRIPT_REDIRECT, SOURCE_NAVIGATION_LIMITS, SOURCE_NAVIGATION_SLOW, SOURCE_NAVIGATION_PACED, SourceNavigationError } from '../source-navigation.js';
 import { resolveDocumentReferences } from '../document-resource-base.js';
 import { applyCaptureRemovals } from './apply-removals.js';
 import { accessGateRemoval, cleanupPolicyForResponse, applySourceCleanup, readSourceCleanup, cleanupPolicy, type CleanupPolicy } from '../source-cleanup.js';
-import { ACCESS_GATE_SETTLE_MS, accessGateNote, awaitAccessGateOrContent, awaitShellContentRoot, installAccessGatePlaceholder, openAccessGateShell, routeKeptContent, type AccessGateEvidence } from '../access-gate.js';
+import { ACCESS_GATE_SETTLE_MS, awaitAccessGateOrContent, openAccessGateShell, placeAccessGatePlaceholder, routeKeptContent, type AccessGateEvidence } from '../access-gate.js';
 import { navigationDocumentUrl, serverRedirectTarget } from './document-integrity.js';
 import { waitForHiddenEmbeds } from './embed-readiness.js';
 import { nonHtmlDocumentError } from './absent-document.js';
@@ -22,7 +23,17 @@ import { sameOriginPageAnchors } from './unscheduled-anchors.js';
 import { ROUTE_ALIAS_CANONICAL, ROUTE_ALIAS_CLIENT_REDIRECT, queryOnlyCanonicalTarget } from '../route-aliases.js';
 import { routeInScope } from '../url/route-scope.js';
 import { orElse } from '../failure-class.js';
+import { unwatchedCssEntrances } from '../viewport-entrances.js';
+import { scriptLoadFailure } from './script-load.js';
 import { stylesheetLoadFailure } from './stylesheet-load.js';
+
+/** Failure reason for a route whose page gave no answer while it settled. */
+export const PAGE_STALLED_FAILURE = 'page stopped responding while settling';
+
+/** Failure reason for a load on which a widget the platform renders itself stayed a placeholder. */
+export const WIDGET_UNFINISHED_FAILURE = 'a platform widget did not finish loading';
+/** Failure reason for a load on which the script that plays the page's entrances never ran. */
+export const ENTRANCES_UNWATCHED_FAILURE = 'entrance animations are held but nothing on the page plays them';
 
 export async function renderedQueryAlias( page: Page, url: string, scope: ScreenshotOpts['routeScope'] ): Promise< string | undefined > {
 	const canonical = await page.evaluate( () => ( document.querySelector( 'link[rel~="canonical" i][href]' ) as HTMLLinkElement | null )?.href ).catch( orElse( undefined ) );
@@ -58,7 +69,7 @@ interface SourceLoadInput {
 	sourceErrors: () => string[];
 	fail: ( stage: FailureEntry['stage'], error: unknown, attempt?: number ) => void;
 	cleanupPolicy?: CleanupPolicy;
-	resolveClientRedirect?: ( page: Page, url: string ) => Promise<string | undefined>;
+	resolveClientRedirect?: ( page: Page, url: string, destination?: string ) => Promise<string | undefined>;
 	canonicalQueryAlias?: boolean;
 	observeSource?: ScreenshotOpts['observeSource'];
 	recoverIncompleteDocument?: boolean;
@@ -68,10 +79,58 @@ interface SourceLoadInput {
 	learnFluid?: boolean;
 	removeSelectors?: string[];
 	prepareCapture?: ( page: Page, ctx: LiberationContext ) => Promise<void>;
+	/** Called when this load never played its entrances; true asks for another load. */
+	reloadUnwatchedEntrances?: () => boolean;
+	/** Called when the adapter reported a widget this load never finished; true asks for another load. */
+	reloadUnfinishedWidgets?: () => boolean;
+	/** Called when this load lost a script its page needs; true asks for another load. */
+	reloadLostScripts?: () => boolean;
 }
 
 /** Load and prepare the source document before baseline observation. */
 export async function loadSourceBaseline( args: SourceLoadInput ): Promise<SourceLoad | undefined> {
+	let resized = false;
+	const loaded = await loadSource( args, () => { resized = true; } );
+	if ( ! loaded || ! resized ) return loaded;
+	// Consent layout must be measured before its dismissal removes the banner.
+	// Keep those facts, but load a fresh document before taking the baseline:
+	// a source can irreversibly mutate on resize, even after the pose is restored.
+	// The fresh document renders from the response this page already received.
+	await loaded.releaseBaselineNavigation();
+	const { width, height } = args.viewport;
+	const size = args.page.viewportSize();
+	if ( size?.width !== width || size.height !== height ) await args.page.setViewportSize( { width, height } );
+	const measured = args.entry.dismissed;
+	await forgetSession( args.page, args.evaluateTimeoutMs );
+	reuseSourceDocument( args.page, args.page );
+	const fresh = await loadSource( { ...args, consentViewports: undefined } );
+	// The fresh pass still dismisses any remounted banner, but its single-width
+	// reading must not replace or be merged into an already measured ladder.
+	if ( measured && args.entry.dismissed ) {
+		args.entry.dismissed = [ ...measured, ...args.entry.dismissed.slice( measured.length ).filter( next =>
+			!measured.some( prior => prior.kind === next.kind && prior.selector === next.selector && prior.consentBanner?.text === next.consentBanner?.text ) ) ];
+	}
+	return fresh;
+}
+
+/**
+ * Make the next load of this tab a first visit. A source can remember in
+ * sessionStorage what this visitor has already seen, such as entrances that
+ * play once, and leave it out of the next load. The page is about to be left,
+ * so it must not write that memory back either.
+ */
+async function forgetSession( page: Page, evaluateTimeoutMs: number ): Promise<void> {
+	await withEvaluateTimeout( page.evaluate( () => {
+		const session = window.sessionStorage;
+		const setItem = Storage.prototype.setItem;
+		Storage.prototype.setItem = function( key, value ) {
+			if ( this !== session ) setItem.call( this, key, value );
+		};
+		session.clear();
+	} ), evaluateTimeoutMs ).catch( orElse( undefined ) );
+}
+
+async function loadSource( args: SourceLoadInput, onConsentResize?: () => void ): Promise<SourceLoad | undefined> {
 	const { page, url, viewport, outputDir, entry, publicUrlsOnly, sourceErrors, fail, settleMs, evaluateTimeoutMs } = args;
 	const isMobile = viewport.id === 'mobile';
 	let serverHtml: string | undefined;
@@ -147,6 +206,7 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 			// The document arrived; capture's own bounded readiness takes over
 			// from here, so a pending subresource is evidence, not a failure.
 			for ( const redirect of navigation.mobileRedirects ?? [] ) args.diagnostics?.push( { code: 'source_mobile_redirect', reason: `Classified inline-script mobile redirect from ${ redirect.source } at ${ redirect.viewport.width }px to ${ redirect.target } (${ redirect.trigger.condition }); navigation held to retain source HTML and box-tree`, mobileRedirect: redirect } );
+			if ( navigation.scriptRedirectUrl ) args.diagnostics?.push( { code: SOURCE_SCRIPT_REDIRECT, reason: `content-less source document's script navigated to ${ navigation.scriptRedirectUrl }; followed as a redirect to ${ navigation.redirectedTo ?? 'an external boundary' }` } );
 			if ( navigation.scriptNavigationUrl ) args.diagnostics?.push( { code: SOURCE_SCRIPT_NAVIGATION, reason: `source script navigated the delivered document to ${ navigation.scriptNavigationUrl }; replayed as the same route's reload` } );
 			if ( navigation.loadIncomplete ) args.diagnostics?.push( { code: SOURCE_LOAD_INCOMPLETE, reason: `load event did not fire within the ${ budgetMs }ms navigation budget; subresources were still pending` } );
 			if ( navigation.subresourceLoss ) args.diagnostics?.push( { code: 'source_subresource_loss', reason: 'Reset or throttled subresource loads remained after bounded document recovery' } );
@@ -181,10 +241,12 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 				fail( 'goto', err, attempt );
 				return undefined;
 			}
-			if ( mayRetry() && !(err instanceof SourceNavigationError) ) {
+			if ( mayRetry() && !(err instanceof SourceNavigationError) && !(err instanceof SsrfBlockedError) ) {
 				// The governor paces one refusal; a sustained one also needs this
-				// backoff so the route outlasts a burst of resets.
-				if ( ! governor || ! isSourceTransportThrottle( err ) || governor.hasSustainedRefusal ) await navBackoff( attempt );
+				// backoff so the route outlasts a burst of resets. Answers to other
+				// routes clear the governor's count, so this route's own second
+				// refusal counts as sustained too.
+				if ( ! governor || ! isSourceTransportThrottle( err ) || attempt > 1 || governor.hasSustainedRefusal ) await navBackoff( attempt );
 				continue;
 			}
 			fail( 'goto', err, attempt );
@@ -227,8 +289,17 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 	// request during baseline preparation is drift, even if aborting leaves the
 	// old DOM intact. Keep the network boundary without hiding the failure.
 	let documentDrift = false;
-	const baselineDrift = ( destination: string ) => {
+	// The one exception is a redirect the adapter recognises that started after
+	// its own wait ended (a slow page): the destination is the alias target.
+	let loading = true;
+	let lateRedirect: string | undefined;
+	const baselineDrift = async ( destination: string ) => {
 		documentDrift = true;
+		const target = loading ? await args.resolveClientRedirect?.( page, url, destination ).catch( orElse( undefined ) ) : undefined;
+		if ( target && serverRedirectTarget( url, target ) === target ) {
+			lateRedirect = target;
+			return;
+		}
 		if ( ! sameHttpSite( destination, url ) ) {
 			externalNavigation = externalNavigationMessage( destination );
 			fail( 'content', externalNavigation );
@@ -248,6 +319,13 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 			reason: `${ url }: media component ${ selector } remained unmounted at the readiness deadline`,
 		} );
 	} );
+	const followLateRedirect = async () => {
+		if ( ! lateRedirect ) return false;
+		entry.redirectedTo = lateRedirect;
+		await releaseBaselineNavigation();
+		return true;
+	};
+	if ( await followLateRedirect() ) return undefined;
 	// The page's own script moved it to another same-site route through the
 	// History API while it loaded (a client router redirecting `/` to
 	// `/products`). No document request was made and no probe or interaction
@@ -261,9 +339,9 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 		await releaseBaselineNavigation();
 		return undefined;
 	}
-	// The shorter phone pass must not freeze a load-delayed iframe reveal.
-	// No hidden frames means no timer or observer; permanent hides are bounded.
-	if ( isMobile ) await withEvaluateTimeout( page.evaluate( waitForHiddenEmbeds, 5_000 ), evaluateTimeoutMs ).catch( orElse( undefined ) );
+	// The pre-probe snapshot can freeze a load-delayed iframe reveal on any
+	// profile. No hidden frames means no timer or observer; waits are bounded.
+	await withEvaluateTimeout( page.evaluate( waitForHiddenEmbeds, 5_000 ), evaluateTimeoutMs ).catch( orElse( undefined ) );
 	// A provider login withholding the whole route (a members-only page) was
 	// removed by the policy, leaving nothing of the page. Capture it as a
 	// placeholder inside the site's public shell instead (see access-gate.ts).
@@ -273,7 +351,7 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 	// answering during them arrives here; bound these reads too.
 	const stoppedResponding = ( error: unknown, during: string ): undefined => {
 		if ( ! isEvaluateTimeout( error ) ) throw error; // failure-class: operational
-		fail( 'evaluate', `page stopped responding while settling (${ during }): no answer to an evaluate within ${ evaluateTimeoutMs }ms` );
+		fail( 'evaluate', `${ PAGE_STALLED_FAILURE } (${ during }): no answer to an evaluate within ${ evaluateTimeoutMs }ms` );
 		return undefined;
 	};
 	// Detection and placement are one step: a recorded gate removal on a route
@@ -304,7 +382,7 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 		await releaseBaselineNavigation();
 		let shell: string | undefined;
 		try {
-			shell = await openAccessGateShell( page, url );
+			shell = ( await openAccessGateShell( page, url ) )?.shell;
 		} finally {
 			releaseBaselineNavigation = await lockMainFrameNavigation( page, baselineDrift, true );
 		}
@@ -312,14 +390,11 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 			if ( shell ) {
 				await withEvaluateTimeout( applySourceCleanup( page, sourcePolicy ), evaluateTimeoutMs );
 				await waitForStable( page );
-				// The note goes into the shell's content root, between its header and
-				// footer; a runtime-mounted root must exist before it is placed.
-				if ( ! ( await awaitShellContentRoot( page ) ) ) args.diagnostics?.push( { code: 'access_gate_shell_incomplete', reason: `${ url }: public shell ${ shell } showed no content root within ${ ACCESS_GATE_SETTLE_MS }ms` } );
 			}
-			const accessGate: AccessGateEvidence = { ...gate, ...( shell ? { shell } : {} ) };
-			const placed = await withEvaluateTimeout( page.evaluate( installAccessGatePlaceholder, {
-				route: url, gateTitle, note: accessGateNote( gate.provider ), provider: gate.provider,
-			} ), evaluateTimeoutMs );
+			const accessGate: AccessGateEvidence = { ...gate, gateTitle, ...( shell ? { shell } : {} ) };
+			const placed = await placeAccessGatePlaceholder( page, url, accessGate, evaluateTimeoutMs, () => {
+				args.diagnostics?.push( { code: 'access_gate_shell_incomplete', reason: `${ url }: public shell ${ shell } showed no content root within ${ ACCESS_GATE_SETTLE_MS }ms` } );
+			} );
 			accessGate.label = placed.label;
 			entry.accessGate = accessGate;
 			return 'placed';
@@ -335,7 +410,8 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 	// scroll-lock would defeat the scroll-through) and again AFTER (scrolling can
 	// trigger exit-intent / scroll-depth popups). Best-effort: never fails capture.
 	args.phases?.enter( 'lazy-load' );
-	let dismissedEarly = await dismissOverlays( page, { consentViewports: args.consentViewports } );
+	const overlayOptions = { consentViewports: args.consentViewports, onConsentResize };
+	let dismissedEarly = await dismissOverlays( page, overlayOptions );
 	await triggerLazyLoad( page, args.learnFluid === true, { expandContent: false } );
 	// A gate the runtime mounted later still (during lazy load, or over content
 	// it then unmounted) is placed now, on the same terms, before baseline.
@@ -344,11 +420,11 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 		if ( ! late ) return undefined;
 		if ( late === 'placed' ) {
 			await withEvaluateTimeout( markInitialScrollClasses( page ), evaluateTimeoutMs );
-			dismissedEarly = await dismissOverlays( page, { consentViewports: args.consentViewports } );
+			dismissedEarly = await dismissOverlays( page, overlayOptions );
 			await triggerLazyLoad( page, args.learnFluid === true, { expandContent: false } );
 		}
 	}
-	const dismissedLate = await dismissOverlays( page, { consentViewports: args.consentViewports } );
+	const dismissedLate = await dismissOverlays( page, overlayOptions );
 	args.phases?.enter( 'baseline' );
 	const dismissedHere = [ ...dismissedEarly, ...dismissedLate ];
 	if ( dismissedHere.length > 0 ) {
@@ -362,16 +438,17 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 	// progress on it, so stop now with the real reason instead of letting the
 	// next unbounded evaluate wait for the renderer to die.
 	if ( ! ( await pageResponds( page, evaluateTimeoutMs ) ) ) {
-		fail( 'evaluate', `page stopped responding while settling (overlay dismissal / lazy load): no answer to an evaluate within ${ evaluateTimeoutMs }ms` );
+		fail( 'evaluate', `${ PAGE_STALLED_FAILURE } (overlay dismissal / lazy load): no answer to an evaluate within ${ evaluateTimeoutMs }ms` );
 		return undefined;
 	}
 
 	// Seam 1: deterministic adapter-declared removals on the settled page, so they
 	// pollute neither screenshot, carried HTML, mobile carry, nor SectionSpec.
+	const unfinished = new Set<string>();
 	await applyCaptureRemovals( page, {
 		removeSelectors: args.removeSelectors,
 		prepare: args.prepareCapture,
-		ctx: { url, viewport: viewport.id, serverHtml },
+		ctx: { url, viewport: viewport.id, serverHtml, unfinished: widget => { unfinished.add( widget ); } },
 	} );
 
 	// Navigation and lazy-load readiness may have spent their bounds while a
@@ -379,11 +456,49 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 	// baseline geometry, node IDs and HTML are sampled.
 	await waitForFormChoices( page );
 
+	if ( await followLateRedirect() ) return undefined;
+	loading = false;
+
 	const stylesheetFailure = await stylesheetLoadFailure( page );
 	if ( stylesheetFailure ) {
 		fail( 'content', stylesheetFailure );
 		await releaseBaselineNavigation();
 		return undefined;
+	}
+
+	const scriptFailure = args.reloadLostScripts && scriptLoadFailure( page );
+	if ( scriptFailure ) {
+		if ( args.reloadLostScripts!() ) {
+			fail( 'content', scriptFailure );
+			await releaseBaselineNavigation();
+			return undefined;
+		}
+		args.diagnostics?.push( { code: 'source_script_lost', reason: `${ url } (${ viewport.id }): ${ scriptFailure }` } );
+	}
+
+	if ( unfinished.size && args.reloadUnfinishedWidgets ) {
+		const reason = `${ WIDGET_UNFINISHED_FAILURE }: ${ [ ...unfinished ].join( ', ' ) }`;
+		if ( args.reloadUnfinishedWidgets() ) {
+			fail( 'content', reason );
+			await releaseBaselineNavigation();
+			return undefined;
+		}
+		args.diagnostics?.push( { code: 'platform_widget_unfinished', reason: `${ url } (${ viewport.id }): ${ reason }` } );
+	}
+
+	// A page can settle and hydrate without the script that plays its entrances
+	// ever starting. It looks finished, so only the held entrances show it.
+	if ( args.reloadUnwatchedEntrances ) {
+		const unwatched = await unwatchedCssEntrances( page, evaluateTimeoutMs ).catch( orElse( [] as string[] ) );
+		if ( unwatched.length ) {
+			const reason = `${ ENTRANCES_UNWATCHED_FAILURE }: ${ unwatched.length } element(s), first ${ unwatched.slice( 0, 5 ).join( ', ' ) }`;
+			if ( args.reloadUnwatchedEntrances() ) {
+				fail( 'content', reason );
+				await releaseBaselineNavigation();
+				return undefined;
+			}
+			args.diagnostics?.push( { code: 'viewport_entrances_unwatched', reason: `${ url } (${ viewport.id }): ${ reason }` } );
+		}
 	}
 
 	return { serverHtml, navigationUrl, sourcePolicy, get externalNavigation() { return externalNavigation; }, releaseBaselineNavigation };

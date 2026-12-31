@@ -11,6 +11,8 @@ import * as fetching from './media-fetch/safe-fetch.js';
 import { acquireEscalatedMembers } from './template-grouping/index.js';
 import { ManifestQueue } from './screenshot/manifest-queue.js';
 import { normalizedUrl } from './url/route-key.js';
+import { cleanupPolicy } from './source-cleanup.js';
+import { allowLoopbackForTests, runWithSourceResolver } from './source-address.js';
 
 const directories: string[] = [];
 const source = 'https://acquisition.example/';
@@ -57,6 +59,47 @@ describe( 'HTTP document acquisition', () => {
 			expect( result.acquired ).toEqual( [ nav, singleton ] );
 			expect( result.failed.size ).toBe( clusters.length );
 			expect( queue.getEntry( nav )?.html ).toMatch( /^screenshots\/http\// );
+		} finally {
+			fetch.mockRestore();
+		}
+	} );
+	it( 'cleans escalated members with the adapter cleanup policy browser routes receive', async () => {
+		const outputDir = directory();
+		const queue = new ManifestQueue( join( outputDir, 'screenshots/manifest.json' ) );
+		await queue.init();
+		const member = `${ source }search/label/Payhip`;
+		const html = '<!DOCTYPE html><html><head><style>#Attribution1{color:red}.owner{color:blue}</style></head><body>'
+			+ '<article>Owner post</article>'
+			+ '<footer><div class="widget ReportAbuse" id="ReportAbuse1"><a href="https://www.blogger.com/go/report-abuse">Report Abuse</a></div>'
+			+ '<div class="widget Attribution" id="Attribution1">Powered by <a href="https://www.blogger.com">Blogger</a>. Theme images by Michael Elkan</div>'
+			+ '<p class="owner">© Owner footer</p></footer></body></html>';
+		const fetch = vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async url => (
+			{ body: Buffer.from( html ), status: 200, finalUrl: url, headers: new Headers( { 'content-type': 'text/html' } ) }
+		) );
+		const policy = cleanupPolicy( [
+			{ id: 'source-report-abuse', category: 'provider-service', selector: '.widget.ReportAbuse' },
+			{ id: 'source-attribution-widget', category: 'source-attribution', selector: '.widget.Attribution' },
+		] );
+		try {
+			const result = await acquireEscalatedMembers( {
+				outputDir, sourceUrl: source, queue, governors: new SourceRequestGovernors(),
+				profile: { ...profile, variants: [ { id: 'desktop' } ] }, cleanupPolicy: policy,
+				members: [ { url: member, gate: 'runtime_slot_content', reason: 'member slot carries an embed' } ],
+			} );
+			expect( result.acquired ).toEqual( [ member ] );
+			const entry = queue.getEntry( member )!;
+			const written = readFileSync( join( outputDir, entry.html! ), 'utf8' );
+			expect( written ).toContain( 'Owner post' );
+			expect( written ).toContain( '© Owner footer' );
+			expect( written ).not.toContain( 'Report Abuse' );
+			expect( written ).not.toContain( 'Theme images by Michael Elkan' );
+			// Orphaned widget styles go with the widget, as in browser capture.
+			expect( written ).not.toContain( '#Attribution1' );
+			// Same per-route evidence shape browser capture records into cleanup-evidence.json.
+			expect( entry.cleanup?.policy.rules.map( rule => rule.id ) ).toEqual( expect.arrayContaining( [ 'source-report-abuse', 'source-attribution-widget' ] ) );
+			expect( entry.cleanup?.reports ).toHaveLength( 1 );
+			expect( entry.cleanup!.reports[ 0 ]!.records.map( record => record.rule ) ).toEqual( [ 'source-report-abuse', 'source-attribution-widget' ] );
+			expect( entry.cleanup!.reports[ 0 ] ).toMatchObject( { url: member, failures: [], residual: 0 } );
 		} finally {
 			fetch.mockRestore();
 		}
@@ -135,7 +178,7 @@ describe( 'HTTP document acquisition', () => {
 		const result = await acquireHttpDocuments( { url: source, urls: [ source ], outputDir: root, profile, collectAssets: true }, dependencies( fetchImpl ) );
 		expect( result.resources ).toMatchObject( { captured: 1, failures: 0 } );
 		expect( fetchImpl.mock.calls.filter( ( [ input ] ) => String( input ) === asset ) ).toHaveLength( 1 );
-		expect( readFileSync( join( root, result.documents[ 0 ]!.documentPath! ), 'utf8' ) ).toContain( 'https://cdn.example/photo.svg' );
+		expect( readFileSync( join( root, result.documents[ 0 ]!.documentPath! ), 'utf8' ) ).toContain( String.raw`url(https\:\/\/cdn.example\/photo.svg)` );
 	} );
 	it( 'stages shared document dependencies once without inventing a portable-site verdict', async () => {
 		const root = directory();
@@ -218,7 +261,8 @@ describe( 'HTTP document acquisition', () => {
 		const custom = { ...profile, variants: [ { id: 'desktop', headers: { authorization: 'neutral-fixture-token' } } ] };
 		await acquireHttpDocuments( { url: source, urls: [ source ], outputDir: directory(), profile: custom }, dependencies( fetchImpl ) );
 		const blocked = vi.fn<typeof fetch>( async () => new Response( '', { status: 302, headers: { location: 'http://127.0.0.1/' } } ) );
-		const result = await acquireHttpDocuments( { url: source, urls: [ source ], outputDir: directory(), profile: custom }, dependencies( blocked ) );
+		allowLoopbackForTests(false);
+		const result = await acquireHttpDocuments( { url: source, urls: [ source ], outputDir: directory(), profile: custom }, dependencies( blocked ) ).finally(() => allowLoopbackForTests(true));
 		expect( blocked ).toHaveBeenCalledTimes( 1 );
 		expect( result.documents[ 0 ] ).toMatchObject( { status: 'failed', attempts: 1 } );
 	} );
@@ -229,6 +273,19 @@ describe( 'HTTP document acquisition', () => {
 		} }, dependencies( async () => new Response( '<main>Text</main>', { headers: { 'content-type': 'text/html' } } ) ) );
 		expect( result.documents[ 0 ] ).toMatchObject( { status: 'browser_required', error: 'Document is outside the registered acquisition profile: no article in main' } );
 	} );
+	it('does not retry when the source lookup has no allowed address', async () => {
+		const resolve = vi.fn(async () => [{ address: '10.0.0.1', family: 4 }]);
+		const governors = new SourceRequestGovernors();
+		const result = await runWithSourceResolver(resolve, () => acquireHttpDocuments({
+			url: source, urls: [source], outputDir: directory(), governors, profile: { ...profile, variants: [{ id: 'desktop' }] },
+		}));
+		expect(result.documents[0]).toMatchObject({ status: 'failed', attempts: 1, error: expect.stringContaining('SsrfBlockedError') });
+		expect(resolve).toHaveBeenCalledTimes(1);
+		const stats = governors.forOrigin(source).stats();
+		expect(stats.throttleEvents).toBe(0);
+		expect(stats.requestCounts).toMatchObject({ retry: 0, 'refusal-probe': 0 });
+	});
+
 	it( 'rejects non-HTML, oversized bodies, empty preparation and malformed encoding visibly', async () => {
 		const custom: HttpAcquisitionProfile = { ...profile, variants: [ { id: 'desktop' } ], prepare: () => ( { html: '' } ) };
 		const empty = await acquireHttpDocuments( { url: source, urls: [ source ], outputDir: directory(), profile: custom }, dependencies( async () => new Response( '<article>Original</article>', { headers: { 'content-type': 'text/html' } } ) ) );

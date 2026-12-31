@@ -92,6 +92,23 @@ describe( 'JSON-LD extractor', () => {
 		], page ) ).toEqual( [] );
 	} );
 
+	it( 'drops the declared site name a product name repeats as a title suffix', () => {
+		// Squarespace publishes `"<product> — <site title>"` as the Product name.
+		const html = `<html><head>
+			<script type="application/ld+json">${ ld( { '@context': 'http://schema.org', '@type': 'WebSite', url: 'https://shop.example', name: 'Example Gallery' } ) }</script>
+			<script type="application/ld+json">${ ld( { '@context': 'http://schema.org', '@type': 'ProductGroup', name: '“Quiet Field” — Example Gallery', brand: 'Example Gallery', url: page,
+				offers: { '@type': 'Offer', price: 3200, priceCurrency: 'USD' },
+				hasVariant: [ { '@type': 'Product', sku: 'SQ1', name: '“Quiet Field” — Example Gallery', offers: { '@type': 'Offer', price: '3200.00', priceCurrency: 'USD' } } ] } ) }</script>
+			</head><body><h1 class="product-title">“Quiet Field”</h1></body></html>`;
+		const [ product ] = productsFromJsonLd( html, page );
+		expect( product!.name ).toBe( '“Quiet Field”' );
+		expect( product!.variants.map( variant => variant.name ) ).toEqual( [ '“Quiet Field”' ] );
+		// A name that only contains the site name, or is nothing but it, is kept.
+		const own = ( name: string ) => productsFromJsonLd( html.replace( /“Quiet Field” — Example Gallery/g, name ), page )[ 0 ]!.name;
+		expect( own( 'Example Gallery Tote' ) ).toBe( 'Example Gallery Tote' );
+		expect( own( 'Example Gallery' ) ).toBe( 'Example Gallery' );
+	} );
+
 	it( 'reads scripts from captured HTML', () => {
 		const html = `<html><head><script type="application/ld+json">${ ld( { '@type': 'Product', name: 'Linen shirt', offers: { price: '9.99', priceCurrency: 'USD' } } ) }</script></head><body></body></html>`;
 		expect( productsFromJsonLd( html, page ) ).toMatchObject( [ { name: 'Linen shirt', price: '9.99', evidence: { locator: `${ page } script[type="application/ld+json"]:nth(0)` } } ] );
@@ -166,6 +183,37 @@ describe( 'card extractor', () => {
 		expect( productsFromCards( html, 'https://store.example/collections/all' ) ).toEqual( [
 			expect.objectContaining( { name: 'Hat', slug: 'hat', source_url: 'https://store.example/products/hat', price: '15.00', regular_price: '20.00', sale_price: '15.00', currency: null, available: false } ),
 		] );
+	} );
+
+	describe( 'title wrappers', () => {
+		const item = ( title: string, href = '/lamps/oak' ) => `<div class="item"><div class="img"><a href="${ href }"><img src="/photo.jpg"></a></div><div class="info list-title">${ title }</div><p><span class="current-price">$16.00</span></p><a href="#" class="btn">Add to cart</a></div>`;
+		const link = ( name: string, href: string ) => `<a class="link" href="${ href }">${ name }</a>`;
+
+		it.each( [
+			[ 'a SKU line repeating the name', '<a href="/lamps/oak">Oak Lamp</a><p class="text-uppercase">Oak Lamp</p><table></table>', 'Oak Lamp' ],
+			[ 'a SKU line that differs', '<a href="/lamps/oak">Oak Lamp (2 pack)</a><p>OAK-2</p>', 'Oak Lamp (2 pack)' ],
+			[ 'a title split across spans in one link', '<a href="/lamps/oak"><span>Oak</span> <span>Lamp</span></a>', 'Oak Lamp' ],
+			[ 'no link', '<span>Oak</span> <span>Lamp</span>', 'Oak Lamp' ],
+			[ 'loose text continuing the link', '<a href="/lamps/oak">Oak Lamp</a> in walnut', 'Oak Lamp in walnut' ],
+			[ 'a category link that is not the product link', '<a href="/lamps">Lamps</a> <span>Oak Lamp</span>', 'Lamps Oak Lamp' ],
+			[ 'a link after the title', '<span>Oak Lamp</span> <a href="/lamps/oak">Details</a>', 'Oak Lamp Details' ],
+			[ 'a title split across two product links', '<a href="/lamps/oak">Oak</a> <a href="/lamps/oak"><b>Lamp</b></a>', 'Oak Lamp' ],
+		] )( 'with %s', ( _, title, name ) => {
+			expect( productsFromCards( item( title ), 'https://store.example/supplies' ).map( product => product.name ) ).toEqual( [ name ] );
+		} );
+
+		it( 'keeps products apart when a slash in the name splits the URL, and merges them across listings', () => {
+			const names = { 'Label White 5000/Roll': 'label-white-5000/roll', 'Label Pink 5000/Roll': 'label-pink-5000/roll', 'Ribbon 110mm (W/R)': 'ribbon-110mm-w/r' };
+			const listing = ( prefix: string ) => productsFromCards( Object.entries( names ).map( ( [ name, path ] ) => item( `${ link( name, prefix + path ) }<p>${ name }</p>`, prefix + path ) ).join( '' ), 'https://store.example/supplies' );
+			const { products } = mergeProducts( [ ...listing( '/supplies/' ), ...listing( '/supplies/rolls/' ) ] );
+			expect( products.map( ( { name, slug } ) => [ name, slug ] ) ).toEqual( [
+				[ 'Label White 5000/Roll', 'label-white-5000-roll' ], [ 'Label Pink 5000/Roll', 'label-pink-5000-roll' ], [ 'Ribbon 110mm (W/R)', 'ribbon-110mm-w-r' ],
+			] );
+		} );
+
+		it( 'never joins a parent directory to a name without a slash', () => {
+			expect( productsFromCards( item( link( 'Oak Lamp', '/oak/lamp' ), '/oak/lamp' ), 'https://store.example/supplies' )[ 0 ]!.slug ).toBe( 'lamp' );
+		} );
 	} );
 
 	it( 'ignores pricing tables and priced text without a commerce signal', () => {
@@ -441,6 +489,16 @@ describe( 'catalog assembly', () => {
 		const catalog = await buildCommerceCatalog( { sourceUrl: 'https://woo.example/', detectedPlatform: 'woocommerce', pages: [ jsonLdPage ], fetchJson: async () => null } );
 		expect( catalog ).toMatchObject( { platform: 'woocommerce', complete: false, product_count: 1 } );
 		expect( catalog!.omissions.map( omission => omission.reason ) ).toEqual( [ 'woocommerce_store_api_unavailable', 'sampled_from_captured_pages' ] );
+	} );
+
+	it( 'does not read the purchase panel of a declared product as a second product', async () => {
+		const panel = '<div><img src="/linen.jpg"><h2>Delivery details</h2><p>19,00 €</p><button>Add to cart</button></div>';
+		const related = '<div><a href="/products/wool-hat"><img src="/hat.jpg"><h3>Wool hat</h3></a><p>25,00 €</p><button>Add to cart</button></div>';
+		const declared = `<script type="application/ld+json">${ ld( { '@type': 'Product', name: 'Linen shirt', offers: { '@type': 'Offer', price: '19.00', priceCurrency: 'EUR' } } ) }</script>`;
+		const names = async ( html: string ) => ( await buildCommerceCatalog( { sourceUrl: 'https://shop.example/', detectedPlatform: 'wix', pages: [ { url: page, html: () => html } ], fetchJson: async () => null } ) )!.products.map( product => product.name ).sort();
+		expect( await names( `<body>${ declared }${ panel }${ related }</body>` ) ).toEqual( [ 'Linen shirt', 'Wool hat' ] );
+		// Without a declared product, the card is the only evidence and stays.
+		expect( await names( `<body>${ panel }</body>` ) ).toEqual( [ 'Delivery details' ] );
 	} );
 
 	it( 'merges an unlinked card into the JSON-LD record of the same title', () => {

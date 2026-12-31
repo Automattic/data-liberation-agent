@@ -11,7 +11,7 @@
  * 16 ms rest poll, and `activate`/`retain` enforce learned authority from
  * MutationObserver callbacks, where no Node turn exists.
  */
-import type { JSHandle, Page } from 'playwright';
+import type { Frame, JSHandle, Page } from 'playwright';
 import {
 	createFluidBaselineProbe,
 	installFluidBaselineAuthority,
@@ -20,6 +20,9 @@ import {
 } from './fluid-baseline-facts.js';
 
 export type { FluidBaselineState } from './fluid-baseline-facts.js';
+
+/** Marks inline properties owned by capture for projection onto the initial HTML. */
+export const LEARNED_GEOMETRY_ATTRIBUTE = 'data-blocks-engine-capture-learned-geometry';
 
 /**
  * Space-separated geometry properties whose learned authority an adapter
@@ -42,9 +45,9 @@ const STATE_ATTRIBUTES = [ 'class', 'hidden', 'aria-hidden', 'aria-expanded' ];
  * One handle: the probe is created in one evaluate and extended in place by
  * the projection and authority installers (see `fluid-baseline-facts.ts`).
  */
-export async function captureFluidBaseline( page: Page, attribute: string ): Promise< JSHandle< FluidBaselineState > > {
+export async function captureFluidBaseline( page: Page | Frame, attribute: string ): Promise< JSHandle< FluidBaselineState > > {
 	const baseline = await page.evaluateHandle( createFluidBaselineProbe, { attribute } );
 	await baseline.evaluate( installFluidBaselineProjection, { attribute, geometry: RESTORED_PROPERTIES } );
-	await baseline.evaluate( installFluidBaselineAuthority, { release: FLUID_RELEASE_ATTRIBUTE, cloneProperties: CLONE_PROPERTIES, stateAttributes: STATE_ATTRIBUTES } );
+	await baseline.evaluate( installFluidBaselineAuthority, { release: FLUID_RELEASE_ATTRIBUTE, evidence: LEARNED_GEOMETRY_ATTRIBUTE, cloneProperties: CLONE_PROPERTIES, stateAttributes: STATE_ATTRIBUTES } );
 	return baseline;
 }

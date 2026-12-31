@@ -5,10 +5,13 @@ import { connect } from 'node:net';
 import { once } from 'node:events';
 import { join } from 'node:path';
 import { startStaticServer, resolveRequestPath, type StaticServer } from './static-server.js';
+import { allowLoopbackForTests, assertPublicHttpUrl, SsrfBlockedError } from './source-address.js';
 import { extractSharedChrome } from './shared-chrome.js';
 import { createResolvedPageCache, includeReferences, readResolvedPage, SITE_INCLUDE_LIMITS } from './site-includes.js';
 import { checkSelfConsistency } from './fidelity/self-consistency.js';
 import { createZipArchive } from './publish/zip.js';
+
+allowLoopbackForTests(false);
 
 const FIXTURE_TMP = join(process.cwd(), '.tmp-test');
 
@@ -30,6 +33,18 @@ function makeSite(): string {
 }
 
 describe('startStaticServer', () => {
+  it('allows its exact loopback origin until close', async () => {
+    const dir = makeSite();
+    try {
+      server = await startStaticServer(dir);
+      const { url } = server;
+      expect(assertPublicHttpUrl(url).origin).toBe(url);
+      expect(() => assertPublicHttpUrl(url.replace('http:', 'https:'))).toThrow(SsrfBlockedError);
+      await server.close();
+      server = null;
+      expect(() => assertPublicHttpUrl(url)).toThrow(SsrfBlockedError);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
   it('closes without waiting for a speculative connection to send a request', async () => {
     const dir = makeSite();
     server = await startStaticServer(dir);

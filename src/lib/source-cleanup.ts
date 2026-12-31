@@ -1,5 +1,6 @@
+import * as cheerio from 'cheerio';
 import { ensurePageHelpers } from './browser-kit/page-helpers.js';
-import type { Page } from 'playwright';
+import type { Browser, Page } from 'playwright';
 import { documentRequestUrl } from './url/route-key.js';
 import { detectHosts, hostResidue } from '../platform/host.js';
 import { CLEANUP_SCHEMA } from './diagnostics/schemas.js';
@@ -116,10 +117,11 @@ const CAPTCHA_WIDGET_RULE: CleanupRule = {
 };
 
 /** Last rule in the policy: a platform that names its own badge keeps the
- * attribution in the evidence, and this catches the platforms nobody named. */
+ * attribution in the evidence, and this catches the platforms nobody named.
+ * A link stands for the fixed box around it, wherever an app tree nests that. */
 const BUILDER_CHROME_RULE: CleanupRule = {
   id: 'builder-chrome', category: 'source-attribution', builderChrome: true,
-  selector: 'body > div,body > aside,body > a,body > span,footer > div',
+  selector: 'body > div,body > aside,body > a,body > span,footer > div,a[href]',
 };
 
 const TRACKING_IMAGE_RULE: CleanupRule = {
@@ -139,6 +141,23 @@ const TRACKING_FRAME_RULE: CleanupRule = {
 export function cleanupPolicy(rules: CleanupRule[] = []): CleanupPolicy {
   return { schema: CLEANUP_SCHEMA, rules: [...AD_RULES, CAPTCHA_WIDGET_RULE, TRACKING_IMAGE_RULE, TRACKING_FRAME_RULE, ...rules, BUILDER_CHROME_RULE],
     promotion: { ...PROMOTION_PATTERNS }, builderChrome: { ...BUILDER_CHROME_PATTERNS } };
+}
+
+const UNCONDITIONAL_RULE_KEYS = new Set(['id', 'category', 'selector', 'evidence', 'reclaimVariables', 'accessGate']);
+
+/**
+ * Drop from server HTML what cleanup removes from every captured document by
+ * selector alone, so the two can be compared element for element. Rules that
+ * also need a host, text, layout or shadow root are left to the page.
+ */
+export function withoutCleanedElements(html: string, policy: CleanupPolicy): string {
+  const $ = cheerio.load(html);
+  let removed = 0;
+  for (const rule of policy.rules) {
+    if (!Object.entries(rule).every(([key, value]) => value === undefined || UNCONDITIONAL_RULE_KEYS.has(key))) continue;
+    removed += $(rule.selector).remove().length;
+  }
+  return removed ? $.html() : html;
 }
 
 /** Only the hosts serving this document contribute attribution cleanup. */
@@ -355,6 +374,14 @@ export function installCleanupInPage(args: { policy: CleanupPolicy; recovered?: 
     }
     return false;
   };
+  /** The badge a match stands for: itself at the top level, or the fixed box around a link to another host. */
+  const builderBadge = (match: Element): Element | null => {
+    let node: Element | null = match;
+    if (match instanceof HTMLAnchorElement && match.hostname !== location.hostname) {
+      while (node && node !== document.body && getComputedStyle(node).position !== 'fixed') node = node.parentElement;
+    }
+    return node && node !== document.body && builderChrome(node) ? node : null;
+  };
   const selectorFor = (node: Element) => window.__dlaPage.selectorPath(node, { index: 'child', id: 'ancestor', maxDepth: 6, maxIdLength: 120 });
   const eligible = (node: Element, rule: CleanupRule) => {
     if (rule.shadowSelector) {
@@ -392,7 +419,7 @@ export function installCleanupInPage(args: { policy: CleanupPolicy; recovered?: 
       return getComputedStyle(node).position === 'fixed' && text.length < 600 &&
         promotionText.test(text) && promotionSignup.test(text);
     }
-    if (rule.builderChrome) return builderChrome(node);
+    if (rule.builderChrome) return builderBadge(node) !== null;
     if (rule.credit) {
       const text = node.parentElement?.textContent ?? node.textContent ?? '';
       if (node.closest('article,main') && !node.closest('footer,[role="contentinfo"]')) return false;
@@ -451,7 +478,7 @@ export function installCleanupInPage(args: { policy: CleanupPolicy; recovered?: 
           }
           continue;
         }
-        let node = match;
+        let node = rule.builderChrome ? builderBadge(match) ?? match : match;
         if (rule.credit) {
           // Remove a dedicated credit line, but never the owner's whole footer.
           const parent = node.parentElement;
@@ -587,6 +614,53 @@ export async function sweepSourceCleanup(page: Page, policy?: CleanupPolicy): Pr
     return Boolean(state);
   });
   if (!present && policy) await applySourceCleanup(page, policy, { recovered: true });
+}
+
+/** Per-document bound for cleaning a document acquired without a browser render. */
+export const ACQUIRED_DOCUMENT_CLEANUP_TIMEOUT_MS = 30_000;
+
+/**
+ * Apply the policy to a document the capture acquired without rendering it
+ * (governed HTTP acquisition), through the same in-page mechanics browser
+ * capture installs, so every document written to `website/` is cleaned by one
+ * implementation and carries the same evidence. The document is served at its
+ * own URL (host and credit rules resolve links against it) with scripts
+ * disabled: it is never executed, only matched. Stylesheets the capture already
+ * stored are served so layout-dependent rules see the source's styles; every
+ * other request is refused. The original markup is returned untouched when
+ * nothing was removed.
+ */
+export async function cleanAcquiredDocument(browser: Browser, input: {
+  url: string;
+  html: string;
+  policy: CleanupPolicy;
+  stylesheet?: (url: string) => string | undefined;
+  timeoutMs?: number;
+}): Promise<{ html: string; report: CleanupReport }> {
+  validateCleanupPolicy(input.policy);
+  const context = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 1440, height: 900 } });
+  try {
+    context.setDefaultTimeout(input.timeoutMs ?? ACQUIRED_DOCUMENT_CLEANUP_TIMEOUT_MS);
+    context.setDefaultNavigationTimeout(input.timeoutMs ?? ACQUIRED_DOCUMENT_CLEANUP_TIMEOUT_MS);
+    const page = await context.newPage();
+    let served = false;
+    await page.route('**/*', async (route) => {
+      const request = route.request();
+      if (!served && request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+        served = true;
+        return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: input.html });
+      }
+      const css = request.resourceType() === 'stylesheet' ? input.stylesheet?.(request.url()) : undefined;
+      return css === undefined ? route.abort() : route.fulfill({ status: 200, contentType: 'text/css; charset=utf-8', body: css });
+    });
+    await page.goto(input.url, { waitUntil: 'load' });
+    await applySourceCleanup(page, input.policy);
+    const report = await readSourceCleanup(page, input.policy);
+    const changed = report.removed > 0 || Boolean(report.strippedCssRules);
+    return { html: changed ? await page.content() : input.html, report };
+  } finally {
+    await context.close().catch(() => {});
+  }
 }
 
 /** The access-gate rule (see `CleanupRule.accessGate`) this report recorded a removal for. */

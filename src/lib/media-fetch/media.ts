@@ -1,4 +1,5 @@
-import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync } from 'fs';
+import { fetchSourceHttp } from './source-http.js';
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync } from 'fs';
 import { createHash } from 'crypto';
 import { sourceRequestContext } from '../source-request-governor.js';
 import { basename, extname, join, resolve } from 'path';
@@ -13,7 +14,7 @@ import { sourceSessionCookieHeader } from '../browser-kit/browser-kit.js';
 import { BROWSER_IMAGE_ACCEPT, sourceUserAgent } from '../browser-kit/source-identity.js';
 import { Transform } from 'stream';
 import { isRiskySvg, rasterizeSvg } from './svg-raster.js';
-import { openExclusive } from './exclusive-file.js';
+import { moveExclusive, openExclusive } from './exclusive-file.js';
 
 export interface DownloadResult {
   url: string;
@@ -34,6 +35,8 @@ export interface DownloadMediaOpts {
   preserveOriginal?: boolean;
   /** Absolute acquisition deadline, including the response body. */
   deadline?: number;
+  /** Alternate address for this image, not a second file identity. */
+  preferredUrl?: string;
   /**
    * Rasterize a PNG sibling (and run the risky <use>/<defs> scan) for fetched
    * SVGs. Opt-in: only the media-LIBRARY download path (extraction loop in
@@ -49,13 +52,13 @@ const MAX_FILENAME_BYTES = 255;
 // Keep a filename within the filesystem's 255-byte name limit. Names that fit
 // are returned unchanged; longer ones keep a truncated base, a short hash of
 // `hashSource` (stable and collision-safe), and the extension.
-function boundFilename(name: string, hashSource: string = name): string {
-  if (Buffer.byteLength(name, 'utf8') <= MAX_FILENAME_BYTES) return name;
+export function boundFilename(name: string, hashSource: string = name, maxBytes: number = MAX_FILENAME_BYTES): string {
+  if (Buffer.byteLength(name, 'utf8') <= maxBytes) return name;
   const ext = extname(name);
   const base = ext ? name.slice(0, -ext.length) : name;
   const suffix = `-${createHash('sha256').update(hashSource).digest('hex').slice(0, 12)}`;
-  const extension = Buffer.byteLength(ext + suffix, 'utf8') < MAX_FILENAME_BYTES ? ext : '';
-  const available = MAX_FILENAME_BYTES - Buffer.byteLength(suffix + extension, 'utf8');
+  const extension = Buffer.byteLength(ext + suffix, 'utf8') < maxBytes ? ext : '';
+  const available = maxBytes - Buffer.byteLength(suffix + extension, 'utf8');
   let truncated = '';
   for (const char of extension ? base : name) {
     if (Buffer.byteLength(truncated + char, 'utf8') > available) break;
@@ -291,7 +294,7 @@ async function fetchMediaResponse(rawUrl: string, preserveOriginal = false, dead
   let currentUrl = assertPublicHttpUrl(rawUrl).toString();
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const cookie = await sourceSessionCookieHeader(new URL(currentUrl).origin);
-    const request = () => fetch(currentUrl, {
+    const request = () => fetchSourceHttp(currentUrl, {
       signal: AbortSignal.timeout(Math.max(1, Math.min(30000, (deadline ?? Infinity) - Date.now()))),
       redirect: 'manual',
       headers: { 'User-Agent': sourceUserAgent(), accept: preserveOriginal ? '*/*' : BROWSER_IMAGE_ACCEPT, ...(cookie ? { cookie } : {}) },
@@ -321,6 +324,17 @@ async function fetchMediaResponse(rawUrl: string, preserveOriginal = false, dead
  */
 const svgExtrasByLocalPath = new Map<string, Pick<DownloadResult, 'svgRisky' | 'rasterPath' | 'rasterError'>>();
 
+/** Signature identification is followed by real decode before a record is verified. */
+export function imageContentType( bytes: Buffer ): string | undefined {
+  if ( bytes.subarray( 0, 8 ).equals( Buffer.from( [ 137, 80, 78, 71, 13, 10, 26, 10 ] ) ) ) return 'image/png';
+  if ( bytes[ 0 ] === 255 && bytes[ 1 ] === 216 && bytes[ 2 ] === 255 ) return 'image/jpeg';
+  if ( /^GIF8[79]a$/.test( bytes.toString( 'ascii', 0, 6 ) ) ) return 'image/gif';
+  if ( bytes.toString( 'ascii', 0, 4 ) === 'RIFF' && bytes.toString( 'ascii', 8, 12 ) === 'WEBP' ) return 'image/webp';
+  if ( bytes.toString( 'ascii', 4, 8 ) === 'ftyp' && /avif|avis/.test( bytes.toString( 'ascii', 8, 32 ) ) ) return 'image/avif';
+  if ( /^(?:\s*<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)?<svg[\s>]/i.test( bytes.toString( 'utf8' ).trimStart() ) ) return 'image/svg+xml';
+  return undefined;
+}
+
 export async function downloadMedia(
   url: string,
   outputDir: string,
@@ -328,12 +342,23 @@ export async function downloadMedia(
   seenHashes?: Map<string, string>,
   opts?: DownloadMediaOpts,
 ): Promise<DownloadResult> {
+  const download = async () => {
+    if (opts?.preferredUrl && opts.preferredUrl !== url) {
+      const preferred = await downloadMediaOnce(url, outputDir, seenNames, seenHashes, opts, opts.preferredUrl);
+      if (preferred.localPath) return preferred;
+      if (opts.deadline !== undefined && Date.now() >= opts.deadline) {
+        return { ...preferred, error: 'resource acquisition deadline reached' };
+      }
+    }
+    return downloadMediaOnce(url, outputDir, seenNames, seenHashes, opts);
+  };
+  // Cache the whole attempt under the original, not its transport address.
   const cache = sourceRequestContext.getStore()?.originals;
-  if (!cache || !opts?.preserveOriginal) return downloadMediaOnce(url, outputDir, seenNames, seenHashes, opts);
+  if (!cache || !opts?.preserveOriginal) return download();
   const key = JSON.stringify([url, outputDir]);
   let pending = cache.get(key);
   if (!pending) {
-    pending = downloadMediaOnce(url, outputDir, seenNames, seenHashes, opts);
+    pending = download();
     cache.set(key, pending);
   }
   return pending;
@@ -345,8 +370,10 @@ async function downloadMediaOnce(
   seenNames: Map<string, number>,
   seenHashes?: Map<string, string>,
   opts?: DownloadMediaOpts,
+  preferredUrl?: string,
 ): Promise<DownloadResult> {
   let response: Response | undefined;
+  let staging: string | undefined;
   try {
     // assertPublicHttpUrl (inside fetchMediaResponse) is the SSRF gate; parse
     // here only to derive the filename. Reject non-http(s)/internal up front so
@@ -362,7 +389,7 @@ async function downloadMediaOnce(
     // size (e.g. Wix fill transforms), but keep the filename/key derived from the
     // ORIGINAL url so the source→local rewrite map stays consistent. No-op for
     // URLs without a known upgrade rule.
-    response = await fetchMediaResponse(opts?.preserveOriginal ? url : upgradeMediaUrl(url), opts?.preserveOriginal, opts?.deadline);
+    response = await fetchMediaResponse(preferredUrl ?? (opts?.preserveOriginal ? url : upgradeMediaUrl(url)), opts?.preserveOriginal, opts?.deadline);
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     }
@@ -417,10 +444,11 @@ async function downloadMediaOnce(
       rawFilename = `${rawFilename.slice(0, -urlExtension.length)}${negotiatedExtension}`;
     }
 
-    const { path: destPath, value: fd } = openExclusive(
-      () => resolveMediaPath(safeFilename(rawFilename, seenNames), outputDir),
-    );
-    const filename = basename(destPath);
+    const nextPath = () => resolveMediaPath(safeFilename(rawFilename, seenNames), outputDir);
+    // Rejected alternate responses must not claim the original's filename.
+    if (preferredUrl) staging = mkdtempSync(join(outputDir, '.preferred-media-'));
+    const stagedPath = staging && join(staging, 'image');
+    const { path: downloadedPath, value: fd } = openExclusive(stagedPath ? () => stagedPath : nextPath);
 
     // Stream to disk with a running byte counter so a body that lies about (or
     // omits) Content-Length still can't fill the disk — abort + delete the
@@ -442,21 +470,27 @@ async function downloadMediaOnce(
         cb(null, chunk);
       },
     });
-    const fileStream = createWriteStream(destPath, { fd });
+    const fileStream = createWriteStream(downloadedPath, { fd });
     try {
       await pipeline(response.body as unknown as NodeJS.ReadableStream, sizeGuard, fileStream);
     } catch (streamErr) {
       // Remove the partial file on any streaming failure (size cap or otherwise).
-      try { unlinkSync(destPath); } catch { /* ignore */ }
+      try { unlinkSync(downloadedPath); } catch { /* ignore */ }
       throw streamErr;
     }
 
     if (looksLikeHtml(head)) {
-      try { unlinkSync(destPath); } catch { /* ignore */ }
+      try { unlinkSync(downloadedPath); } catch { /* ignore */ }
       throw new Error(
         `non-media HTML payload (content-type "${rawContentType || 'unknown'}") for ${url}`,
       );
     }
+
+    if (preferredUrl && !imageContentType(head) && !imageContentType(readFileSync(downloadedPath))) {
+      throw new Error('preferred address did not return image bytes'); // failure-class: operational
+    }
+    const destPath = staging ? moveExclusive(downloadedPath, nextPath) : downloadedPath;
+    const filename = basename(destPath);
 
     // Deduplicate byte-identical files by content hash. The buffer is kept so
     // the SVG raster step below can scan it without a second disk read.
@@ -520,5 +554,9 @@ async function downloadMediaOnce(
       try { await response.body?.cancel(); } catch { /* ignore */ }
     }
     return { url, localPath: null, filename: null, error: (err as Error).message, bytes: 0 };
+  } finally {
+    if (staging) {
+      try { rmSync(staging, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
+    }
   }
 }

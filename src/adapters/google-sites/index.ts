@@ -26,6 +26,10 @@ const NAVIGATION_SETTLE_STYLE_ID = 'google-sites-navigation-settle';
 /** Closure identifiers are needed while Google's runtime drives capture probes.
  * Strip only from frozen artifacts, including serialized interaction panels. */
 export function canonicalizeGoogleSitesHtml(html: string): string {
+  // Interaction reports also pass their selectors and labels through here.
+  // Text without markup has nothing to rewrite, and reserializing it would
+  // escape `>` combinators into `&gt;`.
+  if (!html.includes('<')) return html;
   // Documents keep their doctype (standards mode); serialized panels stay fragments.
   const document = /<(?:!doctype|html|head|body)\b/i.test(html);
   const $ = load(html, { xml: false }, document);

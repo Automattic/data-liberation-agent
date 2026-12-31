@@ -14,10 +14,13 @@ import { join, resolve } from 'node:path';
 import type { MediaStubStore } from './resume-state/index.js';
 import type { CapturedResourceManifest } from './screenshot/resource-capture.js';
 import type { ManifestEntry } from './screenshot/manifest-queue.js';
+import type { ScriptedButtonAction } from './screenshot/scripted-links.js';
 import { buildLayoutGeometryProof, type GeometryCapture } from './screenshot/layout-geometry-proof.js';
 import type { SourceInteractivityPage } from './source-interactivity.js';
 import type { InteractionStatesReport } from './screenshot/interaction-capture.js';
 import { routeComponents } from './screenshot/component-states.js';
+import { bindStateBoxTrees, serializeInteractionStates } from './export-state-box-trees.js';
+import type { BoxTreeUrlLocalizer } from './export-box-trees.js';
 import { shareInteractionComponents } from './captured-interactions.js';
 import type { ScrollStatesReport } from './screenshot/scroll-state-capture.js';
 import { DESKTOP_DOCUMENT_CLASS, MOBILE_DOCUMENT_CLASS, type ResponsiveVariantEvidence } from './responsive-assembly.js';
@@ -30,6 +33,7 @@ import { SITE_ANALYSIS_FILES } from './screenshot/aggregator.js';
 import { sourceGenerator } from './source-generator.js';
 import { extractTitle } from './html-extract/html-extract.js';
 import { declaredSiteName, siteNameFromRouteTitles } from './site-name.js';
+import { extractSiteMetadata } from '../adapters/site-metadata.js';
 import { captureProducer, type CaptureProvenance } from './capture-provenance.js';
 import { ASSET_EVIDENCE_SCHEMA, CAPTURED_INTERACTIONS_SCHEMA, CAPTURED_SCROLL_STATES_SCHEMA, CAPTURE_DIAGNOSTICS_SCHEMA, CAPTURE_RECEIPT_SCHEMA, INDEXED_SEMANTIC_EVIDENCE_SCHEMA, LAYOUT_GEOMETRY_CAPTURE_SCHEMA, NATIVE_VIEW_TIMELINES_SCHEMA, SOURCE_INTERACTIVITY_SCHEMA, SOURCE_PROFILE_SCHEMA } from './diagnostics/schemas.js';
 import type { DiagnosticCode } from './diagnostics/codes.js';
@@ -87,7 +91,7 @@ export interface CaptureEvidenceInput {
 		excluded: ReadonlyArray< string >;
 		duplicates: ReadonlyArray< { url: string; canonicalUrl: string; path: string } >;
 	};
-	states: { interactions: ReadonlyArray< InteractionStatesReport >; scroll: ReadonlyArray< ScrollStatesReport > };
+	states: { interactions: ReadonlyArray< InteractionStatesReport >; scroll: ReadonlyArray< ScrollStatesReport >; localizeBoxTreeUrl?: BoxTreeUrlLocalizer };
 	layout: {
 		fluidReports: ReadonlyArray< CaptureFluidEvidence >;
 		switchWidths: ReadonlyArray< number >;
@@ -444,7 +448,12 @@ export function writeCaptureEvidence( input: CaptureEvidenceInput ): string {
 	};
 	// The entrypoint's own declaration of its name outranks a discovered title.
 	const entrypointHtml = routeHtml( routes.find( route => route.path === 'website/index.html' ) );
-	const siteTitle = declaredSiteName( entrypointHtml ) ?? siteNameFromRouteTitles( options.title, routes.map( route => {
+	// Discovery titles the site from the source URL's own document. When that
+	// document only sent visitors on (a script stub captured as an alias), the
+	// document that became the homepage names the site instead.
+	const entrypointAliased = input.routes.duplicates.some( route => normalizedUrl( route.url ) === normalizedUrl( options.sourceUrl ) );
+	const discoveredTitle = entrypointAliased ? extractSiteMetadata( entrypointHtml ).title : options.title;
+	const siteTitle = declaredSiteName( entrypointHtml ) ?? siteNameFromRouteTitles( discoveredTitle, routes.map( route => {
 		const html = routeHtml( route );
 		return html ? extractTitle( html ) : '';
 	} ) );
@@ -521,6 +530,8 @@ export function writeCaptureEvidence( input: CaptureEvidenceInput ): string {
 		);
 
 	const componentPages = interactionPages.map( ( { states, initialDialogs, ...page } ) => ( { ...page, components: routeComponents( { ...page, states, initialDialogs } ) } ) );
+	const boundStates = bindStateBoxTrees( outputDir, componentPages, input.states.localizeBoxTreeUrl );
+	const stateBoxTreeDiagnostics: RouteDiagnostic[] = [ ...boundStates.diagnostics ];
 	const components = componentPages.flatMap( page => page.components );
 	const interactionStates = interactionPages.flatMap( ( page ) => page.states );
 	const initialDialogs = interactionPages.flatMap( ( page ) => page.initialDialogs ?? [] );
@@ -558,18 +569,13 @@ export function writeCaptureEvidence( input: CaptureEvidenceInput ): string {
 		`${ JSON.stringify( { schema: SOURCE_INTERACTIVITY_SCHEMA, pages: unreproducedMotion }, null, 2 ) }\n`
 	);
 	if ( interactionPages.length > 0 ) {
-		writeFileSync(
-			join( stageDir, 'interaction-states.json' ),
-			`${ JSON.stringify(
-				{
-					schema: CAPTURED_INTERACTIONS_SCHEMA,
-					...shareInteractionComponents( componentPages ),
-					totals: interactionSummary,
-				},
-				null,
-				2
-			) }\n`
-		);
+		const written = serializeInteractionStates( boundStates, pages => ( {
+			schema: CAPTURED_INTERACTIONS_SCHEMA,
+			...shareInteractionComponents( pages ),
+			totals: interactionSummary,
+		} ) );
+		stateBoxTreeDiagnostics.push( ...written.diagnostics );
+		writeFileSync( join( stageDir, 'interaction-states.json' ), written.content );
 	}
 	const scrollStatesSummary = {
 		page_count: scrollStatesPages.length,
@@ -693,6 +699,7 @@ export function writeCaptureEvidence( input: CaptureEvidenceInput ): string {
 				( row.code === ROUTE_OMITTED_BY_TEMPLATE_SAMPLING && omission( prior.code ) && normalizedUrl( prior.url ) === normalizedUrl( row.url ) ) ) ),
 		...( httpInput?.diagnostics ?? [] ),
 		...routeCaptureDiagnostics,
+		...stateBoxTreeDiagnostics,
 	];
 
 	// Manifest order is capture order; keep the first site's intent, not builder DOM.
@@ -765,13 +772,18 @@ export function writeCaptureEvidence( input: CaptureEvidenceInput ): string {
 		verification: 'source-observed; portable motion parity requires browser verification',
 	} : undefined;
 
-	// Scripted same-origin links (#1465): what each route profile offered and
-	// how many destinations capture observed for export to lower to anchors.
+	// Scripted links and button actions resolved per route profile. Report
+	// action counts, not clipboard contents, in the receipt.
 	const scriptedLinkPages = Object.entries( capture.entries ).flatMap( ( [ url, entry ] ) => {
 		const profiles = Object.entries( entry.scriptedLinks ?? {} ).filter( ( [ , row ] ) => row.candidates > 0 );
-		return profiles.length ? [ { url, profiles: Object.fromEntries( profiles.map( ( [ id, row ] ) => [ id, {
-			candidates: row.candidates, resolved: row.resolved, unresolved: row.unresolved, ...( row.reasons ? { reasons: row.reasons } : {} ),
-		} ] ) ) } ] : [];
+		return profiles.length ? [ { url, profiles: Object.fromEntries( profiles.map( ( [ id, row ] ) => {
+			const actions: Partial< Record< ScriptedButtonAction['kind'], number > > = {};
+			for ( const { kind } of Object.values( row.actions ?? {} ) ) actions[ kind ] = ( actions[ kind ] ?? 0 ) + 1;
+			return [ id, {
+				candidates: row.candidates, resolved: row.resolved, unresolved: row.unresolved,
+				...( Object.keys( actions ).length ? { actions } : {} ), ...( row.reasons ? { reasons: row.reasons } : {} ),
+			} ];
+		} ) ) } ] : [];
 	} );
 	const scriptedLinkTotal = ( key: 'candidates' | 'resolved' | 'unresolved' ) => scriptedLinkPages.reduce( ( sum, page ) => sum + Object.values( page.profiles ).reduce( ( total, row ) => total + row[ key ], 0 ), 0 );
 	const scriptedLinks = scriptedLinkPages.length ? {

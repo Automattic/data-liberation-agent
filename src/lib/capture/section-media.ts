@@ -5,7 +5,7 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { Platform } from '../../platform/types.js';
+import type { ImageAcquisition, Platform } from '../../platform/types.js';
 import { catalogImageHtml } from '../asset-acquisition-queue.js';
 import { logCaptureMemory } from '../capture-memory.js';
 import { captureAssets } from '../image-assets.js';
@@ -14,22 +14,24 @@ import { downloadMedia, existingMediaNames } from '../media-fetch/media.js';
 import { pathWithin } from '../portable-assets.js';
 import { SectionSpecsStore } from '../replicate/section-specs-store.js';
 import { MediaStubStore } from '../resume-state/index.js';
-import { galleryFrameMediaUrls } from '../screenshot/gallery-capture.js';
+import { interactionMediaUrls } from '../screenshot/gallery-capture.js';
 import type { ManifestEntry } from '../screenshot/manifest-queue.js';
 import type { SourceRequestGovernors } from '../source-request-governor.js';
 import { normalizedUrl } from '../url/route-key.js';
 import type { SectionMediaConfig } from './config.js';
 import type { BrowserPass } from './browser-pass.js';
 import type { EntrySource } from './entry-source.js';
+import type { RoutePlan } from './route-plan.js';
 import type { CaptureProgressClock } from './progress.js';
 
 /** Runs the section-media phase and returns when it started, for later phase timing. */
-export async function collectSectionMedia( config: SectionMediaConfig, source: EntrySource, pass: BrowserPass, governors: SourceRequestGovernors, progress: CaptureProgressClock ): Promise< number > {
+export async function collectSectionMedia( config: SectionMediaConfig, source: EntrySource, plan: RoutePlan, pass: BrowserPass, governors: SourceRequestGovernors, progress: CaptureProgressClock ): Promise< number > {
 	const { screenshotResult } = pass;
 	progress.emit( { phase: 'media', current: screenshotResult.captured, total: screenshotResult.urls.length } );
 	const mediaStartedAt = Date.now();
 	logCaptureMemory( 'media-start' );
-	const downloadedSectionMedia = governors.forOrigin( source.sourceUrl ).blockedClient ? 0 : await downloadCaptureSectionMedia( config.outputDir, screenshotResult.urls, config.deadline, source.adapter.resolveImageOriginal?.bind( source.adapter ), pass.catalogImages, source.adapter.liberation?.canonicalizeHtml?.bind( source.adapter.liberation ) );
+	const resolveOriginal = pass.imageAcquisition?.resolveOriginal ?? source.adapter.resolveImageOriginal?.bind( source.adapter );
+	const downloadedSectionMedia = governors.forOrigin( source.sourceUrl ).blockedClient ? 0 : await downloadCaptureSectionMedia( config.outputDir, screenshotResult.urls, config.deadline, resolveOriginal, pass.catalogImages, source.adapter.liberation?.canonicalizeHtml?.bind( source.adapter.liberation ), pass.catalogImagesOmitted, pass.imageAcquisition?.preferredUrl, plan.imageViews?.linkImages.bind( plan.imageViews ) );
 	process.stderr.write(
 		`[timing] section-media ${ Date.now() - mediaStartedAt }ms (${ downloadedSectionMedia } downloaded)\n`
 	);
@@ -50,6 +52,10 @@ export async function downloadCaptureSectionMedia(
 	 * here as export will ship it and the sources it names are acquired.
 	 */
 	canonicalizeHtml?: ( html: string ) => string,
+	catalogImagesOmitted?: ReadonlySet< string >,
+	preferredUrl?: ImageAcquisition['preferredUrl'],
+	/** `ImageViews.linkImages`: the images linked in place of viewer pages are acquired as export will name them. */
+	linkImages: ( html: string, documentUrl: string ) => string = html => html,
 ): Promise< number > {
 	const pageRoutes = new Set(
 		urls.flatMap( ( url ) => {
@@ -60,7 +66,10 @@ export async function downloadCaptureSectionMedia(
 			}
 		} )
 	);
-	const sectionUrls: string[] = [...catalogImages];
+	// Apply the queue's decision only to catalog references, not to pages,
+	// styles, or section and interaction media that may name the same file.
+	const admittedCatalog = catalogImages.filter( url => ! catalogImagesOmitted?.has( url ) );
+	const sectionUrls = [ ...admittedCatalog ];
 	for ( const store of [
 		SectionSpecsStore.load( outputDir ),
 		SectionSpecsStore.loadMobile( outputDir ),
@@ -87,7 +96,7 @@ export async function downloadCaptureSectionMedia(
 	if ( existsSync( manifestPath ) ) {
 		const manifest = JSON.parse( readFileSync( manifestPath, 'utf8' ) ) as { entries?: Record< string, ManifestEntry > };
 		for ( const [ pageUrl, entry ] of Object.entries( manifest.entries ?? {} ) ) {
-			sectionUrls.push( ...galleryFrameMediaUrls( entry.interactions?.states ?? [], pageUrl, entry.interactions?.components ) );
+			sectionUrls.push( ...interactionMediaUrls( entry.interactions, pageUrl ) );
 		}
 	}
 
@@ -112,16 +121,16 @@ export async function downloadCaptureSectionMedia(
 	}
 	function* imageDocuments() {
 		// Catalog references share asset verification, reuse and source governance with page images.
-		if (catalogImages.length) yield { url: urls[0]!, html: catalogImageHtml(catalogImages) };
+		if ( admittedCatalog.length ) yield { url: urls[0]!, html: catalogImageHtml( admittedCatalog ) };
 		for ( const document of documents ) {
 			const text = readFileSync( document.path, 'utf8' );
-			yield { url: document.url, html: document.css ? `<style>${ text }</style>` : canonicalizeHtml ? canonicalizeHtml( text ) : text };
+			yield { url: document.url, html: document.css ? `<style>${ text }</style>` : linkImages( canonicalizeHtml ? canonicalizeHtml( text ) : text, document.url ) };
 		}
 	}
 	// Most of this phase is verifying every captured asset, not section downloads.
 	const verificationStartedAt = Date.now();
 	logCaptureMemory( 'asset-verification-start' );
-	const imageAssets = await captureAssets( outputDir, imageDocuments(), deadline, resolveImageOriginal );
+	const imageAssets = await captureAssets( outputDir, imageDocuments(), deadline, resolveImageOriginal, preferredUrl );
 	logCaptureMemory( 'asset-verification-complete' );
 	process.stderr.write(
 		`[timing] asset-verification ${ Date.now() - verificationStartedAt }ms (${ imageAssets.filter( record => record.original ).length } of ${ imageAssets.length } verified)\n`

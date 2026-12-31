@@ -16,18 +16,23 @@ import { captureProvenance } from '../capture-provenance.js';
 import type { RouteDiagnostic } from '../capture-export-routes.js';
 import { structuredTermArchiveUrls } from '../content-index.js';
 import type { DiagnosticCode } from '../diagnostics/codes.js';
-import { normalizeDiscoveredRoutes } from '../extraction/sitemap.js';
+import { isNonDocumentUrl, normalizeDiscoveredRoutes } from '../extraction/sitemap.js';
 import { extractNavigationLandmarkLinks } from '../html-extract/index.js';
-import { probeCanonicalRouteAliases, ROUTE_ALIAS_CANONICAL, type CanonicalRouteAlias } from '../route-aliases.js';
+import { probeCanonicalRouteAliases, ROUTE_ALIAS_CANONICAL, ROUTE_ALIAS_IDENTICAL_DOCUMENT, type CanonicalRouteAlias } from '../route-aliases.js';
 import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, routeBudgetReason, selectRouteBudget } from '../route-budget.js';
 import { SOURCE_REQUEST_GOVERNOR_DEFAULTS, type SourceRequestGovernors } from '../source-request-governor.js';
-import { rankTemplateClusterRoutes, selectTemplateSample, templateClusterRankingGroups, TEMPLATE_SAMPLE_OMISSION, type CatalogRouteSignals } from '../template-grouping/decisions.js';
+import { rankTemplateClusterRoutes, selectTemplateSample, sourceNonDocument, templateClusterRankingGroups, TEMPLATE_SAMPLE_OMISSION, type CatalogRouteSignals, type UnfingerprintedReason } from '../template-grouping/decisions.js';
+import { ImageViews } from '../template-grouping/image-views.js';
 import { groupInventoryTemplates, recordTemplateSelection, structuredMemberShape } from '../template-grouping/derivation.js';
 import { actionUrlExclusion, platformRuntimeExclusion } from '../url/action-url.js';
 import { documentRequestUrl, normalizedUrl } from '../url/route-key.js';
-import { routeInScope, scopedRouteKey } from '../url/route-scope.js';
+import { isSourceCaptureUrl } from '../screenshot/absent-document.js';
+import { declaresDocument } from '../screenshot/absent-document.js';
+import { NON_DOCUMENT_URL } from '../screenshot/linked-frontier.js';
+import { RouteSpellings, routeInScope } from '../url/route-scope.js';
 import type { RoutePlanConfig } from './config.js';
 import type { EntrySource } from './entry-source.js';
+import { routeOmissionProbe } from './route-omissions.js';
 import type { CaptureProgressClock } from './progress.js';
 
 type StructuredContentSource = NonNullable< PlatformAdapter['structuredContent'] >;
@@ -50,14 +55,19 @@ export interface DiscoveredRoutes {
 	contentEntries: StructuredContent['entries'];
 	/** Every in-scope route, entrypoint first, canonical aliases included. */
 	inventoryUrls: string[];
-	/** `inventoryUrls` without routes whose rel=canonical is another inventory route. */
+	/** `inventoryUrls` without the routes proven aliases of another inventory route. */
 	prunedInventoryUrls: string[];
 	aliases: CanonicalRouteAlias[];
+	/** The published address each route is requested at; later phases add the links they find. */
+	spellings: RouteSpellings;
+	probeOmissions?: ReturnType< typeof routeOmissionProbe >;
 }
 
 export interface RoutePlan extends DiscoveredRoutes {
 	provenance: CaptureProvenance;
 	templateGrouping?: TemplateGrouping;
+	/** Routes proven to show one image of a linking page; later grouping passes add to it. Absent when nothing is grouped. */
+	imageViews?: ImageViews;
 	/** Entry navigation targets, normalized; the browser pass adds rendered ones. */
 	navigationTargets: Set< string >;
 	/** Catalog page types cluster ranking reserves budget for (#2482); absent without product routes. */
@@ -86,8 +96,11 @@ function catalogSignals( sourceUrl: string, contentSource: StructuredContentSour
 	};
 }
 
-export function canonicalAliasDiagnostic( { url, canonicalUrl }: CanonicalRouteAlias ): RouteDiagnostic {
-	return {
+export function canonicalAliasDiagnostic( { url, canonicalUrl, identicalDocument }: CanonicalRouteAlias ): RouteDiagnostic {
+	return identicalDocument ? {
+		code: ROUTE_ALIAS_IDENTICAL_DOCUMENT, url: documentRequestUrl( url ),
+		reason: `Route skipped before capture: its server HTML is byte-identical to ${ documentRequestUrl( canonicalUrl ) }, another inventory route`,
+	} : {
 		code: ROUTE_ALIAS_CANONICAL, url: documentRequestUrl( url ),
 		reason: `Route skipped before capture: its server-HTML rel=canonical resolves to ${ documentRequestUrl( canonicalUrl ) }, another inventory route`,
 	};
@@ -102,8 +115,8 @@ export async function discoverRoutes( config: RoutePlanConfig, source: EntrySour
 		resume: config.resume,
 	} ) ) as CaptureInventory;
 	process.stderr.write( `[timing] discovery ${ Date.now() - progress.phaseStartedAt }ms\n` );
-	// Structured content (#1701) only feeds template-cluster derivation.
-	const contentSource = config.templateClusters ? adapter.structuredContent : undefined;
+	// Route discovery and portable content export need this even without clustering.
+	const contentSource = adapter.structuredContent;
 	const structuredContent = contentSource ? await contentSource.enumerate( sourceUrl, { governors, inventory } ) : undefined;
 	const contentEntries = structuredContent?.entries ?? [];
 	if ( structuredContent ) process.stderr.write( `[timing] structured content ${ adapter.id }: ${ contentEntries.length } entries, ${ structuredContent.diagnostics.length } diagnostics, ${ Date.now() - progress.phaseStartedAt }ms\n` );
@@ -112,7 +125,12 @@ export async function discoverRoutes( config: RoutePlanConfig, source: EntrySour
 	// Action URLs and declared runtime paths leave before the budget sees them, so they never
 	// spend, and never appear as omitted, failed or missing routes.
 	const excludedActions = new Map< string, { code: DiagnosticCode; url: string; reason: string } >();
-	const inventoryUrls = await normalizeDiscoveredRoutes( [
+	// Term archives are addresses the adapter composes, so a spelling the
+	// source published for the same route comes first.
+	const spellings = new RouteSpellings( routeScope, [
+		sourceUrl, ...contentEntries.map( entry => entry.permalink ), ...( inventory.urls ?? [] ).map( entry => entry.url ),
+	] );
+	const candidates = await normalizeDiscoveredRoutes( [
 		sourceUrl,
 		...contentEntries.map( entry => entry.permalink ),
 		...( contentSource ? structuredTermArchiveUrls( contentEntries, contentSource ) : [] ),
@@ -126,53 +144,92 @@ export async function discoverRoutes( config: RoutePlanConfig, source: EntrySour
 				if ( documentRequestUrl( url ) === sourceRoute ) return false;
 				const action = platformRuntimeExclusion( url, sourceUrl, adapter.runtimePaths ) ?? actionUrlExclusion( url );
 				if ( action ) excludedActions.set( action.url, action );
-				return ! action;
+				if ( action ) return false;
+				// A sitemap can list files. Their address already says so, as it
+				// does for a link: do not wait for a response that may fail.
+				if ( isNonDocumentUrl( url ) ) {
+					const file = documentRequestUrl( url );
+					excludedActions.set( file, { code: NON_DOCUMENT_URL, url: file, reason: 'URL identifies a non-document resource' } );
+					return false;
+				}
+				return true;
 			} ),
-	].map( url => scopedRouteKey( url, routeScope ) ) );
+	].map( url => spellings.of( url ) ) );
+	const probeOmissions = routeOmissionProbe( source, governors );
+	const omissions = await probeOmissions?.( candidates ) ?? [];
+	const omitted = new Set( omissions.map( row => documentRequestUrl( row.url ) ) );
+	const inventoryUrls = candidates.filter( url => ! omitted.has( documentRequestUrl( url ) ) );
 	// Structured content already declares each entry's canonical permalink. Do
 	// not fetch every entry merely to rediscover that identity before derivation.
 	const feedPermalinks = new Set( contentEntries.map( entry => entry.permalink ) );
 	const aliasProbe = await probeCanonicalRouteAliases( { sourceUrl, urls: inventoryUrls.filter( url => ! feedPermalinks.has( url ) ), routeScope } );
 	const aliasKeys = new Set( aliasProbe.aliases.map( ( { url } ) => documentRequestUrl( url ) ) );
 	if ( aliasProbe.aliases.length ) {
-		process.stderr.write( `[capture] canonical route aliases: ${ aliasProbe.aliases.length } of ${ inventoryUrls.length } inventory routes skipped before capture; their rel=canonical is another inventory route (${ aliasProbe.probes } server-HTML probes)\n` );
+		process.stderr.write( `[capture] canonical route aliases: ${ aliasProbe.aliases.length } of ${ inventoryUrls.length } inventory routes skipped before capture; their rel=canonical or identical server HTML is another inventory route (${ aliasProbe.probes } server-HTML probes)\n` );
 	}
 	return {
 		title: inventory.siteMeta?.title,
-		diagnostics: [ ...inventory.diagnostics, ...excludedActions.values() ],
+		diagnostics: [ ...inventory.diagnostics, ...excludedActions.values(), ...omissions ],
+		probeOmissions,
 		contentSource, structuredContent, contentEntries, inventoryUrls,
 		prunedInventoryUrls: aliasProbe.aliases.length
 			? inventoryUrls.filter( url => ! aliasKeys.has( documentRequestUrl( url ) ) )
 			: inventoryUrls,
-		aliases: aliasProbe.aliases,
+		aliases: aliasProbe.aliases, spellings,
 	};
+}
+
+/**
+ * Routes whose grouping response proved them files, not pages (#2598): a
+ * non-HTML content type, none and a body that is not markup, or a fragment
+ * the site's scripts load into a page. They start no
+ * browser work, and links to them stay links. Never the entrypoint, and not
+ * when the adapter's document loader may serve a page the server lacks.
+ */
+export function provenNonDocument( report: { unfingerprinted: readonly { url: string; reason: UnfingerprintedReason; httpStatus?: number }[] } | undefined, source: Pick< EntrySource, 'sourceUrl' | 'adapter' > ): ( ( url: string ) => boolean ) | undefined {
+	if ( ! report?.unfingerprinted.some( row => row.reason === 'not_document' || row.reason === 'html_fragment' ) || source.adapter.liberation?.loadDocument ) return undefined;
+	return url => ! isSourceCaptureUrl( url, source.sourceUrl ) && sourceNonDocument( report, url );
+}
+
+/** Whether the entry page declares a document, so a response that does not is a fragment. */
+export function entryIsDocument( source: Pick< EntrySource, 'entryHtml' > ): boolean {
+	return declaresDocument( source.entryHtml );
 }
 
 export async function selectRoutes( config: RoutePlanConfig, source: EntrySource, discovered: DiscoveredRoutes, governors: SourceRequestGovernors ): Promise< RoutePlan > {
 	const { sourceUrl, adapter, routeScope } = source;
 	const { routeLimit, templateClusters, outputDir } = config;
-	const { contentSource, contentEntries, prunedInventoryUrls } = discovered;
+	const { contentSource, contentEntries } = discovered;
 	const routeSelection = config.routeSelection ?? ( routeLimit === 'templates' || templateClusters || adapter.templateIdentity ? 'template-coverage' : undefined );
 	const provenance = captureProvenance( config.provenance, { referenceSample: config.referenceSample, deferReference: config.deferReference, routeSelection, templateClusters, timeBudgetMs: config.timeBudgetMs } );
+	// Template-coverage selection can run without clusters, but feed cohorts
+	// rely on cluster verification. Fingerprint routes normally in that mode.
+	// A document loader can serve a page the server HTML does not show.
+	const imageViews = routeSelection === 'template-coverage' && ! adapter.liberation?.loadDocument
+		? new ImageViews( [ sourceUrl, ...contentEntries.map( entry => entry.permalink ) ] ) : undefined;
 	const templateGrouping = routeSelection === 'template-coverage'
-		? await groupInventoryTemplates( { contentEntries, sourceUrl, urls: prunedInventoryUrls, routeScope, styleNormalization: adapter.templateStyleNormalization, templateIdentity: adapter.templateIdentity, runtimeStateClasses: adapter.runtimeStateClasses, outputDir, timeBudgetMs: config.timeBudgetMs, wholeInventory: config.wholeInventory, governors } )
+		? await groupInventoryTemplates( { contentEntries: templateClusters ? contentEntries : undefined, sourceUrl, urls: discovered.prunedInventoryUrls, routeScope, styleNormalization: adapter.templateStyleNormalization, templateIdentity: adapter.templateIdentity, runtimeStateClasses: adapter.runtimeStateClasses, outputDir, timeBudgetMs: config.timeBudgetMs, wholeInventory: config.wholeInventory, entryIsDocument: entryIsDocument( source ), imageViews, governors } )
 		: undefined;
+	const nonDocument = provenNonDocument( templateGrouping?.report, source );
+	const nonDocuments = new Set( nonDocument ? discovered.prunedInventoryUrls.filter( nonDocument ) : [] );
+	const imageViewUrls = discovered.prunedInventoryUrls.filter( url => imageViews?.get( url ) );
+	const prunedInventoryUrls = discovered.prunedInventoryUrls.filter( url => ! nonDocuments.has( url ) && ! imageViews?.get( url ) );
 	if ( config.acquisition !== 'http' && templateGrouping?.report?.throttle.events ) {
 		// The entry navigation probe below can be the first browser document,
 		// even before the browser pass. Give a transient episode its full cooldown.
 		const { maxRetryAfterMs, recoveryWindowMs } = SOURCE_REQUEST_GOVERNOR_DEFAULTS;
 		await governors.forOrigin( sourceUrl ).awaitUnpaced( Date.now() + maxRetryAfterMs + recoveryWindowMs );
 	}
-	const navigationTargets = new Set( extractNavigationLandmarkLinks( source.entryHtml, sourceUrl ).map( link => normalizedUrl( link.href ) ) );
+	const navigationTargets = new Set( extractNavigationLandmarkLinks( source.entryHtml, sourceUrl ).map( link => normalizedUrl( discovered.spellings.of( link.href ) ) ) );
 	// Shape sub-clusters (#1805) seed their own representative and verifier.
-	const clusterRankingGroups = templateGrouping?.report
+	const clusterRankingGroups = templateClusters && templateGrouping?.report
 		? templateClusterRankingGroups( templateGrouping.report.groups, structuredMemberShape( contentSource, contentEntries ) )
 		: [];
 	// Explicit sampling budgets select before capture observes the entry DOM. Only
 	// pay for an early render when server chrome cannot supply that priority.
 	if ( ( routeLimit === 'templates' || ( routeLimit !== undefined && prunedInventoryUrls.length > routeLimit ) ) && navigationTargets.size === 0 && config.acquisition !== 'http' ) {
 		const { renderedEntryNavigation } = await import( '../entry-navigation.js' );
-		for ( const href of await renderedEntryNavigation( sourceUrl, governors, adapter.sourceTelemetry ) ) navigationTargets.add( normalizedUrl( href ) );
+		for ( const href of await renderedEntryNavigation( sourceUrl, governors, adapter.sourceTelemetry ) ) navigationTargets.add( normalizedUrl( discovered.spellings.of( href ) ) );
 	}
 	if ( routeLimit === 'templates' ) {
 		for ( const { url, canonicalUrl } of discovered.aliases ) {
@@ -181,7 +238,7 @@ export async function selectRoutes( config: RoutePlanConfig, source: EntrySource
 	}
 	const entryNavigationRoutes = prunedInventoryUrls.filter( url => navigationTargets.has( normalizedUrl( url ) ) );
 	const report = templateGrouping?.report;
-	const catalog = routeSelection === 'template-coverage' ? catalogSignals( sourceUrl, contentSource, discovered.structuredContent, contentEntries ) : undefined;
+	const catalog = templateClusters && routeSelection === 'template-coverage' ? catalogSignals( sourceUrl, contentSource, discovered.structuredContent, contentEntries ) : undefined;
 	const { selected: urls, omitted } = routeLimit === 'templates'
 		? selectTemplateSample( prunedInventoryUrls, report?.groups ?? [], templateClusters ? clusterRankingGroups : [], navigationTargets )
 		: selectRouteBudget( prunedInventoryUrls, routeLimit, templateClusters
@@ -192,6 +249,8 @@ export async function selectRoutes( config: RoutePlanConfig, source: EntrySource
 		...discovered.diagnostics,
 		...( templateGrouping?.diagnostic ? [ templateGrouping.diagnostic ] : [] ),
 		...discovered.aliases.map( alias => ( { ...canonicalAliasDiagnostic( alias ), unit: 'route' as const } ) ),
+		...[ ...nonDocuments ].map( url => ( { code: NON_DOCUMENT_URL, url: documentRequestUrl( url ), reason: 'source response is not an HTML document' } ) ),
+		...imageViewUrls.map( url => imageViews!.diagnostic( url )! ),
 		// Request identity, as the linked frontier records it, so a link to an
 		// omitted route is the same diagnostic rather than a second one.
 		...omitted.map( url => routeLimit === 'templates'
@@ -200,7 +259,7 @@ export async function selectRoutes( config: RoutePlanConfig, source: EntrySource
 	];
 	if ( omitted.length ) process.stderr.write( `[capture] route budget ${ routeLimit }: capturing ${ urls.length } of ${ urls.length + omitted.length } routes\n` );
 	return {
-		...discovered, provenance, templateGrouping, navigationTargets, clusterRankingGroups, urls, ...( catalog ? { catalog } : {} ),
+		...discovered, provenance, templateGrouping, imageViews, navigationTargets, clusterRankingGroups, urls, ...( catalog ? { catalog } : {} ),
 		templateGroups, discoveryDiagnostics,
 	};
 }

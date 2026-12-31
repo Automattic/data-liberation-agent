@@ -7,15 +7,20 @@
 import { learnClipPath, parseClipPath } from './fluid-clip-path.js';
 import {
 	breakpointsFrom,
+	endsInFalseCap,
+	followSamples,
 	learnFluidModel,
+	learnOffsetModel,
 	learnSegmentedFluidModel,
 	learnWidestFluidModel,
+	SCALE_RESIDUAL,
 	segmentedCss,
 	type FluidModel,
 	type FluidModelSegment,
 	type GeometrySample,
 	type ViewportFluidModel,
 } from './fluid-model.js';
+import type { FluidTranslation } from './fluid-baseline-facts.js';
 import { offsetSegments } from './fluid-runtime-sheets.js';
 import type {
 	FluidFinalGeometryFacts,
@@ -37,6 +42,8 @@ export interface FluidMeasurement {
 	containers: Record< string, number | null >;
 	relative: boolean;
 	transformOrigin: string;
+	/** Rotation following the element's translation. */
+	rotation?: string;
 	redundantMinHeight: boolean;
 	clip: string;
 	clipWidth: number;
@@ -99,7 +106,7 @@ export function fluidMeasurement( facts: FluidMeasurementFacts, properties: read
 	}
 	for ( const property of elementProperties ) {
 		if ( TRANSFORM_OR_INSET.has( property ) ) continue;
-		if ( property === 'left' && ! facts.relative ) {
+		if ( property === 'left' && ( ! facts.relative || facts.inset ) ) {
 			values[ property ] = null;
 			continue;
 		}
@@ -119,6 +126,7 @@ export function fluidMeasurement( facts: FluidMeasurementFacts, properties: read
 	}
 	return {
 		id: facts.id, values, declared, containers, relative: facts.relative, transformOrigin: facts.transformOrigin,
+		...( facts.translation?.rotation ? { rotation: facts.translation.rotation } : {} ),
 		redundantMinHeight: facts.redundantMinHeight, clip: facts.clip, clipWidth: facts.clipWidth, clipHeight: facts.clipHeight,
 	};
 }
@@ -172,6 +180,7 @@ export function foldFluidMeasurements( state: FluidObservationState, measured: r
 			}
 			list.push( { viewport: width, value, container: entry.containers?.[ property ] ?? null,
 				...( property === 'transform-scale' ? { transformOrigin: entry.transformOrigin } : {} ),
+				...( property === 'transform-x' ? { rotation: entry.rotation ?? '' } : {} ),
 			} );
 			observations.set( key, list );
 		}
@@ -183,6 +192,8 @@ export interface FluidLearnedOwner {
 	id: string;
 	property: string;
 	css: string;
+	/** Rotation a learned translation carries. */
+	rotation?: string;
 }
 
 /** Owner ids whose capture-width state final validation must read. */
@@ -215,7 +226,7 @@ export function retainFinalGeometry< Entry extends FluidLearnedOwner >(
 			return false;
 		}
 		if ( entry.property !== 'transform' ) return true;
-		if ( entry.css.startsWith( 'scale(' ) ? fact?.scaled : fact?.translated ) return true;
+		if ( entry.css.startsWith( 'scale(' ) ? fact?.scaled : fact?.translated && fact.rotation === entry.rotation ) return true;
 		rejected++;
 		return false;
 	} );
@@ -254,9 +265,34 @@ export function constantAcross( observations: ReadonlyMap< string, readonly Geom
 	return true;
 }
 
+/**
+ * Whether the step from `at` to the next sample continues the curve beside it:
+ * the line through a neighbouring step meets this one's far end to within a
+ * quarter of its movement. A layout switch between the two samples does not.
+ */
+function continuesCurve( samples: readonly GeometrySample[], at: number ): boolean {
+	const from = samples[ at ]!, to = samples[ at + 1 ]!;
+	const slope = ( a: GeometrySample, b: GeometrySample ) => ( b.value - a.value ) / ( b.viewport - a.viewport );
+	const allowed = Math.max( 2, Math.abs( to.value - from.value ) / 4 );
+	const neighbours = [ [ samples[ at - 1 ], from ], [ to, samples[ at + 2 ] ] ] as const;
+	return neighbours.some( ( [ a, b ] ) => a && b && Math.abs( slope( a, b ) - slope( from, to ) ) * ( to.viewport - from.viewport ) <= allowed );
+}
+
+/** The line through two samples, as an offset. */
+function offsetBetween( from: GeometrySample, to: GeometrySample ): string {
+	const slope = ( to.value - from.value ) / ( to.viewport - from.viewport );
+	return `calc(${ Number( ( slope * 100 ).toFixed( 4 ) ) }vw + ${ Number( ( from.value - slope * from.viewport ).toFixed( 4 ) ) }px)`;
+}
+
 /** Fit paired translations only inside shared regimes, never across a wrap. */
-export function translationSegments( x: GeometrySample[], y: GeometrySample[], cuts: number[] ): FluidModelSegment[] {
+export function translationSegments( x: GeometrySample[], y: GeometrySample[], cuts: number[], rotation?: string ): FluidModelSegment[] {
+	const suffix = rotation ? ` ${ rotation }` : '';
 	const result: FluidModelSegment[] = [];
+	const paired = ( horizontals: GeometrySample[] ) => horizontals.flatMap( horizontal => {
+		const vertical = y.find( entry => entry.viewport === horizontal.viewport );
+		return vertical ? [ { horizontal, vertical } ] : [];
+	} );
+	const observed = paired( x );
 	const bounds = [ null, ...cuts, null ];
 	for ( let index = 0; index < bounds.length - 1; index++ ) {
 		const minWidth = bounds[ index ]!;
@@ -266,36 +302,77 @@ export function translationSegments( x: GeometrySample[], y: GeometrySample[], c
 		if ( ! xs.length || ! ys.length ) continue;
 		const fit = ( samples: GeometrySample[] ) => learnFluidModel( samples.map( ( { viewport, value } ) => ( { viewport, value } ) ) );
 		const xm = fit( xs ), ym = fit( ys );
-		if ( xm.kind !== 'breakpoint' && ym.kind !== 'breakpoint' ) {
-			result.push( { minWidth, maxWidth, model: { kind: 'constant', value: 0, css: `translate(${ xm.css }, ${ ym.css })` } } );
+		const pairs = paired( xs );
+		const first = observed.findIndex( pair => pair.horizontal === pairs[ 0 ]?.horizontal );
+		const horizontals = observed.map( pair => pair.horizontal ), verticals = observed.map( pair => pair.vertical );
+		const falseCap = ( xModel: FluidModel, yModel: FluidModel, end: number ) =>
+			endsInFalseCap( xModel, horizontals, first + end, learnOffsetModel ) || endsInFalseCap( yModel, verticals, first + end, learnOffsetModel );
+		if ( xm.kind !== 'breakpoint' && ym.kind !== 'breakpoint' && ! falseCap( xm, ym, pairs.length ) ) {
+			result.push( { minWidth, maxWidth, model: { kind: 'constant', value: 0, css: `translate(${ followSamples( xm, xs ).css }, ${ followSamples( ym, ys ).css })${ suffix }` } } );
 			continue;
 		}
-		// No credible fit: hold each band's own measured pair, not desktop inline
-		// geometry. Even a single observation must have a complete declaration.
-		for ( let sample = 0; sample < xs.length; sample++ ) {
-			const current = xs[ sample ]!;
-			const vertical = ys.find( entry => entry.viewport === current.viewport );
-			if ( ! vertical ) continue;
+		// No single fit: follow each stretch whose samples share a line, and hold
+		// the other bands' own measured pair, not desktop inline geometry. Even a
+		// single observation must have a complete declaration.
+		const fitRun = ( from: number, to: number ) => {
+			const run = pairs.slice( from, to );
+			const [ xRun, yRun ] = [ run.map( pair => pair.horizontal ), run.map( pair => pair.vertical ) ];
+			const xModel = learnOffsetModel( xRun );
+			const yModel = xModel && learnOffsetModel( yRun );
+			if ( ! xModel || ! yModel ) return null;
+			return {
+				kinds: `${ xModel.kind } ${ yModel.kind }`, falseCap: falseCap( xModel, yModel, to ),
+				css: `translate(${ followSamples( xModel, xRun ).css }, ${ followSamples( yModel, yRun ).css })${ suffix }`,
+			};
+		};
+		for ( let start = 0, end = 0, fitted = false; start < pairs.length; start = end ) {
+			let run: ReturnType< typeof fitRun > = null;
+			// The slope below a false cap was observed, even by two samples alone.
+			let sloped = false;
+			for ( end = pairs.length; end > start + 1; end-- ) {
+				run = fitRun( start, end );
+				if ( ! run ) continue;
+				if ( ! run.falseCap ) break;
+				sloped = true;
+				run = null;
+			}
+			// Two fitted runs meet at the last sample they share.
+			const met = run && fitted ? fitRun( start - 1, end ) : null;
+			fitted = run !== null;
+			if ( met && met.kinds === run!.kinds ) {
+				run = met;
+				start--;
+				result.at( -1 )!.maxWidth = pairs[ start ]!.horizontal.viewport - 1;
+			}
+			let css = run?.css;
+			const { horizontal, vertical } = pairs[ start ]!;
+			// A curve has no line of its own at a lone sample; the next one shows
+			// where it goes, also past a cut a sibling's wrap put there.
+			const at = observed.findIndex( pair => pair.horizontal === horizontal );
+			const next = css === undefined ? observed[ at + 1 ] : undefined;
+			if ( next && ( sloped || [ 'horizontal' as const, 'vertical' as const ].every( axis => continuesCurve( observed.map( pair => pair[ axis ] ), at ) ) ) )
+				css = `translate(${ offsetBetween( horizontal, next.horizontal ) }, ${ offsetBetween( vertical, next.vertical ) })${ suffix }`;
 			result.push( {
-				minWidth: sample === 0 ? minWidth : current.viewport,
-				maxWidth: sample === xs.length - 1 ? maxWidth : xs[ sample + 1 ]!.viewport - 1,
-				model: { kind: 'constant', value: 0, css: `translate(${ current.value }px, ${ vertical.value }px)` },
+				minWidth: start === 0 ? minWidth : horizontal.viewport,
+				maxWidth: end === pairs.length ? maxWidth : pairs[ end ]!.horizontal.viewport - 1,
+				model: { kind: 'constant', value: 0, css: css ?? `translate(${ horizontal.value }px, ${ vertical.value }px)${ suffix }` },
 			} );
 		}
 	}
 	return result;
 }
 
-
 /**
- * Bounded rules for a custom property that switches between pixel runs and
- * declared non-pixel values (`100%`) with width.
+ * Bounded rules for a custom property that no single relationship describes:
+ * one that switches between pixel runs and declared non-pixel values (`100%`)
+ * with width, or whose pixels are stepped or non-monotone.
  *
  * Each contiguous run of the width-sorted series is one regime, governing from
  * its first sampled width up to the width before the next regime begins (the
- * outermost regimes extend indefinitely). A pixel run is fitted alone; a
- * non-pixel run carries its declared literal when every sample agrees on it,
- * and is otherwise left unmodelled.
+ * outermost regimes extend indefinitely). A pixel run is fitted alone, by one
+ * model only when that model reproduces every sample in the run, and piecewise
+ * otherwise; a non-pixel run carries its declared literal when every sample
+ * agrees on it, and is otherwise left unmodelled.
  */
 export function customPropertyRegimes( samples: readonly GeometrySample[] ): { segments: FluidModelSegment[]; unmodelled: number } {
 	const regimes: GeometrySample[][] = [];
@@ -307,7 +384,7 @@ export function customPropertyRegimes( samples: readonly GeometrySample[] ): { s
 	const segments: FluidModelSegment[] = [];
 	let unmodelled = 0;
 	const constantPx = ( value: number ): ViewportFluidModel => {
-		const rounded = Math.round( value * 100 ) / 100;
+		const rounded = Math.round( value * 10_000 ) / 10_000;
 		return { kind: 'constant', css: `${ rounded }px`, value: rounded };
 	};
 	regimes.forEach( ( run, index ) => {
@@ -325,7 +402,13 @@ export function customPropertyRegimes( samples: readonly GeometrySample[] ): { s
 			} else unmodelled++;
 			return;
 		}
-		if ( run.length < 3 ) {
+		const model = learnFluidModel( run.map( ( { viewport, value } ) => ( { viewport, value } ) ) );
+		if ( model.kind !== 'breakpoint' ) {
+			segments.push( { model: followSamples( model, run ), minWidth, maxWidth } );
+			return;
+		}
+		const segmented = learnSegmentedFluidModel( run, { holdUnfitted: true, holdNarrowForBoundedAffine: true } );
+		if ( segmented === null ) {
 			// Too few observations for a relationship: hold each one from its width.
 			const sub = run.map( ( sample, at ) => ( {
 				model: constantPx( sample.value ),
@@ -335,20 +418,36 @@ export function customPropertyRegimes( samples: readonly GeometrySample[] ): { s
 			segments.push( ...sub.map( clip ) );
 			return;
 		}
-		const fitted = learnWidestFluidModel( run );
-		const model = fitted.kind === 'container'
-			? learnWidestFluidModel( run.map( ( { viewport, value } ) => ( { viewport, value } ) ) )
-			: fitted;
-		if ( model.kind !== 'breakpoint' && model.kind !== 'container' ) {
-			segments.push( { model, minWidth, maxWidth } );
-			return;
-		}
-		const segmented = learnSegmentedFluidModel( run, { holdUnfitted: true, holdNarrowForBoundedAffine: true } );
-		if ( segmented === null ) { unmodelled++; return; }
 		segments.push( ...segmented.segments.map( clip ).filter( segment =>
 			segment.minWidth === null || segment.maxWidth === null || segment.minWidth <= segment.maxWidth ) );
 	} );
 	return { segments, unmodelled };
+}
+
+/**
+ * Regimes of a width that is a share of its parent on one stretch of widths,
+ * for one no single relationship describes at every width.
+ *
+ * The percentage observed at the widest sample governs only the run of samples
+ * it reproduces, so the width keeps following its parent between them; the
+ * narrower samples follow the viewport regimes they were observed in. Null when
+ * the run is too short, or its parent too constant, to show a percentage.
+ */
+export function containerRegimes( samples: readonly GeometrySample[] ): { percentage: string; segments: FluidModelSegment[] } | null {
+	const ordered = [ ...samples ].sort( ( a, b ) => a.viewport - b.viewport );
+	const widest = ordered.at( -1 );
+	if ( ! widest?.container ) return null;
+	const ratio = widest.value / widest.container;
+	let start = ordered.length;
+	while ( start > 0 && Math.abs( ratio * ( ordered[ start - 1 ]!.container ?? Number.NaN ) - ordered[ start - 1 ]!.value ) <= CONTAINER_VERIFY_TOLERANCE_PX ) start--;
+	const model = learnFluidModel( ordered.slice( start ) );
+	if ( start === 0 || model.kind !== 'container' ) return null;
+	const minWidth = ordered[ start ]!.viewport;
+	const narrower = customPropertyRegimes( ordered.slice( 0, start ).map( ( { viewport, value } ) => ( { viewport, value } ) ) ).segments;
+	return { percentage: model.css, segments: [
+		...narrower.map( segment => ( { ...segment, maxWidth: segment.maxWidth ?? minWidth - 1 } ) ),
+		{ model, minWidth, maxWidth: null },
+	] };
 }
 
 /** Ids whose position is not `relative`: their relative offsets are never learned. */
@@ -365,7 +464,8 @@ export function positionedIds( positions: readonly FluidPositionFacts[] ): strin
  * Regime boundaries shared by sibling translations.
  *
  * A wrap observed on one item also bounds the fits of items whose X alone
- * looks linear there, so every sibling receives the group's cuts.
+ * looks linear there, so every sibling receives the group's cuts. A boundary
+ * inside a stretch one model explains is only a held sample, not a wrap.
  */
 export function translationCuts( groups: readonly string[][], observations: ReadonlyMap< string, GeometrySample[] > ): Map< string, number[] > {
 	const result = new Map< string, number[] >();
@@ -375,7 +475,14 @@ export function translationCuts( groups: readonly string[][], observations: Read
 			const samples = observations.get( `${ id }:transform-${ axis }` ) ?? [];
 			if ( learnFluidModel( samples ).kind !== 'breakpoint' ) continue;
 			const segmented = learnSegmentedFluidModel( samples, { holdUnfitted: true, holdNarrowForBoundedAffine: true } );
-			for ( const segment of segmented?.segments ?? [] ) if ( segment.minWidth !== null ) cuts.add( segment.minWidth );
+			const ordered = [ ...samples ].sort( ( a, b ) => a.viewport - b.viewport );
+			const straight = ordered.flatMap( ( first, index ) => {
+				const window = ordered.slice( index, index + 3 );
+				return learnOffsetModel( window ) ? [ [ first.viewport, window[ 2 ]!.viewport ] as const ] : [];
+			} );
+			for ( const { minWidth } of segmented?.segments ?? [] ) {
+				if ( minWidth !== null && ! straight.some( ( [ from, to ] ) => minWidth > from && minWidth <= to ) ) cuts.add( minWidth );
+			}
 		}
 		for ( const id of ids ) result.set( id, [ ...cuts ].sort( ( a, b ) => a - b ) );
 	}
@@ -400,6 +507,8 @@ export interface FluidLearnedDeclaration {
 	id: string;
 	property: string;
 	css: string;
+	/** Rotation a learned translation carries. */
+	rotation?: string;
 	fallbackCss: string | null;
 	/** The declaration is a percentage of the parent, which must be verified. */
 	containerRelative: boolean;
@@ -409,6 +518,11 @@ export interface FluidLearnedDeclaration {
 	sampledCss: string | null;
 	/** Whole-range model kind, used when capture-width validation rejects it. */
 	kind?: FluidModel['kind'];
+	/**
+	 * Rules that keep a percentage on the only widths it describes. They replace
+	 * `segmentedCss` when the percentage reproduces the capture width.
+	 */
+	regime?: { percentage: string; css: string };
 }
 
 /** Everything the sweep observed that declaration learning reads. */
@@ -423,8 +537,8 @@ export interface FluidLearningInput {
 	perpetual: ReadonlySet< string >;
 	/** Sibling translation regime boundaries (see translationCuts). */
 	translationCuts: ReadonlyMap< string, number[] >;
-	/** Capture-width translation per id from translationReadIds; null when gone or no longer a pure translation. */
-	translations: ReadonlyMap< string, { x: number; y: number } | null >;
+	/** Capture-width translation per id from translationReadIds; null when gone or no longer a translation. */
+	translations: ReadonlyMap< string, FluidTranslation | null >;
 }
 
 export interface FluidLearningDecision {
@@ -467,7 +581,7 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 			// Hold unfitted observations rather than rejecting fitted desktop runs
 			// because the same document has a nonlinear narrow-screen regime.
 			const segmented = model.kind === 'breakpoint' || model.kind === 'container'
-				? learnSegmentedFluidModel( samples.map( ( { viewport, value } ) => ( { viewport, value } ) ), { holdUnfitted: true, holdNarrowForBoundedAffine: true } )
+				? learnSegmentedFluidModel( samples.map( ( { viewport, value } ) => ( { viewport, value } ) ), { holdUnfitted: true, holdNarrowForBoundedAffine: true, residual: SCALE_RESIDUAL } )
 				: null;
 			if ( ( model.kind === 'breakpoint' || model.kind === 'container' ) && segmented === null ) { unmodelled++; continue; }
 			// Only actual non-identity observations own the origin; the reference
@@ -483,7 +597,7 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 			learned.push( {
 				// Keep the scale owner identifiable during final-state validation;
 				// segmented rules, not this inline placeholder, own its value.
-				id, property: 'transform', css: model.kind === 'breakpoint' || model.kind === 'container' ? 'scale(1)' : `scale(calc(${ model.css } / 1000px))`,
+				id, property: 'transform', css: model.kind === 'breakpoint' || model.kind === 'container' ? 'scale(1)' : `scale(calc(${ followSamples( model, samples, SCALE_RESIDUAL ).css } / 1000px))`,
 				fallbackCss: null, containerRelative: false, sampledCss: null,
 				segmentedCss: segmented ? segmentedCss( `[${ SEGMENT_ATTRIBUTE }="${ id }"]`, 'transform', segmented.segments.map( segment => ( {
 					...segment, model: { ...segment.model, css: `scale(calc(${ segment.model.css } / 1000px))` },
@@ -542,7 +656,11 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 		// A runtime can switch a custom property between pixels and a declared
 		// non-pixel value (`100%`) with width. Each contiguous regime gets its
 		// own bounded rule so no fit leaks into a width range it never observed.
-		if ( customProperty && samples.some( sample => ! Number.isFinite( sample.value ) ) ) {
+		// Pixels no single relationship reproduces (a measured header that wraps
+		// at some widths) are regimes too: the widest-segment fit below describes
+		// only its own segment, never the narrower samples it was not fitted to.
+		if ( customProperty && ( samples.some( sample => ! Number.isFinite( sample.value ) ) ||
+			( samples.length >= 3 && learnFluidModel( samples ).kind === 'breakpoint' ) ) ) {
 			const regimes = customPropertyRegimes( samples );
 			unmodelled += regimes.unmodelled;
 			if ( regimes.segments.length === 0 ) continue;
@@ -568,7 +686,7 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 		}
 		// Absolute insets share one offset owner with runtime-written sheet offsets.
 		if ( insetAxis ) {
-			const segments = offsetSegments( modelSamples );
+			const segments = offsetSegments( modelSamples, modelSamples.some( sample => sample.value < 0 ) );
 			if ( segments === null ) continue;
 			learned.push( {
 				id,
@@ -589,32 +707,24 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 		const segmented =
 			( wholeRangeModel.kind === 'breakpoint' || ( property === 'min-height' && samples.some( sample => ! Number.isFinite( sample.value ) ) ) )
 				? learnSegmentedFluidModel( property === 'left'
-					? modelSamples.map( ( { viewport, value } ) => ( { viewport, value } ) ) : modelSamples, customProperty
-					? { holdUnfitted: true, holdNarrowForBoundedAffine: true }
-					: { holdUnfitted: transformX || varyingDimension || property === 'min-height', holdNarrowForBoundedAffine: true, preserveAbsence: property === 'min-height' } )
+					? modelSamples.map( ( { viewport, value } ) => ( { viewport, value } ) ) : modelSamples,
+					{ holdUnfitted: transformX || varyingDimension || property === 'min-height', holdNarrowForBoundedAffine: true, preserveAbsence: property === 'min-height' } )
 				: null;
-		if ( customProperty && model.kind !== 'breakpoint' && modelSamples.length >= 3 ) {
-			const customModel =
-				model.kind === 'container'
-					? learnWidestFluidModel( modelSamples.map( ( sample ) => ( { viewport: sample.viewport, value: sample.value } ) ) )
-					: model;
-			if ( customModel.kind === 'breakpoint' || customModel.kind === 'container' ) {
-				unmodelled++;
-				continue;
-			}
+		// Only a whole-range fit reaches here; anything else took the regimes above.
+		if ( customProperty && model.kind !== 'breakpoint' ) {
 			learned.push( {
 				id,
 				property,
-				css: customModel.kind === 'constant' ? customModel.css : '',
+				css: model.kind === 'constant' ? model.css : '',
 				fallbackCss: null,
 				containerRelative: false,
 				sampledCss: null,
 				segmentedCss:
-					customModel.kind === 'constant'
+					model.kind === 'constant'
 						? null
 						: segmentedCss( `[${ SEGMENT_ATTRIBUTE }="${ id }"]`, property, [
 								{
-									model: customModel,
+									model: followSamples( model, modelSamples ),
 									minWidth: modelSamples[ 0 ]!.viewport,
 									maxWidth: null,
 								},
@@ -627,15 +737,19 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 			if ( wholeRangeModel.kind === 'constant' && learnFluidModel( vertical ).kind === 'constant' && ! translationCuts.get( id )?.length ) continue;
 			// Source resize handlers can remove measured nodes; absence is final,
 			// not a reason to auto-wait for the old identity to reappear.
-			if ( ( translations.get( id ) ?? null ) === null ) {
+			const current = translations.get( id ) ?? null;
+			const rotation = current?.rotation;
+			if ( current === null || samples.some( sample => sample.rotation !== undefined && sample.rotation !== ( rotation ?? '' ) ) ) {
 				// The runtime may have switched this transform after the sweep; do not
-				// replace a newly rotated, scaled, or skewed matrix.
+				// replace a newly rotated, scaled, or skewed matrix. A rotation that
+				// varies with width has no single value to carry either.
 				unmodelled++;
 				continue;
 			}
-			const transformSegments = translationSegments( samples, vertical, translationCuts.get( id ) ?? [] );
+			const transformSegments = translationSegments( samples, vertical, translationCuts.get( id ) ?? [], rotation );
 			learned.push( {
 				id,
+				...( rotation ? { rotation } : {} ),
 				property: 'transform',
 				css: '',
 				fallbackCss: null,
@@ -670,6 +784,25 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 			} );
 			continue;
 		}
+		// The widest stretch's fit says nothing about the samples it was not fitted
+		// to. A width that fills its parent there but not below follows its own
+		// samples instead, like a height or a positioned width does.
+		const held = property === 'width' && wholeRangeModel.kind === 'breakpoint'
+			? learnSegmentedFluidModel( samples.map( ( { viewport, value } ) => ( { viewport, value } ) ), { holdUnfitted: true, holdNarrowForBoundedAffine: true } )
+			: null;
+		if ( held !== null ) {
+			byKind[ model.kind ] = Math.max( 0, ( byKind[ model.kind ] ?? 0 ) - 1 );
+			byKind.segmented = ( byKind.segmented ?? 0 ) + 1;
+			for ( const segment of held.segments ) if ( segment.minWidth !== null ) breakpoints.add( segment.minWidth );
+			const selector = `[${ SEGMENT_ATTRIBUTE }="${ id }"]`;
+			const regimes = containerRegimes( samples );
+			learned.push( {
+				id, property, css: '', fallbackCss: null, containerRelative: false, sampledCss: null,
+				segmentedCss: segmentedCss( selector, property, held.segments ),
+				...( regimes ? { regime: { percentage: regimes.percentage, css: segmentedCss( selector, property, regimes.segments ) } } : {} ),
+			} );
+			continue;
+		}
 		if ( model.kind === 'breakpoint' || ( property === 'min-height' && samples.some( sample => ! Number.isFinite( sample.value ) ) ) ) {
 			// Leaving the frozen value is the honest outcome: a wrong formula
 			// would be worse than an admittedly fixed one.
@@ -687,9 +820,10 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 		if ( model.kind === 'container' ) {
 			const viewportSamples = samples.map( ( sample ) => ( { viewport: sample.viewport, value: sample.value } ) );
 			// A height fallback is applied eagerly to keep runtime-owned parents
-			// definite. It must fit every width, not just the widest regime:
-			// otherwise it replaces a correct container fit with desktop-only vw.
-			const viewportOnly = property === 'height'
+			// definite, and a width fallback is verified at the capture width only.
+			// Either must fit every width, not just the widest regime: otherwise it
+			// replaces a correct container fit with desktop-only vw.
+			const viewportOnly = property === 'height' || property === 'width'
 				? learnFluidModel( viewportSamples )
 				: learnWidestFluidModel( viewportSamples );
 			const varying = Math.max( ...viewportSamples.map( ( sample ) => sample.value ) ) -
@@ -704,19 +838,21 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 			if ( sampled !== null ) {
 				sampledCss = segmentedCss( `[${ SEGMENT_ATTRIBUTE }="${ id }"]`, property, sampled.segments );
 			} else if ( viewportOnly.kind !== 'breakpoint' ) {
-				fallbackCss = viewportOnly.css;
+				fallbackCss = viewportOnly.kind === 'constant' ? viewportOnly.css : followSamples( viewportOnly, viewportSamples ).css;
 			}
 		}
 		// A captured runtime can give a parent a definite height that disappears
 		// when its scripts are removed. A viewport fit keeps a learned height
 		// definite in the static document instead of collapsing to 0px.
-		const css = property === 'height' && fallbackCss !== null ? fallbackCss : model.css;
+		// A constant is left to the frozen value it repeats.
+		const own = model.kind === 'constant' ? model.css : followSamples( model, samples ).css;
+		const css = property === 'height' && fallbackCss !== null ? fallbackCss : own;
 		learned.push( {
 			id,
 			property,
 			css,
 			fallbackCss,
-			containerRelative: model.kind === 'container' && css === model.css,
+			containerRelative: model.kind === 'container' && css === own,
 			segmentedCss: null,
 			sampledCss,
 			kind: model.kind,
@@ -737,11 +873,13 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 
 /**
  * Adopt what capture-width verification kept: the inline value each entry now
- * carries, and the sampled-size rules that replaced a collapsing percentage.
+ * carries, the sampled-size rules that replaced a collapsing percentage, and
+ * the regimes whose percentage holds at the capture width.
  */
 export function adoptVerifiedDeclarations( learned: FluidLearnedDeclaration[], facts: FluidVerificationFacts ): void {
 	for ( const [ index, css ] of facts.appliedCss.entries() ) learned[ index ]!.css = css;
 	for ( const index of facts.sampled ) learned[ index ]!.segmentedCss = learned[ index ]!.sampledCss;
+	for ( const index of facts.regimes ) learned[ index ]!.segmentedCss = learned[ index ]!.regime!.css;
 }
 
 /** Media-scoped rules the capture-owned stylesheet carries, in learned order. */
@@ -917,7 +1055,66 @@ export function reuseFluidSweep( { lazy, reuseSweep, start }: { lazy: boolean; r
 		start.capturedHeight <= start.priorHeight && ! start.revealedPending;
 }
 
-/** How one rest wait went: whether it swept, reused the previous sweep, or neither, and why it ended. */
-export function fluidRestOutcome( result: { swept: boolean; ended: 'quiet' | 'deadline' }, reuse: boolean ): { sweep: 'sweep' | 'reused' | 'none'; ended: 'quiet' | 'deadline' } {
-	return { sweep: result.swept ? 'sweep' : reuse ? 'reused' : 'none', ended: result.ended };
+export interface FluidRestOutcome {
+	sweep: 'sweep' | 'reused' | 'none';
+	ended: 'quiet' | 'deadline';
+	/** The wait ended with the page's own resize work still pending. */
+	unanswered?: true;
+}
+
+/** How one rest wait went: whether it swept, reused the previous sweep, or neither, why it ended, and whether the page answered. */
+export function fluidRestOutcome( result: { swept: boolean; ended: 'quiet' | 'deadline'; unanswered?: boolean }, reuse: boolean ): FluidRestOutcome {
+	return { sweep: result.swept ? 'sweep' : reuse ? 'reused' : 'none', ended: result.ended, ...( result.unanswered ? { unanswered: true } : {} ) };
+}
+
+/** How far a reading must stand out from both neighbours before it is read again. */
+export const SPIKE_PX = 8;
+
+/**
+ * Series keys whose reading at one sampled width stands apart from both of its
+ * neighbours in the same direction, by width, the largest departure first.
+ *
+ * A source can mean such a value (a header that is taller at exactly 768), but
+ * it is also what one stale reading looks like: the runtime had not answered
+ * the resize yet when the width was measured. Shape cannot tell them apart; a
+ * second visit can (see agreedReading). The outermost widths have one
+ * neighbour and are never reported.
+ */
+export function spikeReadings( series: Iterable< readonly [ string, readonly GeometrySample[] ] >, sampled: readonly number[] ): Array< { width: number; keys: string[] } > {
+	const widths = [ ...new Set( sampled ) ].sort( ( a, b ) => a - b );
+	const found = new Map< number, { departure: number; keys: string[] } >();
+	for ( const [ key, samples ] of series ) {
+		const at = new Map( samples.map( sample => [ sample.viewport, sample.value ] ) );
+		for ( let index = 1; index < widths.length - 1; index++ ) {
+			const width = widths[ index ]!;
+			const value = at.get( width );
+			// A missing neighbour leaves NaN, which fails the comparison below.
+			const below = ( value ?? NaN ) - ( at.get( widths[ index - 1 ]! ) ?? NaN );
+			const above = ( value ?? NaN ) - ( at.get( widths[ index + 1 ]! ) ?? NaN );
+			const departure = Math.min( Math.abs( below ), Math.abs( above ) );
+			if ( ! ( departure > SPIKE_PX ) || Math.sign( below ) !== Math.sign( above ) ) continue;
+			const entry = found.get( width ) ?? { departure: 0, keys: [] };
+			entry.departure = Math.max( entry.departure, departure );
+			entry.keys.push( key );
+			found.set( width, entry );
+		}
+	}
+	return [ ...found ].sort( ( [ , a ], [ , b ] ) => b.departure - a.departure ).map( ( [ width, { keys } ] ) => ( { width, keys } ) );
+}
+
+/** Whether two readings of one width are the same answer. */
+export function sameReading( a: GeometrySample, b: GeometrySample ): boolean {
+	return Math.abs( a.value - b.value ) <= CONTAINER_VERIFY_TOLERANCE_PX;
+}
+
+/**
+ * The reading two of three visits agree on, or null when all three differ.
+ *
+ * A visit that did not observe the series (its element was gone) is not
+ * evidence against the first reading, which then stands.
+ */
+export function agreedReading( first: GeometrySample, second: GeometrySample | undefined, third: GeometrySample | undefined ): GeometrySample | null {
+	const observed = [ second, third ].filter( ( reading ): reading is GeometrySample => reading !== undefined && Number.isFinite( reading.value ) );
+	if ( observed.length < 2 || observed.some( reading => sameReading( first, reading ) ) ) return first;
+	return sameReading( observed[ 0 ]!, observed[ 1 ]! ) ? observed[ 1 ]! : null;
 }

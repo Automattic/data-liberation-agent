@@ -14,14 +14,21 @@ const ROUTES = MIN_PARALLEL_ROUTES;
 function capture(): string {
 	const root = mkdtempSync( join( tmpdir(), 'liberation-parallel-export-' ) );
 	roots.push( root );
-	for ( const directory of [ 'screenshots', 'html', 'html-mobile', 'html-tablet' ] ) mkdirSync( join( root, directory ) );
+	for ( const directory of [ 'screenshots', 'html', 'html-mobile', 'html-tablet', 'media' ] ) mkdirSync( join( root, directory ) );
 	const entries: Record<string, unknown> = {};
+	// A downloaded image named by the page and by its captured dialog, which export localizes in both.
+	const image = 'https://neutral.test/photos/a.png';
+	writeFileSync( join( root, 'media', 'a.png' ), 'a' );
+	writeFileSync( join( root, 'media-stubs.json' ), JSON.stringify( { version: 1, stubs: { [ image ]: { status: 'success', attempts: 1, localPath: join( root, 'media', 'a.png' ), updatedAt: '2026-12-21T00:00:00.000Z' } } } ) );
+	const panel = `<div id="panel" role="dialog"><img src="${ image }" alt="A"></div>`;
+	const interactions = { schema: 'blocks-engine-capture/interaction-states/v2', sourceUrl: 'https://neutral.test/page-1', viewport: { width: 1440, height: 900 }, capturedAt: '2026-12-21T00:00:00.000Z', initialDialogs: [],
+		states: [ { status: 'captured', trigger: { selector: '#open', tag: 'button', id: 'open', ariaHaspopup: 'dialog', dataBindings: {} }, dialog: { selector: '#panel', tag: 'div', id: 'panel', role: 'dialog', ariaModal: true, html: panel, htmlBytes: panel.length, htmlTruncated: false } } ] };
 	for ( let route = 0; route < ROUTES; route++ ) {
 		const url = `https://neutral.test/${ route ? `page-${ route }` : '' }`;
 		// Like a browser capture, the entrypoint records its profiles, one with a third device document.
-		entries[ url ] = { slug: String( route ), html: `html/${ route }.html`, ...( route ? {} : { profiles: { desktop: { viewport: { width: 1440, height: 900 } }, tablet: { html: 'html-tablet/0.html' } } } ) };
+		entries[ url ] = { slug: String( route ), html: `html/${ route }.html`, ...( route ? {} : { profiles: { desktop: { viewport: { width: 1440, height: 900 } }, tablet: { html: 'html-tablet/0.html' } } } ), ...( route === 1 ? { interactions } : {} ) };
 		for ( const [ directory, device ] of [ [ 'html', 'desktop' ], [ 'html-mobile', 'mobile' ] ] ) writeFileSync( join( root, directory, `${ route }.html` ),
-			`<!doctype html><html><head><title>Route ${ route }</title><style>.${ device } h1{color:${ device === 'desktop' ? 'navy' : 'teal' }}</style></head><body class="${ device }"><nav><a href="/page-${ ( route + 1 ) % ROUTES || 1 }">Next</a></nav><main><h1>${ device } route ${ route }</h1>${ device === 'mobile' ? '<button>Menu</button>' : '<p>Desktop column</p>' }</main><footer>Shared footer</footer></body></html>` );
+			`<!doctype html><html><head><title>Route ${ route }</title><style>.${ device } h1{color:${ device === 'desktop' ? 'navy' : 'teal' }}</style></head><body class="${ device }"><nav><a href="/page-${ ( route + 1 ) % ROUTES || 1 }">Next</a></nav><main><h1>${ device } route ${ route }</h1>${ device === 'mobile' ? '<button>Menu</button>' : '<p>Desktop column</p>' }${ route === 1 ? `<img src="${ image }" alt=""><button id="open" aria-haspopup="dialog">Open</button>` : '' }</main><footer>Shared footer</footer></body></html>` );
 	}
 	writeFileSync( join( root, 'html-tablet', '0.html' ), '<!doctype html><html><head><title>Route 0</title></head><body class="tablet"><main><h1>tablet route 0</h1></main></body></html>' );
 	// The third route cannot be exported: its page exceeds the file limit.
@@ -40,6 +47,7 @@ function tree( root: string ): Record<string, string> {
 		}
 	};
 	walk( join( root, 'website' ) );
+	files[ 'interaction-states.json' ] = readFileSync( join( root, 'interaction-states.json' ), 'utf8' );
 	const receipt = JSON.parse( readFileSync( join( root, 'capture-receipt.json' ), 'utf8' ) );
 	files[ 'capture-receipt.json' ] = JSON.stringify( { routes: receipt.routes, diagnostics: receipt.discoveryDiagnostics ?? receipt.diagnostics } );
 	return files;
@@ -60,6 +68,7 @@ it( 'exports the same site from routes collected in worker threads as from inlin
 	const expected = tree( serial );
 	expect( Object.keys( expected ) ).toEqual( expect.arrayContaining( [ 'website/index.html', 'website/page-3/index.html' ] ) );
 	expect( expected[ 'capture-receipt.json' ] ).toContain( 'route_export_failed' );
+	expect( expected[ 'interaction-states.json' ] ).toContain( 'src=\\"/media/a.png\\"' );
 	expect( tree( parallel ) ).toEqual( expected );
 }, 120_000 );
 

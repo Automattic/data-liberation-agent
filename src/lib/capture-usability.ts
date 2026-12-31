@@ -36,7 +36,7 @@ export const MISSING_ROUTE_CODES = [ 'route_capture_failed', 'route_capture_pend
 
 /**
  * A route that was attempted (or advertised as a redirect target) and did not
- * produce a page. Routes the source itself lacks (`route_not_found`) or sends
+ * produce a page. Routes the source itself lacks or forbids (`route_not_found`) or sends
  * elsewhere (`route_external_redirect`) are not missing: the source has nothing
  * to copy there. Routes the caller's route budget left out
  * (`route_omitted_by_budget`) were never attempted and are not missing either,
@@ -58,6 +58,15 @@ export interface MissingRoute {
 export const USABLE_PARTIAL_CAPTURE_POLICY = {
 	version: 3,
 } as const;
+
+/** A platform-generated page confirmed from its own source document, not a capture failure. */
+export const ROUTE_OMITTED_PLATFORM_PAGE = 'route_omitted_platform_page' as const satisfies DiagnosticCode;
+
+export function platformOmittedRoutes( diagnostics: ReadonlyArray< { code?: unknown; url?: unknown } > = [] ): string[] {
+	return [ ...new Set( diagnostics.flatMap( row =>
+		row.code === ROUTE_OMITTED_PLATFORM_PAGE && typeof row.url === 'string' && URL.canParse( row.url ) ? [ row.url ] : []
+	) ) ];
+}
 
 const isMissingRouteCode = ( code: unknown ): code is MissingRoute['code'] =>
 	( MISSING_ROUTE_CODES as readonly unknown[] ).includes( code );
