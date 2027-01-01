@@ -3,6 +3,7 @@ import type { AnyNode, Element } from 'domhandler';
 import { mediaFamily } from './capture-export-collection.js';
 import { cascadedValue, deviceStyles, resetDeviceMatches, restoredCascade, type ComparedElement, type DeviceStyles } from './device-cascade.js';
 import { isElementNode } from './html-nodes.js';
+import { indexElements } from './element-index.js';
 import { positionalSelectorPath } from './positional-selector.js';
 import type { LinkedStylesheetReader } from './responsive-stylesheets.js';
 import { renditionDensity, srcsetCandidates } from './srcset.js';
@@ -42,6 +43,7 @@ const plain = ( node: Element ): boolean => PLAIN.has( node.tagName ) || node.ta
 const INCIDENTAL = /^(?:class|style|id|role|tabindex|data-.*|aria-(?:controls|labelledby|describedby|owns))$/;
 
 export interface DeviceSource {
+	ids: ReadonlyMap<string, Element[]>;
 	$: cheerio.CheerioAPI;
 	styles: DeviceStyles;
 	/** The media condition only this device's document meets, when it has one. */
@@ -61,7 +63,7 @@ export function deviceSources( documents: Record< string, string >, read: Linked
 			// Merge edits the projected trees, not this pruned source (except for
 			// serialization markers, cleared before any cascade reads).
 			resetDeviceMatches( $ );
-			sources.set( key, styles && { $, styles, ...( width ? { media: `(max-width:${ width }px)` } : {} ) } );
+			sources.set( key, styles && { $, styles, ids: indexElements( $( '[id]' ), node => node.attribs.id ), ...( width ? { media: `(max-width:${ width }px)` } : {} ) } );
 		}
 		return sources.get( key );
 	};
@@ -561,20 +563,20 @@ export interface MergedCopies {
  * one, leaving out devices that cannot join. Undefined when none can, or when
  * one of `required` cannot.
  */
-export function mergeDeviceCopies( base: cheerio.CheerioAPI, id: string, defaultKey: string, devices: readonly string[], required: ReadonlySet< string >, sources: DeviceSources ): MergedCopies | undefined {
-	const find = ( $: cheerio.CheerioAPI ) => { const found = $( '[id]' ).toArray().filter( node => node.attribs.id === id ); return found.length === 1 ? found[ 0 ]! : undefined; };
-	const component = find( base );
-	const own = sources( defaultKey ) && find( sources( defaultKey )!.$ );
+export function mergeDeviceCopies( base: cheerio.CheerioAPI, id: string, defaultKey: string, devices: readonly string[], required: ReadonlySet< string >, sources: DeviceSources, baseIds: ReadonlyMap<string, Element[]> = indexElements( base( '[id]' ), node => node.attribs.id ) ): MergedCopies | undefined {
+	const unique = ( found: Element[] | undefined ) => found?.length === 1 ? found[ 0 ] : undefined;
+	const find = ( key: string ) => unique( sources( key )?.ids.get( id ) );
+	const component = unique( baseIds.get( id ) );
+	const own = find( defaultKey );
 	if ( ! component || ! own || ( ATOMIC.has( component.tagName ) && component.tagName !== 'img' ) ) return undefined;
-	const used = new Set( base( '[id]' ).toArray().map( node => node.attribs.id ) );
-	let joining = devices.filter( key => sources( key ) && find( sources( key )!.$ ) );
+	let joining = devices.filter( find );
 	while ( joining.length && [ ...required ].every( key => joining.includes( key ) ) ) {
 		let current: string | undefined;
 		try {
 			const union = new ComponentUnion( base, component, defaultKey, own, sources, joining );
-			for ( current of joining ) union.add( current, find( sources( current )!.$ )! );
+			for ( current of joining ) union.add( current, find( current )! );
 			current = undefined;
-			return { ...union.finish( value => used.has( value ) ), devices: joining };
+			return { ...union.finish( value => baseIds.has( value ) ), devices: joining };
 		} catch ( error ) {
 			if ( ! ( error instanceof Unmergeable ) ) throw error; // failure-class: programmer
 			const device = current ?? error.device!;

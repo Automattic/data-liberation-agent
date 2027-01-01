@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { dirname, join, relative, resolve } from 'node:path';
 import * as cheerio from 'cheerio';
 import type { Element } from 'domhandler';
+import { indexElements } from './element-index.js';
 import { NODE_ID_ATTRIBUTE, type BoxTree } from './screenshot/box-tree.js';
 import { scriptlessHash } from './screenshot/scriptless-hash.js';
 import { resolvePage } from './site-includes.js';
@@ -65,6 +66,7 @@ function numberDialogCopies(html: string): string {
 	}
 	const idOf = (element: Element): string => element.attribs[NODE_ID_ATTRIBUTE];
 	const taken = new Set((owned.get(undefined) ?? []).map(idOf));
+	const triggers = indexElements($(`[${DIALOG_TRIGGER}]`), element => element.attribs[DIALOG_TRIGGER]);
 	let changed = false;
 	for (const panel of $(`[${DIALOG_PANEL}]`).toArray() as Element[]) {
 		const elements = owned.get(panel) ?? [];
@@ -78,8 +80,7 @@ function numberDialogCopies(html: string): string {
 				if (state) element.attribs[attribute] = state.replace(SAVED_NODE_ID, (match, before: string, id: string) => numbered.has(id) ? before + numbered.get(id) : match);
 			};
 			renumber(panel, EXISTING_PANEL);
-			$(`[${DIALOG_TRIGGER}]`).filter((_i, trigger) => $(trigger).attr(DIALOG_TRIGGER) === panel.attribs[DIALOG_PANEL])
-				.each((_i, trigger) => renumber(trigger as Element, PANEL_STATE));
+			for (const trigger of triggers.get(panel.attribs[DIALOG_PANEL]) ?? []) renumber(trigger, PANEL_STATE);
 			changed = true;
 		}
 		for (const element of elements) taken.add(idOf(element));

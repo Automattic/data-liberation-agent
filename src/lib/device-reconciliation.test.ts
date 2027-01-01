@@ -15,6 +15,16 @@ const selection: DeviceDocumentSelection = {
 	kind: 'device', id: 'fixture', defaultDocument: 'desktop', documents: [ 'desktop', 'tablet' ],
 	rules: [ { userAgent: 'iPad', document: 'tablet' } ], evidence: 'Observed request identities',
 };
+it( 'reconciles a 4,000-node page across three devices', () => {
+	const content = Array.from( { length: 3999 }, ( _, i ) => `<!-- before item --><!-- capture boundary --><p id="item-${ i }">Item ${ i }</p><!-- after item -->` ).join( '' );
+	const page = ( width: number ) => `<body><main id="content" style="width:${ width }px">${ content }</main></body>`;
+	const result = reconcileDeviceDocuments( { desktop: page( 1200 ), tablet: page( 768 ), phone: page( 390 ) }, {
+		...selection, documents: [ 'desktop', 'tablet', 'phone' ],
+	} );
+	expect( [ ...result.reconciled ], JSON.stringify( result.evidence ) ).toEqual( [ 'tablet', 'phone' ] );
+	expect( cheerio.load( result.body )( 'main' ).html() ).toBe( content );
+} );
+
 const state = ( width: number, height: number ) => ( {
 	attributes: { 'data-active': { before: 'false', after: 'true' } },
 	rootMargin: '0px', threshold: [ 0 ], repeat: false,
@@ -717,6 +727,21 @@ describe( 'device component reconciliation', () => {
 		expect( $( '#first > #story' ).attr( 'data-blocks-engine-capture-device-hide' ) ).toBe( 'tablet' );
 		expect( $( '#second > #story--data-blocks-engine-capture-tablet' ).attr( 'data-blocks-engine-capture-device-only' ) ).toBe( 'tablet' );
 		expect( $( '[data-blocks-engine-capture-responsive-fragment="story"]' ) ).toHaveLength( 2 );
+	} );
+
+	it( 'updates both copies of a repeated node stamp without treating an absent stamp as a match', () => {
+		const stamp = 'data-blocks-engine-capture-reconcile-node';
+		const inline = 'data-blocks-engine-capture-device-inline';
+		const marker = ( fragment: string, section: string, id: number ) => `<span id="${ fragment }" data-blocks-engine-capture-anchor-target="${ fragment }" data-blocks-engine-capture-anchor-source-id="${ section }" ${ stamp }="${ id }"${ id === 6 ? ` ${ inline }='{"tablet":"display:none"}'` : '' }></span>`;
+		const page = ( key: string ) => document( `<section id="first">${ key === 'desktop' ? marker( 'story', 'first', 0 ) + marker( 'other', 'first', 0 ) : '' }</section><section id="second">${ key === 'tablet' ? marker( 'story', 'second', 6 ) + marker( 'other', 'second', 999 ) : '' }<p id="text" ${ inline }='{"${ key }":"color:red"}'>Text</p></section>` );
+		const result = reconcileDeviceDocuments( { desktop: page( 'desktop' ), tablet: page( 'tablet' ) }, selection );
+		expect( [ ...result.reconciled ] ).toEqual( [ 'tablet' ] );
+		const $ = cheerio.load( result.body );
+		expect( $( '#second' ).children().toArray().map( node => [ node.attribs.id, node.attribs[ inline ] ] ) ).toEqual( [
+			[ 'other--data-blocks-engine-capture-tablet', undefined ],
+			[ 'story--data-blocks-engine-capture-tablet', '{"tablet":"display:none","desktop":"color:red"}' ],
+			[ 'text', '{"tablet":"display:none","desktop":"color:red"}' ],
+		] );
 	} );
 
 	it.each( [ [ 'desktop' ], [ 'tablet' ], [ 'phone' ] ] )( 'gives a device that missed a landing (%s) the marker and link target the others saw', missed => {

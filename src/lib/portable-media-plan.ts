@@ -89,6 +89,46 @@ export function containsMediaReference( content: string, reference: string ): bo
 	return false;
 }
 
+interface ReferenceSpelling {
+	reference: string;
+	length: number;
+}
+
+interface ReferencePrefix {
+	next: Map<string, ReferencePrefix>;
+	spellings: ReferenceSpelling[];
+	fallback?: ReferencePrefix;
+	output?: ReferencePrefix;
+}
+
+/** Aho–Corasick: report literal substrings, including overlapping prefixes,
+ * without assuming a URL tokenizer agrees with the historical substring test. */
+function referencePrefixes( references: Iterable<string> ): ReferencePrefix {
+	const prefix = (): ReferencePrefix => ( { next: new Map(), spellings: [] } );
+	const root = prefix();
+	for ( const reference of references ) {
+		for ( const spelling of new Set( [ reference, reference.replace( /&/g, '&amp;' ) ] ) ) {
+			let node = root;
+			for ( let i = 0; i < spelling.length; i++ ) {
+				const char = spelling[ i ]!;
+				let child = node.next.get( char );
+				if ( ! child ) node.next.set( char, child = prefix() );
+				node = child;
+			}
+			node.spellings.push( { reference, length: spelling.length } );
+		}
+	}
+	const queue = [ root ];
+	for ( const node of queue ) for ( const [ char, child ] of node.next ) {
+		let fallback = node.fallback;
+		while ( fallback && ! fallback.next.has( char ) ) fallback = fallback.fallback;
+		child.fallback = fallback?.next.get( char ) ?? root;
+		child.output = child.fallback.spellings.length ? child.fallback : child.fallback.output;
+		queue.push( child );
+	}
+	return root;
+}
+
 /**
  * Read each page, record which known references it contains, then drop the page.
  * Match results use `containsMediaReference`, including entity spelling and the
@@ -99,26 +139,39 @@ export function indexPortableMediaReferences(
 	htmlPaths: readonly string[],
 	references: readonly string[],
 ): PortableMediaReferenceIndex {
-	const unique: string[] = [];
-	const indexed = new Set< string >();
-	for ( const reference of references ) {
-		if ( indexed.has( reference ) ) continue;
-		indexed.add( reference );
-		unique.push( reference );
-	}
-	const matched = new Set< string >();
-	if ( unique.length === 0 ) return { matched, indexed };
-	const pending = new Set( unique );
+	const indexed = new Set( references );
+	const matched = new Set<string>();
+	if ( ! indexed.size ) return { matched, indexed };
+	const order = new Map( [ ...indexed ].map( ( reference, index ) => [ reference, index ] ) );
+	const root = referencePrefixes( indexed );
+	const queries = new Map<string, boolean>();
 	for ( const htmlPath of htmlPaths ) {
-		if ( pending.size === 0 ) break;
+		if ( matched.size === indexed.size ) break;
 		const html = readFileSync( htmlPath, 'utf8' );
-		const cssUrls = new Set( [ ...cssUrlTokens( html ) ].map( token => token.url ) );
-		for ( const reference of pending ) {
-			if ( cssUrls.has( reference ) || containsMediaReference( html, reference ) ) {
-				matched.add( reference );
-				pending.delete( reference );
+		const found = new Set<string>();
+		for ( const { url } of cssUrlTokens( html ) ) if ( indexed.has( url ) && ! matched.has( url ) ) found.add( url );
+		// After a rejected boundary, indexOf resumes at the end of that spelling,
+		// not at the next character. Keep the same rule for self-overlaps.
+		const resume = new Map<ReferenceSpelling, number>();
+		const record = ( spelling: ReferenceSpelling, end: number ) => {
+			const { reference, length } = spelling;
+			if ( matched.has( reference ) || found.has( reference ) || end - length < ( resume.get( spelling ) ?? 0 ) ) return;
+			let hasQuery = queries.get( reference );
+			if ( hasQuery === undefined ) queries.set( reference, hasQuery = Boolean( new URL( reference, 'https://example.com' ).search ) );
+			if ( hasQuery || ( html[ end ] !== '?' && ! html.startsWith( '&amp;', end ) ) ) found.add( reference );
+			else resume.set( spelling, end );
+		};
+		let node = root;
+		for ( const spelling of root.spellings ) record( spelling, 0 );
+		for ( let i = 0; i < html.length; i++ ) {
+			const char = html[ i ]!;
+			while ( node.fallback && ! node.next.has( char ) ) node = node.fallback;
+			node = node.next.get( char ) ?? root;
+			for ( let hit: ReferencePrefix | undefined = node; hit; hit = hit.output ) {
+				for ( const spelling of hit.spellings ) record( spelling, i + 1 );
 			}
 		}
+		for ( const reference of [ ...found ].sort( ( a, b ) => order.get( a )! - order.get( b )! ) ) matched.add( reference );
 	}
 	return { matched, indexed };
 }
