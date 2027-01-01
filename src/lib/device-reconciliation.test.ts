@@ -351,6 +351,53 @@ describe( 'device component reconciliation', () => {
 	} );
 
 	it.each( [
+		[ 'once when the reset states what the card has anyway', 'div{margin:0;padding:0;border:0;vertical-align:baseline;background:transparent}', '', 1 ],
+		[ 'once when the card\'s own border outranks the reset', 'div{border:0}.card{border-color:red}', 'border-width:1px', 1 ],
+		[ 'per device when the reset takes something from the card', '.wide,.narrow{vertical-align:middle}main div.card{vertical-align:baseline}', '', 2 ],
+		[ 'per device when the reset is no initial value', 'div{vertical-align:top}', '', 2 ],
+		[ 'per device when a line style is stated alone', 'div{border:0}.card{border-style:solid}', '', 2 ],
+		[ 'per device when the reset is important', 'div{border:0!important}.card{border:1px solid}', '', 2 ],
+		[ 'per device when a minimum width of 0 lets a flex item shrink', '#list{display:flex;width:200px}div{min-width:0}', '', 2 ],
+		[ 'per device when a layer holds what the card has', '@layer c{.card{margin:30px;background:red}}div{margin:0;background:transparent}', '', 2 ],
+		[ 'per device when the reset is in a layer', '@layer c{div{margin:0}}', '', 2 ],
+		[ 'per device when the card states a logical side', '.card{margin-block:30px}main div.card{margin-top:0}', '', 2 ],
+		[ 'per device when the reset waits for focus', 'div:focus{outline:none}', '', 2 ],
+		[ 'per device when a language makes the reset stronger', '.card{margin-top:30px}div:lang(en){margin:0}', '', 2 ],
+		[ 'per device when a nested rule styles the card\'s tag', 'main{& article,& div{padding:30px}}main div{padding:0}', '', 2 ],
+		[ 'per device when a condition nested in the card\'s rule pads it', '.card{@media (max-width:900px){padding:20px}}#list div{padding:0}', '', 2 ],
+		[ 'per device when a layer nested in the card\'s rule pads it', '.card{@layer x{padding:30px}}div{padding:0}', '', 2 ],
+		[ 'per device when a sheet imports another', '@import "x.css";div{padding:0}', '', 2 ],
+		[ 'per device when a rule pads the card after a click', 'details[open] .card{padding:30px}#list div{padding:0}', '', 2 ],
+		[ 'per device when a class a script adds would lose to the reset', '.open{padding:30px}#list div{padding:0}', '', 2 ],
+		[ 'per device when the card scrolls and can take focus', '.card{overflow:auto;height:40px}div{outline:0}', '', 2 ],
+		[ 'per device when a scope pads the card', '@scope (.card){:scope{padding:30px}}main div.card{padding:0}', '', 2 ],
+		[ 'per device when an animation gives the line a style', '@keyframes a{to{border-style:solid}}.card{animation:a 1s}div{border:0}', '', 2 ],
+		[ 'per device when a child inherits the line', 'div{border:0}p{border:inherit;border-style:solid}', '', 2 ],
+		[ 'per device when a selector\'s weight is not certain', ':-webkit-any(#content) .card{padding-block:30px}main #list div{padding-top:0}', '', 2 ],
+		[ 'per device when browsers may drop part of a selector', ':is(.card,:-moz-foo){padding:30px}main div.card{padding:0}', '', 2 ],
+		[ 'once when what the card gets on hover beats the reset', '.card:hover{border:3px solid red}div{border:0}', '', 1 ],
+		[ 'once when the card\'s inline width decides, whatever gives the line a style', 'div{border:0}.open .card{border-style:solid}', 'border-width:1px', 1 ],
+		[ 'per device when nothing decides the width of a line that may get a style', 'div{border:0}.open .card{border-style:solid}', '', 2 ],
+		[ 'once when a rule for another tag would lose to the reset', 'li{padding:30px}div{padding:0}', '', 1 ],
+		[ 'per device when the reset is more than a bare tag', 'div.card{padding:0}', '', 2 ],
+		[ 'per device when a rule beats the reset only by naming the page', 'body *{padding-top:30px}div{padding:0}', '', 2 ],
+		[ 'per device when that rule also hides another reset', 'body>main>*>*{margin:9px}div{margin:0}', '', 2 ],
+		[ 'per device when the card scrolls by an old keyword', '.card{overflow:overlay;height:40px}div{outline:0}', '', 2 ],
+		[ 'per device when a variable decides whether the card scrolls', '.card{overflow:var(--o);height:40px}div{outline:0}', '', 2 ],
+		[ 'per device when a nested rule names the desktop\'s tag', 'main{& div{padding:30px}}div{margin:0}', '', 2 ],
+		[ 'once when a nested rule is about another tag', 'main{& p{color:red}}div{padding:0}', '', 1 ],
+		[ 'per device when a nested rule names the phone\'s tag', 'main{& article{color:red}}div{padding:0}', '', 2 ],
+		[ 'per device when a rule for the phone\'s tag holds a nested one', 'article{&:hover{color:red}}div{padding:0}', '', 2 ],
+		[ 'per device when the reset itself holds a nested rule', 'div{padding:0;&:hover{color:red}}', '', 2 ],
+		[ 'per device when the phone\'s tag has a rule of its own', 'article.card{padding-top:5px}div{margin:0}', '', 2 ],
+	] )( 'stores a card that is an <article> on the phone %s', ( _case, css, style, copies ) => {
+		const card = ( tag: string, container: string ) => document( `<div id="list" lang="en"><${ tag } class="card ${ container }"${ style && ` style="${ style }"` }><p id="cake">Cake</p></${ tag }></div>` );
+		const { body, reconciled } = reconcileDeviceDocuments( { desktop: card( 'div', 'wide' ), tablet: card( 'article', 'narrow' ) }, selection, () => css );
+		// A device that is not reconciled keeps its whole document, and its own card.
+		expect( cheerio.load( body )( 'p[id^="cake"]' ).length + ( reconciled.has( 'tablet' ) ? 0 : 1 ) ).toBe( copies );
+	} );
+
+	it.each( [
 		[ 'one image with a true density variant', 'w_960,h_480', 'width:480px;height:240px', 1, 'https://cdn.test/a.png/v1/fill/w_480,h_240/a.png 1x, https://cdn.test/a.png/v1/fill/w_960,h_480/a.png 2x' ],
 		[ 'an image per device where the smaller layout requests fewer pixels', 'w_240,h_120', 'width:120px;height:60px', 2, undefined ],
 		[ 'an image per device even at a whole rendition multiple when the box changes', 'w_960,h_480', 'width:240px;height:120px', 2, undefined ],
