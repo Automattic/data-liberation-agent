@@ -15,6 +15,11 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.67.62] - 2027-01-01
+
+### Fixed
+- read a jump's landing only once the page has come to rest
+
 ## [0.67.61] - 2027-01-01
 
 ### Fixed
