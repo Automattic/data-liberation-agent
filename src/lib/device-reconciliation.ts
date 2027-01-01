@@ -58,6 +58,45 @@ function repeatedTexts( $: cheerio.CheerioAPI, component: cheerio.Cheerio< Eleme
 	return [ ...stored.values() ].reduce( ( sum, count ) => sum + count - 1, 0 );
 }
 
+const ANCHOR_UNRESOLVED = 'data-blocks-engine-capture-anchor-unresolved';
+
+/**
+ * Finding where a jump link lands can fail on one device and succeed on
+ * another. A device that renders the section another device landed in gets that
+ * device's marker and link target, so one marker serves them all. Where a
+ * device saw its own landing, or names another element like the fragment,
+ * nothing changes.
+ */
+function shareAnchorMarkers( documents: Record<string, string>, selection: DeviceDocumentSelection ): Record<string, string> {
+	const keys = [ selection.defaultDocument, ...selection.documents.filter( key => key !== selection.defaultDocument ) ].filter( key => documents[ key ] );
+	const seen = new Map( keys.map( key => [ key, anchorMarkers( readDocument( documents[ key ]! ) ) ] ) );
+	const known = new Map<string, { key: string; node: Element; section: string }>();
+	for ( const key of keys ) for ( const [ fragment, marker ] of seen.get( key )! ) if ( ! known.has( fragment ) ) known.set( fragment, { key, ...marker } );
+	const shared = { ...documents };
+	for ( const key of keys ) {
+		const missing = [ ...known ].filter( ( [ fragment ] ) => ! seen.get( key )!.has( fragment ) );
+		if ( ! missing.length ) continue;
+		const $ = ownDocument( documents[ key ]! );
+		const named = new Map<string, Element[]>();
+		$( '[id],a[name]' ).each( ( _i, node ) => { for ( const name of new Set( [ node.attribs.id, node.tagName === 'a' ? node.attribs.name : undefined ] ) ) if ( name ) named.set( name, [ ...named.get( name ) ?? [], node ] ); } );
+		let changed = false;
+		for ( const [ fragment, marker ] of missing ) {
+			const sections = named.get( marker.section ) ?? [];
+			if ( named.has( fragment ) || sections.length !== 1 ) continue;
+			const source = readDocument( documents[ marker.key ]! );
+			const node = source( marker.node ).clone();
+			node.removeAttr( 'data-blocks-engine-node-id' );
+			$( sections[ 0 ]! ).prepend( source.html( node ) );
+			const links = ( $of: cheerio.CheerioAPI ) => $of( 'a[data-blocks-engine-capture-anchor-fragment]' ).filter( ( _i, link ) => $of( link ).attr( 'data-blocks-engine-capture-anchor-fragment' ) === fragment );
+			const href = links( source ).filter( ( _i, link ) => source( link ).attr( ANCHOR_UNRESOLVED ) === undefined ).first().attr( 'href' );
+			if ( href !== undefined ) links( $ ).filter( ( _i, link ) => $( link ).attr( ANCHOR_UNRESOLVED ) !== undefined ).attr( 'href', href ).removeAttr( ANCHOR_UNRESOLVED );
+			changed = true;
+		}
+		if ( changed ) shared[ key ] = $.html();
+	}
+	return shared;
+}
+
 /** Every pairing starts from the unmodified default, never from another
  * device's union. Absence in one pair must not erase another device's nodes.
  */
@@ -74,6 +113,7 @@ export function reconcileDeviceDocuments( documents: Record<string, string>, sel
 
 function reconcileDevices( documents: Record<string, string>, selection: DeviceDocumentSelection, readLinkedStylesheet: LinkedStylesheetReader | undefined, separate: Map<string, string>, boxes: DeviceBoxes | undefined ) {
 	documents = shareContactLinks( documents );
+	documents = shareAnchorMarkers( documents, selection );
 	const base = ownDocument( documents[ selection.defaultDocument ] );
 	base( 'body *' ).each( ( index, node ) => { base( node ).attr( NODE, String( index ) ); } );
 	const original = base.html();

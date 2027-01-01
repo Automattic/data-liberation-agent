@@ -595,6 +595,27 @@ describe( 'device component reconciliation', () => {
 		expect( $( '[data-blocks-engine-capture-responsive-fragment="story"]' ) ).toHaveLength( 2 );
 	} );
 
+	it.each( [ [ 'desktop' ], [ 'tablet' ], [ 'phone' ] ] )( 'gives a device that missed a landing (%s) the marker and link target the others saw', missed => {
+		const page = ( device: string ) => document( `<a id="more" ${ device === missed ? 'href="/services" data-blocks-engine-capture-anchor-unresolved="runtime trigger click failed"' : 'href="/services#story"' } data-blocks-engine-capture-anchor-fragment="story">More</a><section id="tale">${
+			device === missed ? '' : '<span id="story" data-blocks-engine-capture-anchor-target="story" data-blocks-engine-capture-anchor-source-id="tale" aria-hidden="true"></span>' }<p id="text">Tale</p></section>` );
+		const documents = [ 'desktop', 'tablet', 'phone' ];
+		const result = reconcileDeviceDocuments( Object.fromEntries( documents.map( device => [ device, page( device ) ] ) ), { ...selection, documents } );
+		const $ = cheerio.load( result.body );
+		expect( $( '[data-blocks-engine-capture-anchor-target]' ) ).toHaveLength( 1 );
+		expect( $( '#tale > #story' ).attr( 'data-blocks-engine-capture-device-hide' ) ).toBeUndefined();
+		expect( $( '#tale > #story' ).attr( 'data-blocks-engine-capture-device-only' ) ).toBeUndefined();
+		expect( $( 'a' ).toArray().map( link => [ link.attribs.href, link.attribs[ 'data-blocks-engine-capture-anchor-unresolved' ] ] ) ).toEqual( [ [ '/services#story', undefined ] ] );
+	} );
+
+	it( 'leaves a missed landing alone where its section is absent or the name is taken', () => {
+		const marker = '<span id="story" data-blocks-engine-capture-anchor-target="story" data-blocks-engine-capture-anchor-source-id="tale" aria-hidden="true"></span>';
+		for ( const own of [ '<section id="other"><p id="text">Tale</p></section>', '<section id="tale"><h2 id="story">Story</h2><p id="text">Tale</p></section>' ] ) {
+			const result = reconcileDeviceDocuments( { desktop: document( own ), tablet: document( `<section id="tale">${ marker }<p id="text">Tale</p></section>` ) }, selection );
+			const $ = cheerio.load( result.body );
+			expect( $( '[data-blocks-engine-capture-anchor-target]' ).toArray().every( node => $( node ).closest( '[data-blocks-engine-capture-device-only="tablet"]' ).length === 1 ) ).toBe( true );
+		}
+	} );
+
 	it( 'reconciles split chrome when its captured fragment lands in shared content on another device', () => {
 		const marker = ( section: string ) => `<span id="hours" data-blocks-engine-capture-anchor-target="hours" data-blocks-engine-capture-anchor-source-id="${ section }" aria-hidden="true"></span>`;
 		const page = ( compact: boolean ) => `<body><header id="top"><section id="banner">${ compact ? '' : marker( 'banner' ) }<div class="${ compact ? 'drawer' : 'bar' }"><a id="hours-link" href="#hours">Hours</a>${ compact ? '<button id="close">Close</button>' : '' }</div></section></header><main id="content"><section id="details">${ compact ? marker( 'details' ) : '' }<p id="opening">Opening times</p></section></main></body>`;
