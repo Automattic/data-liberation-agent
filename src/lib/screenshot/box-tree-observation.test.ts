@@ -1,6 +1,6 @@
 import { chromium } from 'playwright';
 import { expect, it } from 'vitest';
-import { bindBoxTree, bindBoxTreeEvidence, BOX_TREE_STYLES, captureBoxTree, describeBoxTreeMismatch, stampNodeIds, type BoxTree, type BoxTreeMismatch, type BoxTreeObservation } from './box-tree.js';
+import { bindBoxTree, bindBoxTreeEvidence, BOX_TREE_STYLES, captureBoxTree, describeBoxTreeMismatch, NODE_ID_ATTRIBUTE, stampNodeIds, type BoxTree, type BoxTreeMismatch, type BoxTreeObservation } from './box-tree.js';
 import { projectInitialDocument } from './initial-document.js';
 import { capturePageHtml } from './page-serialization.js';
 import { observeStylesheetLoadErrors } from './stylesheet-load.js';
@@ -42,6 +42,41 @@ it.skipIf(process.env.SKIP_BROWSER_TESTS)('keeps the capture viewport when anoth
 		expect(bindBoxTree(mobileHtml, mobileTree)).toEqual(mobileTree);
 		// A serialization that no longer binds at its own viewport is unproven.
 		expect(await captureBoxTree(page, html, { mobile: { width: 390, height: 844 } }, { name: 'mobile', nodes: nodes! })).toBeUndefined();
+	} finally {
+		await browser.close();
+	}
+});
+
+// Chromium keeps rich option content that cheerio's older HTML parser drops.
+it.skipIf(process.env.SKIP_BROWSER_TESTS)('drops a resized observation whose browser parse has extra nodes', async () => {
+	const browser = await chromium.launch({ headless: true });
+	try {
+		const mobile = { width: 390, height: 844 };
+		const desktop = { width: 1440, height: 900 };
+		const page = await browser.newPage({ viewport: mobile });
+		for (const [markup, selector] of [
+			['<hr><span>Choice</span>', 'select span'],
+			['<svg><circle r="5"></circle></svg>Choice', 'select svg'],
+		]) {
+			await page.setContent(`<!doctype html><title>Choices</title><main><select><option>${markup}</option></select></main>`);
+			let observation: BoxTreeObservation | undefined;
+			const html = await capturePageHtml(page, [], undefined, result => { observation = result; });
+			const id = await page.locator(selector).getAttribute(NODE_ID_ATTRIBUTE, { timeout: 2_000 });
+			expect(id).toBeTruthy();
+			expect(observation).toHaveProperty('nodes');
+			const nodes = observation && 'nodes' in observation ? observation.nodes : {};
+			const dropped: Array<{ name: string; mismatch: BoxTreeMismatch }> = [];
+			const tree = await captureBoxTree(page, html, { mobile, desktop }, { name: 'mobile', nodes }, undefined, (name, mismatch) => dropped.push({ name, mismatch }));
+			expect(dropped).toMatchObject([{ name: 'desktop', mismatch: { kind: 'extra', id } }]);
+			expect(tree?.viewports).toEqual({ mobile });
+			for (const node of Object.values(tree!.nodes)) expect(Object.keys(node.viewports)).toEqual(['mobile']);
+			expect(page.viewportSize()).toEqual(mobile);
+
+			// With no initial observation, the original width must prove the tree.
+			let unproven: BoxTreeMismatch | undefined;
+			expect(await captureBoxTree(page, html, { mobile }, undefined, mismatch => { unproven = mismatch; })).toBeUndefined();
+			expect(unproven).toMatchObject({ kind: 'extra', id });
+		}
 	} finally {
 		await browser.close();
 	}

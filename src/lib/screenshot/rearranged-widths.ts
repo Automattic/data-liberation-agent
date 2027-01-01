@@ -11,7 +11,8 @@
  * observation at the capture's own width exactly: every box, painted style,
  * pseudo and rule match. A document that depends on its scripts, on a resource capture
  * does not hold, or on anything else offline rendering lacks fails that check
- * and keeps the widths the live page gave.
+ * and keeps the widths the live page gave. Every measured width must also
+ * contain the same retained node IDs as the live sidecar.
  */
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -20,7 +21,7 @@ import type { Browser } from 'playwright';
 import { withTimeout } from '../concurrency.js';
 import { orElse } from '../failure-class.js';
 import { DERIVED_MEASUREMENT_LIMITS as LIMITS } from '../template-grouping/decisions.js';
-import { boxTreePath, writeBoxTree, type BoxTree } from './box-tree.js';
+import { boxTreeIdMismatch, boxTreePath, describeBoxTreeMismatch, writeBoxTree, type BoxTree } from './box-tree.js';
 import type { ManifestEntry } from './manifest-queue.js';
 import { addRuleMatchViewport, ruleMatchViewport } from './rule-matches.js';
 import { savedDocuments, type SavedDocument } from './saved-document.js';
@@ -40,9 +41,8 @@ const painted = ( observation: Observation | undefined ) => observation && {
 function sameObservation( live: Observed, offline: Observed, name: string ): boolean {
 	const ids = Object.keys( live.nodes );
 	const rules = ( tree: Observed ) => tree.rule_matches && ruleMatchViewport( tree.rule_matches, name )?.rules;
-	return ids.length === Object.keys( offline.nodes ).length
-		&& ids.every( id => isDeepStrictEqual( live.nodes[ id ]!.children, offline.nodes[ id ]?.children )
-			&& isDeepStrictEqual( painted( live.nodes[ id ]!.viewports[ name ] ), painted( offline.nodes[ id ]!.viewports[ name ] ) ) )
+	return ids.every( id => isDeepStrictEqual( live.nodes[ id ]!.children, offline.nodes[ id ]!.children )
+		&& isDeepStrictEqual( painted( live.nodes[ id ]!.viewports[ name ] ), painted( offline.nodes[ id ]!.viewports[ name ] ) ) )
 		&& ( ! live.rule_matches || isDeepStrictEqual( rules( live ), rules( offline ) ) );
 }
 
@@ -74,7 +74,12 @@ export async function measureRearrangedWidths( input: {
 		const html = readFileSync( join( outputDir, path ), 'utf8' );
 		const own = live.viewports[ profile ];
 		if ( ! own ) throw new Error( `no live observation at ${ profile }` ); // failure-class: operational
-		const observe = ( name: string, viewport: SavedDocument[ 'viewport' ] ) => documents.observe( browser, { url, html, name, viewport, exact: true, ...device } );
+		const observe = async ( name: string, viewport: SavedDocument[ 'viewport' ] ) => {
+			const observed = await documents.observe( browser, { url, html, name, viewport, exact: true, ...device } );
+			const mismatch = boxTreeIdMismatch( live.nodes, observed.nodes );
+			if ( mismatch ) throw new Error( `${ name }: ${ describeBoxTreeMismatch( mismatch ) }` ); // failure-class: operational
+			return observed;
+		};
 		if ( ! sameObservation( live, await observe( profile, own ), profile ) ) throw new Error( `saved document does not reproduce the live page at ${ profile }` ); // failure-class: operational
 		const tree: Omit< BoxTree, 'source_path' | 'source_hash' | 'scriptless_source_hash' > = { ...live, viewports: { ...live.viewports } };
 		for ( const [ name, viewport ] of Object.entries( rearranged ) ) {
