@@ -164,6 +164,12 @@ component one tree cannot serve ships once per device and the rest stays shared:
   canvas measured. Invalid entrance evidence still keeps the documents separate;
 - a component whose per-device class sizes a button it directly holds.
 
+Such a component is stored once after all when every device can be shown to keep
+its look (`src/lib/device-copy-merge.ts`) and its place. A device that is sent
+any element or text between the two places keeps a copy of its own (`adjoins` in
+`src/lib/device-reconciliation.ts`), also when that element is empty, hidden or
+out of the flow. Comments, and elements only other devices show, do not count.
+
 Inside a header or footer that every device identifies, a component splits only
 at an authored `id` or at the header or footer itself. Other identifying
 attributes are unique on some routes and not on others, so splitting at them

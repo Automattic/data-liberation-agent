@@ -3,6 +3,7 @@ import { ownDocument, readDocument, releaseDocument } from './parsed-documents.j
 import { shareContactLinks } from './shared-contact-links.js';
 import type { Element } from 'domhandler';
 import { mergeViewportEntranceStates, VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
+import { isElementNode } from './html-nodes.js';
 import { identitySubsetMerge, RECONCILE_NODE_ATTRIBUTE as NODE, RECONCILE_SEGMENT_ATTRIBUTE as DEVICE_SEGMENT } from './responsive-assembly.js';
 import { stylesheetsReferenceIds, type LinkedStylesheetReader } from './responsive-stylesheets.js';
 import { standsInForSelect } from './device-select-choices.js';
@@ -45,6 +46,22 @@ function anchorMarkers( $: cheerio.CheerioAPI ): Map<string, { node: Element; se
 		if ( $( node ).attr( 'id' ) === fragment ) markers.set( fragment, { node, section: $( node ).attr( 'data-blocks-engine-capture-anchor-source-id' )! } );
 	} );
 	return markers;
+}
+
+/**
+ * Whether `key` shows nothing between a component and its own copy of it. The
+ * merge proves what a component looks like, not where it stands: merged into
+ * the component's place, a copy on the far side of a shared sibling (a picture
+ * a phone shows below the text) would move on that device. Anything the device
+ * is sent counts, also an element without a box or out of the flow: what it
+ * draws, and over what, is not known here.
+ */
+function adjoins( component: Element, copy: Element, key: string ): boolean {
+	const siblings = component.parent!.children;
+	const [ first, last ] = [ siblings.indexOf( component ), siblings.indexOf( copy ) ].sort( ( a, b ) => a - b ) as [ number, number ];
+	return siblings.slice( first + 1, last ).every( node => isElementNode( node )
+		? ( node.attribs[ HIDE ] ?? '' ).split( ' ' ).includes( key ) || ( node.attribs[ ONLY ] ?? key ) !== key
+		: node.type !== 'text' || node.data.trim() === '' );
 }
 
 const CAPTURED_FRAME = 'data-blocks-engine-capture-visual-iframe-src=';
@@ -278,6 +295,8 @@ function reconcileDevices( documents: Record<string, string>, selection: DeviceD
 	const sources = deviceSources( documents, readLinkedStylesheet );
 	for ( const node of merged( `[${ HIDE }][id]` ).toArray() ) {
 		const component = merged( node ), id = node.attribs.id!;
+		// Merging the component around it replaced this one, with its copies.
+		if ( ! component.closest( 'body' ).length ) continue;
 		// A header or footer has to take the same shape on every route. An image does.
 		if ( apart.has( id ) || component.closest( node.tagName === 'img' ? `[${ ONLY }]` : `[${ ONLY }],header,footer` ).length ) continue;
 		const copies = new Map( [ ...reconciled ].flatMap( key => {
@@ -286,7 +305,8 @@ function reconcileDevices( documents: Record<string, string>, selection: DeviceD
 		} ) );
 		const hidden = ( node.attribs[ HIDE ] ?? '' ).split( ' ' );
 		if ( ! copies.size || hidden.some( key => ! copies.has( key ) ) ) continue;
-		const union = mergeDeviceCopies( base, id, selection.defaultDocument, [ ...reconciled ], new Set( [ ...reconciled ].filter( key => ! copies.has( key ) ) ), sources );
+		const inPlace = [ ...reconciled ].filter( key => ! copies.has( key ) || adjoins( node, copies.get( key )!.get( 0 )!, key ) );
+		const union = mergeDeviceCopies( base, id, selection.defaultDocument, inPlace, new Set( [ ...reconciled ].filter( key => ! copies.has( key ) ) ), sources );
 		if ( ! union ) continue;
 		component.replaceWith( union.html );
 		const left = hidden.filter( key => ! union.devices.includes( key ) );
