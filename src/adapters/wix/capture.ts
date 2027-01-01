@@ -150,7 +150,17 @@ export const WIX_ANCHOR_SCROLL_MAX_MILLISECONDS = 3_000;
 /** 2.5× the largest documented delayed navigation (600ms in anchor-capture.test): a landing that follows a trusted click moves within this beat of the click (#839). */
 const WIX_ANCHOR_NO_MOVE_MILLISECONDS = 1_500;
 
-/** In-page scroll observation; exported for deterministic timer tests. */
+/**
+ * In-page scroll observation; exported for deterministic timer tests.
+ *
+ * `maxWait` bounds how long a landing may take to start. A smooth scroll to a
+ * target far down a long page can run longer than that (4 s over 7,500px on a
+ * busy machine), and a position read on the way matches no section. So a
+ * document still moving gets up to three times as long to come to rest.
+ *
+ * A busy machine can draw no frame for longer than the rest asked for, in the
+ * middle of a scroll. Only samples with a newly drawn frame count as rest.
+ */
 export async function waitForWixAnchorScroll( { initialScroll, maxWait, noMoveMs }: {
 	initialScroll: number;
 	maxWait: number;
@@ -160,17 +170,28 @@ export async function waitForWixAnchorScroll( { initialScroll, maxWait, noMoveMs
 	const startHeight = document.documentElement.scrollHeight;
 	let moved = false;
 	let stableFrames = 0;
+	let drawn = 0;
+	let sampled = 0;
+	let watching = typeof requestAnimationFrame === 'function';
+	const everyFrame = watching;
+	const countFrame = (): void => {
+		drawn++;
+		if ( watching ) requestAnimationFrame( countFrame );
+	};
+	if ( watching ) requestAnimationFrame( countFrame );
 	// Measured time keeps throttled timers from stretching the bound.
 	const waitStarted = performance.now();
-	while ( performance.now() - waitStarted < maxWait && ( ! moved || stableFrames < 4 ) ) {
+	while ( performance.now() - waitStarted < ( moved ? 3 * maxWait : maxWait ) && ( ! moved || stableFrames < 4 ) ) {
 		await new Promise( ( resolve ) => setTimeout( resolve, 50 ) );
 		if ( Math.abs( scrollY - initialScroll ) >= 1 ) moved = true;
-		if ( Math.abs( scrollY - previous ) < 1 ) stableFrames++;
-		else stableFrames = 0;
+		if ( Math.abs( scrollY - previous ) >= 1 ) stableFrames = 0;
+		else if ( ! everyFrame || drawn > sampled ) stableFrames++;
+		sampled = drawn;
 		previous = scrollY;
 		// A stable document whose landing never starts need not pay the full bound.
 		if ( ! moved && performance.now() - waitStarted >= noMoveMs && document.documentElement.scrollHeight === startHeight ) break;
 	}
+	watching = false;
 	return moved;
 }
 
