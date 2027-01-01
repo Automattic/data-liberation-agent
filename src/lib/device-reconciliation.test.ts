@@ -442,26 +442,6 @@ describe( 'device component reconciliation', () => {
 		expect( $( 'source' ).toArray().map( node => node.attribs.srcset ) ).toEqual( [ rendition( phone ) ] );
 	} );
 
-	it.each( [
-		[ 'once when the phone lists them row by row in a flex container', '.list{display:flex}', 2 ],
-		[ 'once when the phone lists them row by row in a grid', '.list{display:grid;grid-template-columns:1fr 1fr}', 2 ],
-		[ 'per device when the list is neither', '.list{display:block}', 3 ],
-		[ 'per device when the list is a flex container at some widths only', '@media (min-width:300px){.list{display:flex}}', 3 ],
-		[ 'per device when the source orders the cards itself', '.list{display:flex}.card{order:1}', 3 ],
-		[ 'per device when a rule under a condition reads their position', '.list{display:flex}.list > .card:nth-child(2):hover{color:red}', 4 ],
-	] )( 'stores cards the desktop lists column by column %s', ( _case, css, stored ) => {
-		const card = ( name: string ) => `<div class="card"><p id="${ name }">${ name }</p></div>`;
-		const desktop = `<div id="menu"><div class="list"><div class="column">${ card( 'bread' ) }${ card( 'cake' ) }</div><div class="column">${ card( 'tea' ) }${ card( 'milk' ) }</div></div></div>`;
-		const tablet = `<div id="menu"><div class="list">${ card( 'bread' ) }${ card( 'tea' ) }${ card( 'cake' ) }${ card( 'milk' ) }</div></div>`;
-		const { body } = reconcileDeviceDocuments( { desktop: document( desktop ), tablet: document( tablet ) }, selection, () => css );
-		expect( cheerio.load( body )( 'p[id^="tea"],p[id^="cake"]' ) ).toHaveLength( stored );
-		expect( shownOn( body, 'desktop' )( '#menu' ).prop( 'outerHTML' ) ).toBe( desktop );
-		if ( stored > 2 ) return;
-		// The phone places each card where its own document has it.
-		expect( shownOn( body, 'tablet' )( '.card' ).toArray().map( node => [ cheerio.load( node ).text(), node.attribs.style ] ) )
-			.toEqual( [ [ 'bread', 'order:0' ], [ 'cake', 'order:2' ], [ 'tea', 'order:1' ], [ 'milk', 'order:3' ] ] );
-	} );
-
 	const layer = '.layer{position:absolute}', drawing = '<svg viewBox="0 0 9 9"><path d="M0 0l9 4-9 4z"></path></svg>', recorded = 'data-blocks-engine-capture-action="play-media" data-blocks-engine-capture-action-media="film-1"';
 	it.each( [
 		[ 'once when the phone\'s class sizes its drawn play button', layer, recorded, drawing, '260,204', 1 ],
@@ -486,26 +466,6 @@ describe( 'device component reconciliation', () => {
 			const other = device === 'desktop' ? 'tablet' : 'desktop', own = $( 'button' ).filter( ( _i, node ) => ! $( node ).closest( `[data-blocks-engine-capture-device-only="${ other }"],[data-blocks-engine-capture-device-hide="${ device }"]` ).length );
 			expect( [ own.attr( 'data-blocks-engine-capture-action-media' ), own.closest( '[data-blocks-engine-capture-media-cover]' ).attr( 'data-blocks-engine-capture-media-cover' ) ] ).toEqual( [ action ? 'film-1' : undefined, 'film-1' ] );
 		}
-	} );
-
-	it( 'stores cards once when a tablet shares the desktop\'s order and the phone loads its own pictures', () => {
-		const page = ( viewport: string, size: string, rows: string[][], wrap: ( cards: string ) => string ) => document( `<div id="menu" class="${ size }"><div class="list">${ rows.map( names => wrap( names.map( name => `<div class="card"><p>Order it today</p><p id="${ name }">${ name }</p><img alt="${ name }" src="${ rendition( `fill/${ size }` ).replaceAll( 'a.png', `${ name }.png` ) }" style="width:90px;height:90px"></div>` ).join( '' ) ) ).join( '' ) }</div></div>` ).replace( '<head>', `<head><meta name="viewport" content="${ viewport }">` );
-		const column = ( cards: string ) => `<div class="column">${ cards }</div>`, columns = [ [ 'bread', 'cake', 'pie' ], [ 'tea', 'milk', 'juice' ] ];
-		const { body, evidence } = reconcileDeviceDocuments( {
-			desktop: page( 'width=device-width', 'w_300,h_300', columns, column ), tablet: page( 'width=980', 'w_300,h_300', columns, column ),
-			phone: page( 'width=320', 'w_90,h_90', [ [ 'bread', 'tea', 'cake', 'milk', 'pie', 'juice' ] ], cards => cards ),
-		}, { ...selection, documents: [ 'desktop', 'tablet', 'phone' ] }, () => '.list{display:flex}' );
-		expect( Object.values( evidence.devices ).map( device => device.outcome ) ).toEqual( [ 'collapsed-identity-subset', 'collapsed-identity-subset' ] );
-		const $ = cheerio.load( body );
-		expect( [ $( '.card' ).length, $( 'img' ).length, $( 'source' ).length ] ).toEqual( [ 6, 6, 6 ] );
-	} );
-
-	it( 'keeps the order of a flex container where another one would store more', () => {
-		// An empty slot moves with the first card on the phone, so ordering the cards by it parts texts that match in place.
-		const list = ( container: string, ...cards: string[] ) => document( `<div id="menu" class="${ container }"><div class="list">${ cards.map( card => `<div class="card">${ card }</div>` ).join( '' ) }</div></div>` );
-		const [ bread, cake, milk ] = [ 'bread', 'cake', 'milk' ].map( name => `<p id="${ name }">${ name }</p>` ) as [ string, string, string ], slot = '<div id="slot"></div>', top = '<div id="top"></div>';
-		const { body } = reconcileDeviceDocuments( { desktop: list( 'wide', slot + bread + cake + top, milk ), tablet: list( 'narrow', top + bread, cake, slot + milk ) }, selection, () => '.list{display:flex}' );
-		expect( cheerio.load( body )( 'p' ) ).toHaveLength( 4 );
 	} );
 
 	it.each( [

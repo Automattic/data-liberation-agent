@@ -167,14 +167,14 @@ component one tree cannot serve ships once per device and the rest stays shared:
   the poster (`src/lib/device-play-cover.ts`).
 
 Such a component is stored once after all when every device can be shown to keep
-its look (`src/lib/device-copy-merge.ts`). Two cases need no layout of their own:
+its look (`src/lib/device-copy-merge.ts`) and its place: a device that shows
+anything between the two places keeps a copy of its own (`adjoins` in
+`src/lib/device-reconciliation.ts`).
 
-- a file that is the default's in size and crop and differs only in how it is
-  compressed or sharpened. A phone is still offered its own file through a
-  `<source>`; a device whose document states no phone width gets the default's;
-- the items of a flex container or grid that a device lists in another order. They keep
-  the default's order in the document and state the device's with `order`, so on
-  that device the reading and focus order is the default's.
+A file that is the default's in size and crop and differs only in how it is
+compressed or sharpened counts as the same picture. A phone is still offered its
+own file through a `<source>`; a device whose document states no phone width gets
+the default's.
 
 Inside a header or footer that every device identifies, a component splits only
 at an authored `id` or at the header or footer itself. Other identifying
