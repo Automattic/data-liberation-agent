@@ -1,5 +1,6 @@
 // Chromium and Playwright's context request client share this forward proxy.
 // Resolve at the socket, not in a preflight; HTTPS stays end-to-end (TLS and ALPN).
+// Forward HTTP response headers immediately, even when the body has not arrived.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Agent, createServer, request, type IncomingMessage } from 'node:http';
 import { connect, type Socket } from 'node:net';
@@ -71,6 +72,7 @@ export async function startSourceProxy() {
           headers: { ...headersOf(incoming), host: url.host },
         }, result => {
           response.writeHead(result.statusCode!, result.statusMessage, headersOf(result));
+          response.flushHeaders();
           result.on('error', () => response.destroy());
           result.pipe(response);
         });
