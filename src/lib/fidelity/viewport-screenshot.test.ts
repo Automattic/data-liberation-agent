@@ -304,6 +304,39 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			expect( await page.evaluate( () => [ 'src', 'srcset', 'sizes' ].map( name => document.images[ 0 ]!.getAttribute( name ) ) ) ).toEqual( [ '/small.png', '/small.png 1x, /large.png 2x', null ] );
 		} finally { await browser.close(); }
 	}, 30_000 );
+	it( 'keeps an image another host refused broken while the full-page frame resizes', async ({ serve, newPage }) => {
+		// Answers the page's own request at once and holds any later one.
+		let requests = 0;
+		const photos = await serve( ( _request, response ) => { setTimeout( () => { response.writeHead( 403, { 'content-type': 'image/jpeg' } ); response.end( 'Refused' ); }, requests++ ? 1_000 : 0 ); } );
+		const { origin } = await serve( ( _request, response ) => {
+			response.writeHead( 200, { 'content-type': 'text/html' } );
+			response.end( `<!doctype html><body style="margin:0;background:#123"><img alt="Spread" width="678" height="508" style="background:#fff" sizes="(max-width:678px) 100vw, 678px" srcset="${ photos.origin }/wide.jpg 678w, ${ photos.origin }/tiny.jpg 66w" src="${ photos.origin }/wide.jpg"><p style="height:1500px">Text</p>` );
+		} );
+		const page = await newPage( { viewport: { width: 768, height: 600 } } );
+		await page.goto( origin );
+		const srcset = await page.locator( 'img' ).getAttribute( 'srcset' );
+		// Chromium lays the page out at another size on its way to the frame. Whether
+		// that layout reaches the images is a race, so make it.
+		const context = page.context(), open = context.newCDPSession.bind( context );
+		context.newCDPSession = async target => {
+			const session = await open( target ), send = session.send.bind( session ) as ( method: string, params?: object ) => Promise< never >;
+			let metrics: object | undefined;
+			session.send = ( async ( method: string, params?: object ) => {
+				if ( method === 'Emulation.setDeviceMetricsOverride' ) metrics = params;
+				if ( method === 'Page.captureScreenshot' ) for ( const size of [ { width: 60 }, {} ] ) {
+					await send( 'Emulation.setDeviceMetricsOverride', { ...metrics, ...size } );
+					await new Promise( resolve => setTimeout( resolve, 100 ) );
+				}
+				return send( method, params );
+			} ) as typeof session.send;
+			return session;
+		};
+		const { png } = await captureFullPageRaster( page );
+		const { data, width } = PNG.sync.read( png );
+		// Inside the box the working picture would take, below the broken one.
+		expect( [ ...data.subarray( ( 300 * width + 300 ) * 4, ( 300 * width + 300 ) * 4 + 3 ) ] ).toEqual( [ 17, 34, 51 ] );
+		expect( await page.locator( 'img' ).getAttribute( 'srcset' ) ).toBe( srcset );
+	} );
 	it( 'undoes a pin whose reload fails instead of rastering a broken image', async ({ newPage }) => {
 		const page = await newPage( { viewport: { width: 390, height: 300 }, deviceScaleFactor: 3 } );
 		const file = new PNG( { width: 224, height: 50 } );
