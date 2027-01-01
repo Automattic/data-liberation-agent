@@ -170,6 +170,11 @@ any element or text between the two places keeps a copy of its own (`adjoins` in
 `src/lib/device-reconciliation.ts`), also when that element is empty, hidden or
 out of the flow. Comments, and elements only other devices show, do not count.
 
+A file that is the default's in size and crop and differs only in how it is
+compressed or sharpened counts as the same picture. A phone is still offered its
+own file through a `<source>`; a device whose document states no phone width gets
+the default's.
+
 Inside a header or footer that every device identifies, a component splits only
 at an authored `id` or at the header or footer itself. Other identifying
 attributes are unique on some routes and not on others, so splitting at them

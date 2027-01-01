@@ -116,6 +116,18 @@ function sharedPicture( mine: Element, theirs: Element ): string[] | undefined {
 	return density ? [ `${ urls[ 1 ] } ${ density }x` ] : undefined;
 }
 
+/**
+ * Whether two devices' files are one rendition, compressed or sharpened
+ * differently. Both then have the same size and show the same part of the
+ * picture, so the default's file looks the same in the device's box. A device
+ * without a media condition of its own cannot be offered its file.
+ */
+function recompressed( mine: Element, theirs: Element ): boolean {
+	if ( mine.tagName !== 'img' || theirs.tagName !== 'img' || mine.attribs.srcset || theirs.attribs.srcset || attributesOf( mine, 'src' ) !== attributesOf( theirs, 'src' ) ) return false;
+	const rendition = ( { attribs }: Element ) => /\/v1\/(?:fill|fit|crop)\//i.test( attribs.src ?? '' ) ? attribs.src!.replace( /,(?:q_\d+|usm_[\d._]+)(?=[,/])/gi, '' ) : undefined;
+	return rendition( mine ) !== undefined && rendition( mine ) === rendition( theirs );
+}
+
 /** What chooses an image's file and when it loads; the rest of an image is what it shows. */
 const FILE_ATTRIBUTES = [ 'src', 'srcset', 'sizes', 'width', 'height', 'loading', 'fetchpriority' ];
 
@@ -236,7 +248,7 @@ class ComponentUnion {
 		const spans = new Map< AnyNode, [ number, number ] >();
 		// Equal text can stand twice (a page's title and the link to it).
 		const alike = surroundings( this.root, component );
-		align( mine, theirs, ( a, b ) => a.key === b.key || ( a.within === b.within && ( this.picture( a.node, b.node ) || this.ownFiles( a.node, b.node, key ) ) ) ? 1 + a.key.length / 1000 + alike( a.node, b.node ) / 2 : 0 ).forEach( ( [ i, j ], index ) => {
+		align( mine, theirs, ( a, b ) => a.key === b.key || ( a.within === b.within && ( this.picture( a.node, b.node ) || this.ownFiles( a.node, b.node, key ) || this.recompressed( a.node, b.node ) ) ) ? 1 + a.key.length / 1000 + alike( a.node, b.node ) / 2 : 0 ).forEach( ( [ i, j ], index ) => {
 			for ( const node of [ mine[ i ]!.node, theirs[ j ]!.node ] ) for ( let current: AnyNode | null = node; current; current = current.parent ) {
 				const span = spans.get( current );
 				if ( span ) span[ 1 ] = index; else spans.set( current, [ index, index ] );
@@ -253,6 +265,12 @@ class ComponentUnion {
 	private picture( mine: AnyNode, theirs: AnyNode ): string[] | undefined {
 		const own = isElementNode( mine ) ? this.own.get( mine )?.get( this.defaultKey ) : undefined;
 		return own && isElementNode( theirs ) && own.attribs.src !== theirs.attribs.src ? sharedPicture( own, theirs ) : undefined;
+	}
+
+	/** Whether the default's file of an image of the tree serves a device too. */
+	private recompressed( mine: AnyNode, theirs: AnyNode ): boolean {
+		const own = isElementNode( mine ) ? this.own.get( mine )?.get( this.defaultKey ) : undefined;
+		return !! own && isElementNode( theirs ) && recompressed( own, theirs );
 	}
 
 	/** The files `key` shows an image of the tree from, when a media condition can offer them to it alone. */
@@ -289,7 +307,7 @@ class ComponentUnion {
 		const picture = this.picture( mine, theirs ), files = picture ? undefined : attributesOf( mine ) === attributesOf( theirs ) ? undefined : this.ownFiles( mine, theirs, key );
 		if ( files ) this.candidates.set( mine, ( this.candidates.get( mine ) ?? new Map() ).set( key, files ) );
 		else if ( picture ) this.files.set( mine, [ ...new Set( [ ...this.files.get( mine ) ?? [], ...picture ] ) ] );
-		else if ( attributesOf( mine ) !== attributesOf( theirs ) && ! this.adopt( mine, theirs ) ) throw new Unmergeable( `<${ mine.tagName }> attributes differ: ${ attributesOf( mine ) } ${ attributesOf( theirs ) }` ); // failure-class: representability:block
+		else if ( attributesOf( mine ) !== attributesOf( theirs ) && ! this.recompressed( mine, theirs ) && ! this.adopt( mine, theirs ) ) throw new Unmergeable( `<${ mine.tagName }> attributes differ: ${ attributesOf( mine ) } ${ attributesOf( theirs ) }` ); // failure-class: representability:block
 		if ( mine.attribs.id !== theirs.attribs.id && /^(?:input|select|textarea|label|form)$/.test( mine.tagName ) ) throw new Unmergeable( 'field ids differ' ); // failure-class: representability:block
 		if ( mine.attribs[ VIEWPORT_ENTRANCE_ATTRIBUTE ] !== theirs.attribs[ VIEWPORT_ENTRANCE_ATTRIBUTE ] ) {
 			const entrance = mergeViewportEntranceStates( mine.attribs[ VIEWPORT_ENTRANCE_ATTRIBUTE ], theirs.attribs[ VIEWPORT_ENTRANCE_ATTRIBUTE ], { left: this.devices.filter( device => device !== key ), right: [ key ], all: this.devices } );
