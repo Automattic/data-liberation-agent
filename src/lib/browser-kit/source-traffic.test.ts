@@ -9,7 +9,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { launchChromium } from './browser-kit.js';
 import { createSourceContext } from './source-identity.js';
 import { fetchSourceRoute, getSourceResponse } from './source-traffic.js';
-import { allowLoopbackForTests, SsrfBlockedError } from '../source-address.js';
+import { allowLoopbackForTests, isTrustedSourceOrigin, SsrfBlockedError } from '../source-address.js';
+import { checkFidelity } from '../fidelity/check.js';
+import { createReferenceCollector } from '../fidelity/reference.js';
 import { startStaticServer } from '../static-server.js';
 import { captureScreenshots } from '../screenshot/screenshotter.js';
 import { sourceRequestContext } from '../source-request-governor.js';
@@ -169,6 +171,7 @@ describe.skipIf(skipBrowser)('source connection addresses', () => {
   let destination: string;
   const hits: string[] = [];
   let connections = 0;
+  const comparisonHtml = '<!doctype html><title>Local candidate</title><main><h1>Local candidate</h1><p>Content for fidelity comparison.</p></main>';
 
   beforeAll(async () => {
     allowLoopbackForTests(false);
@@ -180,7 +183,8 @@ describe.skipIf(skipBrowser)('source connection addresses', () => {
     local.on('upgrade', (req, socket) => { hits.push(req.url!); socket.destroy(); });
     destination = `http://local.localtest.me:${await listen(local)}`;
     source = createServer((req, res) => {
-      if (req.url === '/redirect') res.writeHead(302, { location: `${destination}/redirected` }).end();
+      if (req.url === '/comparison') res.writeHead(200, { 'content-type': 'text/html' }).end(comparisonHtml);
+      else if (req.url === '/redirect') res.writeHead(302, { location: `${destination}/redirected` }).end();
       else if (req.url === '/asset.js') res.writeHead(200, { 'content-type': 'text/javascript' }).end('document.title = "Own script loaded"');
       else if (req.url === '/worker.js') res.writeHead(200, { 'content-type': 'text/javascript' }).end('onmessage = async ({data}) => { await fetch(data).catch(() => {}); postMessage("done"); };');
       else if (req.url === '/shared.js') res.writeHead(200, { 'content-type': 'text/javascript' }).end('onconnect = ({ports: [port]}) => { port.onmessage = async ({data}) => { await fetch(data).catch(() => {}); port.postMessage("done"); }; };');
@@ -304,6 +308,59 @@ describe.skipIf(skipBrowser)('source connection addresses', () => {
       expect(connections).toBe(from);
     } finally { await context.close(); }
   });
+
+  it('compares a caller-supplied loopback candidate without granting access to another port', async () => {
+    mkdirSync('.tmp-test', { recursive: true });
+    const directory = mkdtempSync(join('.tmp-test', 'loopback-candidate-'));
+    const blocked = new URL(destination);
+    blocked.hostname = '127.0.0.1';
+    const witness = createServer((_req, res) => res.writeHead(200, { 'content-type': 'text/javascript' }).end('window.outerOriginLoaded = true;'));
+    const witnessOrigin = `http://127.0.0.1:${await listen(witness)}`;
+    const candidateHits: string[] = [];
+    const candidate = createServer((req, res) => {
+      candidateHits.push(req.url!);
+      res.writeHead(200, { 'content-type': 'text/html' }).end(`${comparisonHtml}
+        <script src="${witnessOrigin}/witness.js"></script><script>
+          fetch(${JSON.stringify(`${blocked.origin}/candidate-fetch`)}, { mode: 'no-cors' })
+            .then(() => 'allowed', () => 'blocked')
+            .then(result => fetch('/probe-' + result + '-' + Boolean(window.outerOriginLoaded)));
+        </script>`);
+    });
+    const candidateUrl = `http://127.0.0.1:${await listen(candidate)}`;
+    const baselineUrl = `${origin}/comparison`;
+    const before = connections;
+    try {
+      mkdirSync(join(directory, 'website'));
+      writeFileSync(join(directory, 'website', 'index.html'), comparisonHtml);
+      const receipt = join(directory, 'capture-receipt.json');
+      writeFileSync(receipt, JSON.stringify({ source: { url: baselineUrl }, websiteRoot: 'website', routes: [{ url: baselineUrl, path: 'website/index.html' }] }));
+      const collector = createReferenceCollector(directory, baselineUrl, [baselineUrl]);
+      const page = await browser.newPage();
+      try {
+        await collector.observe(page, baselineUrl, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [1440] });
+      } finally { await page.close(); }
+      collector.finalize(receipt);
+
+      const report = await runWithTrustedOrigins([witnessOrigin], () => checkFidelity({
+        directory, candidateUrl, widths: [1440], settleMs: 0,
+        log: () => expect(isTrustedSourceOrigin(new URL(candidateUrl))).toBe(false),
+      }));
+      expect(report.scores, JSON.stringify(report.pending)).toHaveLength(1);
+      expect(report.status).not.toBe('unproven');
+      expect(candidateHits).toContain('/probe-blocked-true');
+
+      candidateHits.length = 0;
+      const drift = await runWithTrustedOrigins([origin, witnessOrigin], () => checkFidelity({
+        directory, candidateUrl, stage: 'drift', widths: [390], settleMs: 0,
+      }));
+      expect(drift.scores).toHaveLength(1);
+      expect(candidateHits).toContain('/probe-blocked-true');
+      expect(connections).toBe(before);
+    } finally {
+      await Promise.all([close(candidate), close(witness)]);
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }, 45_000);
 
   it('leaves TLS validation and HTTP/2 negotiation to Chromium', async () => {
     mkdirSync('.tmp-test', { recursive: true });
