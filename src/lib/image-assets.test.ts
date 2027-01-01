@@ -3,6 +3,7 @@ import { downloadMedia, existingMediaNames } from './media-fetch/media.js';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect } from 'vitest';
+import { imageSize } from 'image-size';
 import { it } from '../../test/browser.js';
 import { captureWebsite } from '../index.js';
 import { defaultAdapter } from '../adapters/default/index.js';
@@ -42,11 +43,14 @@ it.each([
  expect(resourceContentType(bytes, 'document', path)).toBe(expected);
 });
 
+const smallJpeg = '/9j//gAQTGF2YzYyLjExLjEwMAD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABaAAEBAAAAAAAAAAAAAAAAAAAABwEBAQEAAAAAAAAAAAAAAAAAAAIHEAAABwEAAAAAAAAAAAAAAAAAAgQDBbJ0NBEAAQUBAAAAAAAAAAAAAAAABgUDALQ2df/AABEIAAEAAgMBEgACEgADEgD/2gAMAwEAAhEDEQA/AJFId6vQ9cwSHer0PXMNqBMOL8NJpMwCYcX4aTSZkmewI+yp23YM9gR9lTtuz//Z';
+
 it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('preserves capture records for opaque, transparent and corrupt images', async () => {
  // Real 2×1 images. The RGB tRNS PNG marks its red pixel transparent;
  // the two RGBA PNGs differ in whether that pixel is opaque.
  const cases = [
-  ['opaque-jpeg', 'jpeg', false, '/9j//gAQTGF2YzYyLjExLjEwMAD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABaAAEBAAAAAAAAAAAAAAAAAAAABwEBAQEAAAAAAAAAAAAAAAAAAAIHEAAABwEAAAAAAAAAAAAAAAAAAgQDBbJ0NBEAAQUBAAAAAAAAAAAAAAAABgUDALQ2df/AABEIAAEAAgMBEgACEgADEgD/2gAMAwEAAhEDEQA/AJFId6vQ9cwSHer0PXMNqBMOL8NJpMwCYcX4aTSZkmewI+yp23YM9gR9lTtuz//Z'],
+  ['corrupt-jpeg', 'jpeg', null, '/9j/'], // Truncated at the first marker.
+  ['opaque-jpeg', 'jpeg', false, smallJpeg],
   ['rgb-png', 'png', false, 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGP4z8DA8J8BAAf/Af8Bf4mnAAAAAElFTkSuQmCC'],
   ['trns-png', 'png', true, 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAABnRSTlMA/wAAAACkwsAdAAAAD0lEQVR4nGP4z8DA8J8BAAf/Af8Bf4mnAAAAAElFTkSuQmCC'],
   ['opaque-rgba-png', 'png', false, 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8DwHwQBEPgD/U6VwW8AAAAASUVORK5CYII='],
@@ -54,7 +58,6 @@ it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('preserves capture records fo
   ['lossy-webp', 'webp', false, 'UklGRjoAAABXRUJQVlA4IC4AAACwAQCdASoCAAEAAgA0JaACdAEO/gLsAM4+b/zhItX/zYH/t5/4I96RV6u8gAAA'],
   ['transparent-webp', 'webp', true, 'UklGRloAAABXRUJQVlA4WAoAAAAQAAAAAQAAAAAAQUxQSAMAAAAAAP8AVlA4IDAAAAAQAgCdASoCAAEAAgA0JaACdLoB+AH4AAPIAP7mad/7WgODVf5n//vvhRHbr/MUAAA='],
   ['lossless-webp', 'webp', true, 'UklGRh4AAABXRUJQVlA4TBEAAAAvAQAAEA8w/xHzH4wKRPQ/AAA='],
-  ['corrupt-jpeg', 'jpeg', null, '/9j/'], // Truncated at the first marker.
  ] as const;
  const url = 'https://example.com/';
  mkdirSync('.tmp-test', { recursive: true });
@@ -89,6 +92,33 @@ it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('preserves capture records fo
   }));
   expect(records).toEqual(expected);
   expect(readFileSync(join(root, 'image-assets.json'), 'utf8')).toBe(JSON.stringify({ version: 1, images: records }, null, 2) + '\n');
+ } finally { rmSync(root, { recursive: true, force: true }); }
+}, 30000);
+
+it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('stores decoded dimensions when a JPEG header is unreadable and continues acquisition', async () => {
+ const valid = Buffer.from(smallJpeg, 'base64');
+ // An extra marker prefix after SOI shifts image-size's first length read.
+ // Chromium skips that fill byte and still decodes the 2×1 frame.
+ const damaged = Buffer.concat([valid.subarray(0, 2), Buffer.from([0xff]), valid.subarray(2)]);
+ expect(() => imageSize(damaged)).toThrow('Corrupt JPG, exceeded buffer limits');
+ const url = 'https://example.com/';
+ mkdirSync('.tmp-test', { recursive: true });
+ const root = mkdtempSync('.tmp-test/image-damaged-header-');
+ try {
+  mkdirSync(join(root, 'resources'));
+  writeFileSync(join(root, 'resources/damaged.jpg'), damaged);
+  writeFileSync(join(root, 'resources/valid.jpg'), valid);
+  writeFileSync(join(root, 'resources/manifest.json'), JSON.stringify({ resources: {
+   [`${url}damaged.jpg`]: { path: 'resources/damaged.jpg', contentType: 'image/jpeg' },
+   [`${url}valid.jpg`]: { path: 'resources/valid.jpg', contentType: 'image/jpeg' },
+  } }));
+  await captureAssets(root, [{ url, html: '<img src="/damaged.jpg"><img src="/valid.jpg">' }], Date.now() - 1);
+  const [record, next] = readAssets(root);
+  expect(record.error).toBeUndefined();
+  expect(record.original).toMatchObject({ content_type: 'image/jpeg', width: 2, height: 1 });
+  expect(record.original).not.toHaveProperty('orientation');
+  expect(readFileSync(record.local_path!)).toEqual(damaged);
+  expect(next.original).toMatchObject({ source_url: `${url}valid.jpg`, width: 2, height: 1 });
  } finally { rmSync(root, { recursive: true, force: true }); }
 }, 30000);
 

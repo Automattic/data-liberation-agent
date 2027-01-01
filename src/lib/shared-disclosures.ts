@@ -3,6 +3,7 @@ import type { AnyNode } from 'domhandler';
 import { withoutCaptureAttributes } from './interaction-projection.js';
 import type { CaptureEntry } from './capture-export-collection.js';
 import type { CapturedComponent } from './screenshot/component-states.js';
+import { styleDeclarations } from './screenshot/dynamic-content-decisions.js';
 
 const simpleId = /^#[a-zA-Z_][\w-]*$/;
 
@@ -24,10 +25,21 @@ function resolvedNodes( $: CheerioAPI, selector: string ) {
 	}
 }
 
+/**
+ * An element at rest, spelled one way. The probe records it from the live page
+ * and the document is serialized for storage, so the same element can carry its
+ * attributes in another order and its style declarations spaced differently.
+ */
 function restingMarkup( node: Cheerio<AnyNode>, trigger = false ): string {
 	const copy = node.clone();
 	// The explorer records this attribute even when the authored button lacks it.
 	if ( trigger && copy.attr( 'aria-expanded' ) === 'false' ) copy.removeAttr( 'aria-expanded' );
+	for ( const element of copy.find( '*' ).addBack().toArray() ) {
+		if ( ! ( 'attribs' in element ) ) continue;
+		element.attribs = Object.fromEntries( Object.entries( element.attribs )
+			.map( ( [ name, value ] ): [ string, string ] => [ name, name === 'style' ? styleDeclarations( value ) : value ] )
+			.sort( ( [ a ], [ b ] ) => ( a < b ? -1 : 1 ) ) );
+	}
 	return withoutCaptureAttributes( copy.toString() );
 }
 

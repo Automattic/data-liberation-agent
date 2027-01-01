@@ -966,6 +966,11 @@ export function mergeViewportEntranceStates( left: string | undefined, right: st
 	if ( ! a || ! b ) return undefined;
 	const { startupContexts: aContexts, devices: aDevices, repeatSides: aSides, customProperties: aProperties, ...aLifecycle } = a;
 	const { startupContexts: bContexts, devices: bDevices, repeatSides: bSides, customProperties: bProperties, ...bLifecycle } = b;
+	// Devices can start one entrance at slightly different shares of the element
+	// in view. Within its first quarter that start looks the same, and the lower
+	// share reaches the content on both.
+	const starts = [ aLifecycle, bLifecycle ].flatMap( state => state.threshold.length === 1 && ! state.repeat ? state.threshold : [] );
+	if ( scope && starts.length === 2 && Math.max( ...starts ) <= 0.25 ) aLifecycle.threshold = bLifecycle.threshold = [ Math.min( ...starts ) ];
 	let lifecycle = aLifecycle;
 	if ( ! isDeepStrictEqual( aLifecycle, bLifecycle ) ) {
 		if ( ! scope || ! aLifecycle.cssAnimations || ! bLifecycle.cssAnimations ) return undefined;

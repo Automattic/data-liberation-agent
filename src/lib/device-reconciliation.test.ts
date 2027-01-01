@@ -282,8 +282,9 @@ describe( 'device component reconciliation', () => {
 	} );
 
 	it.each( [
-		[ 'one image where the default file covers the phone', 'w_240,h_120', 'width:120px;height:60px', 1, undefined ],
-		[ 'one image with the phone\'s denser file', 'w_960,h_480', 'width:240px;height:120px', 1, 'https://cdn.test/a.png/v1/fill/w_480,h_240/a.png 1x, https://cdn.test/a.png/v1/fill/w_960,h_480/a.png 2x' ],
+		[ 'one image with a true density variant', 'w_960,h_480', 'width:480px;height:240px', 1, 'https://cdn.test/a.png/v1/fill/w_480,h_240/a.png 1x, https://cdn.test/a.png/v1/fill/w_960,h_480/a.png 2x' ],
+		[ 'an image per device where the smaller layout requests fewer pixels', 'w_240,h_120', 'width:120px;height:60px', 2, undefined ],
+		[ 'an image per device even at a whole rendition multiple when the box changes', 'w_960,h_480', 'width:240px;height:120px', 2, undefined ],
 		[ 'an image per device where the phone crops the picture', 'w_240,h_240', 'width:120px;height:120px', 2, undefined ],
 	] )( 'stores %s', ( _case, size, box, images, srcset ) => {
 		const component = ( container: string, file: string, style: string ) => document( `<div id="card"><div class="${ container }"><p id="cake">Cake</p><div><img alt="Cake" style="object-fit:cover;${ style }" src="https://cdn.test/a.png/v1/fill/${ file }/a.png"></div></div></div>` );
@@ -292,25 +293,126 @@ describe( 'device component reconciliation', () => {
 		expect( $( 'p[id^="cake"]' ) ).toHaveLength( 1 );
 		expect( $( 'img' ) ).toHaveLength( images );
 		expect( $( 'img' ).attr( 'srcset' ) ).toBe( srcset );
-		expect( shownOn( body, 'tablet' )( 'img' ).attr( 'style' ) ).toBe( `object-fit:cover;${ box }` );
+		const shown = shownOn( body, 'tablet' )( 'img' );
+		expect( shown ).toHaveLength( 1 );
+		expect( shown.attr( 'style' ) ).toBe( `object-fit:cover;${ box }` );
+		if ( images === 2 ) expect( $( 'img' ).last().attr( 'src' ) ).toBe( `https://cdn.test/a.png/v1/fill/${ size }/a.png` );
 	} );
 
-	const sized = '.photo{width:100%;height:100%}', files = ( first: string, second: string ) => `src="/a.png" srcset="/a.png ${ first }, /b.png ${ second }"`;
-	const picture = ( transform: string, box = 'width:100%;height:100%' ) => `src="https://cdn.test/a.png/v1/${ transform }/a.png" style="${ box };object-fit:cover"`;
+	it( 'stores a list without an id once when the phone puts it in a section a button opens', () => {
+		const plan = ( name: string, extras: string ) => `<li class="plan"><h3>${ name }</h3><div class="extras">${ extras }</div></li>`;
+		const list = ( name: string ) => `<ul class="benefits"><li>Bread by post for ${ name }</li></ul>`;
+		const section = ( name: string ) => `<div class="fold"><div id="panel-${ name }" class="panel" style="height:0;overflow:hidden">${ list( name ) }</div><p class="more"><button aria-label="expand" aria-expanded="false" aria-controls="panel-${ name }"></button></p></div>`;
+		const page = ( extras: ( name: string ) => string ) => document( `<div id="plans"><ul>${ [ 'one', 'two' ].map( name => plan( name, extras( name ) ) ).join( '' ) }</ul></div>` );
+		const { body } = reconcileDeviceDocuments( { desktop: page( list ), tablet: page( section ) }, selection, () => '.benefits{color:red}.fold{flex:1}' );
+		const $ = cheerio.load( body );
+		expect( $( '.benefits li' ).toArray().map( node => $( node ).text() ) ).toEqual( [ 'Bread by post for one', 'Bread by post for two' ] );
+		expect( $( '.benefits' ).closest( '[data-blocks-engine-capture-device-only],[data-blocks-engine-capture-device-hide]' ) ).toHaveLength( 0 );
+		// The button still names the section around the list, which has no box where there is no button.
+		const panel = $( '#panel-one' );
+		expect( panel.find( '.benefits' ) ).toHaveLength( 1 );
+		expect( panel.attr( 'style' ) ).toBe( 'display:contents' );
+		expect( shownOn( body, 'tablet' )( '#panel-one' ).attr( 'style' ) ).toBe( 'height:0;overflow:hidden' );
+		expect( $( 'button' ).closest( '[data-blocks-engine-capture-device-only="tablet"]' ) ).toHaveLength( 2 );
+	} );
+
+	describe( 'one picture in files of each device\'s own', () => {
+		const css = '<style>body{margin:0}.photo{width:100%;height:100%;display:block}.frame .photo{border-radius:9px}.frame .photo:before{content:""}</style>';
+		const file = ( name: string, width: number, height: number ) => `https://cdn.test/${ name }.png/v1/fill/w_${ width },h_${ height }/${ name }.png`;
+		const page = ( viewport: string, width: number, height: number, name = 'cake' ) => `<!doctype html><html><head><meta name="viewport" content="${ viewport }">${ css }</head><body><main id="content"><div class="frame" style="width:${ width }px;height:${ height }px"><img id="photo" class="photo" alt="Cake" src="${ file( name, width, height ) }" srcset="${ file( name, width, height ) } 1x, ${ file( name, 2 * width, 2 * height ) } 2x" sizes="${ width }px" width="${ width }" height="${ height }" style="object-fit:cover"></div></main></body></html>`;
+		const devices = { ...selection, documents: [ 'desktop', 'phone' ] };
+		const desktop = page( 'width=device-width, initial-scale=1', 332, 332 );
+
+		for ( const [ name, width, height ] of [ [ 'the same shape', 230, 230 ], [ 'another crop', 230, 120 ] ] as const ) it.skipIf( process.env.SKIP_BROWSER_TESTS )( `stores one image and loads the file each device's own document loads: ${ name }`, async ( { browser } ) => {
+			const phone = page( 'width=320, user-scalable=yes', width, height );
+			const { body } = reconcileDeviceDocuments( { desktop, phone }, devices );
+			const $ = cheerio.load( body );
+			expect( $( 'img' ) ).toHaveLength( 1 );
+			expect( $( 'img' ).attr( 'src' ) ).toBe( file( 'cake', 332, 332 ) );
+			expect( $( 'picture[data-blocks-engine-capture-device-sources]' ).attr( 'style' ) ).toBe( 'display:contents' );
+			const loaded = async ( html: string, viewport: { width: number; height: number }, deviceScaleFactor: number, isMobile: boolean ) => {
+				const context = await browser.newContext( { viewport, deviceScaleFactor, isMobile } );
+				try {
+					const tab = await context.newPage();
+					await tab.route( '**/*', route => route.fulfill( { contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>' } ) );
+					await tab.setContent( html );
+					return await tab.locator( 'img' ).evaluate( ( image: HTMLImageElement ) => { const { width, height } = image.getBoundingClientRect(); return [ image.currentSrc, width, height, getComputedStyle( image ).borderRadius ]; } );
+				} finally { await context.close(); }
+			};
+			const merged = ( source: string, device: string ) => {
+				const shown = cheerio.load( source );
+				shown( 'body' ).html( body );
+				shown( `[data-blocks-engine-capture-device-inline]` ).each( ( _i, node ) => {
+					const styles = JSON.parse( node.attribs[ 'data-blocks-engine-capture-device-inline' ]! );
+					if ( device in styles ) node.attribs.style = styles[ device ];
+				} );
+				return shown.html();
+			};
+			for ( const density of [ 1, 1.5, 2, 3 ] ) {
+				const phoneScreen = [ { width: 402, height: 680 }, density, true ] as const, window = [ { width: 1440, height: 900 }, density, false ] as const;
+				expect( await loaded( merged( phone, 'phone' ), ...phoneScreen ) ).toEqual( await loaded( phone, ...phoneScreen ) );
+				expect( await loaded( merged( desktop, 'desktop' ), ...window ) ).toEqual( await loaded( desktop, ...window ) );
+			}
+		} );
+
+		const cardPage = ( viewport: string, container: string, width: number, height: number, density = 1 ) => `<!doctype html><html><head><meta name="viewport" content="${ viewport }"></head><body><main id="content"><div id="card"><div class="${ container }"><p id="text">Fresh cake</p><div><img alt="Cake" style="object-fit:cover;width:${ width }px;height:${ height }px" src="${ file( 'cake', density * width, density * height ) }"></div></div></div></main></body></html>`;
+		const wideCard = cardPage( 'width=device-width', 'wide', 480, 240 );
+
+		it.each( [
+			[ 'fewer pixels for a smaller box', 120, 60, 1 ],
+			[ 'the desktop\'s pixels for a smaller box', 240, 120, 2 ],
+			[ 'a denser file for a smaller box', 240, 120, 4 ],
+			[ 'another crop', 120, 120, 2 ],
+		] )( 'offers a phone its own file when it requests %s', ( _case, width, height, density ) => {
+			const { body } = reconcileDeviceDocuments( { desktop: wideCard, phone: cardPage( 'width=320', 'narrow', width, height, density ) }, devices );
+			const $ = cheerio.load( body ), own = file( 'cake', density * width, density * height );
+			expect( $( 'p' ) ).toHaveLength( 1 );
+			expect( $( 'img' ) ).toHaveLength( 1 );
+			expect( $( 'img' ).attr( 'src' ) ).toBe( file( 'cake', 480, 240 ) );
+			expect( $( 'img' ).attr( 'srcset' ) ).toBeUndefined();
+			if ( own !== file( 'cake', 480, 240 ) ) expect( $( 'source' ).attr( 'srcset' ) ).toBe( own );
+			expect( shownOn( body, 'phone' )( 'img' ).attr( 'style' ) ).toBe( `object-fit:cover;width:${ width }px;height:${ height }px` );
+		} );
+
+		it( 'shares the text around a picture two phones each have a file of', () => {
+			const { body } = reconcileDeviceDocuments( {
+				desktop: wideCard, phone: cardPage( 'width=320', 'narrow', 120, 120 ), small: cardPage( 'width=360', 'tiny', 200, 100 ),
+			}, { ...selection, documents: [ 'desktop', 'phone', 'small' ] } );
+			const $ = cheerio.load( body );
+			expect( $( 'p' ) ).toHaveLength( 1 );
+			// One media condition cannot tell the two phones apart.
+			expect( $( 'source' ) ).toHaveLength( 0 );
+			for ( const [ device, width, height ] of [ [ 'desktop', 480, 240 ], [ 'phone', 120, 120 ], [ 'small', 200, 100 ] ] as const ) {
+				const only = cheerio.load( body );
+				only( `[data-blocks-engine-capture-device-hide~="${ device }"],[data-blocks-engine-capture-device-only]:not([data-blocks-engine-capture-device-only="${ device }"])` ).remove();
+				expect( only( 'img' ).toArray().map( node => [ node.attribs.src, node.attribs.style ] ) ).toEqual( [ [ file( 'cake', width, height ), `object-fit:cover;width:${ width }px;height:${ height }px` ] ] );
+			}
+		} );
+
+		it.each( [
+			[ 'the devices show different pictures', page( 'width=320', 230, 230, 'bread' ) ],
+			[ 'a desktop window can be as narrow as the phone document', page( 'width=device-width', 230, 230 ) ],
+			[ 'the files give the image its size', page( 'width=320', 230, 230 ).replace( 'width:100%;height:100%', 'max-width:100%' ) ],
+		] )( 'keeps an image per device where %s', ( _case, phone ) => {
+			const $ = cheerio.load( reconcileDeviceDocuments( { desktop, phone }, devices ).body );
+			expect( $( 'img' ) ).toHaveLength( 2 );
+			expect( $( 'picture' ) ).toHaveLength( 0 );
+		} );
+	} );
+
+	const rendition = ( transform: string ) => `https://cdn.test/a.png/v1/${ transform }/a.png`;
 	it.each( [
-		[ 'one image when only the size its rules override differs', sized, `${ files( '1x', '2x' ) } sizes="490px" width="490" height="367"`, `${ files( '1x', '2x' ) } sizes="280px" width="280" height="210"`, 1 ],
-		[ 'an image per device when its attributes size it', '', `${ files( '1x', '2x' ) } width="490" height="367"`, `${ files( '1x', '2x' ) } sizes="280px" width="280" height="210"`, 2 ],
-		[ 'an image per device when a rule sizes it at some widths only', `@media (min-width:900px){${ sized }}`, `${ files( '1x', '2x' ) } sizes="490px" width="490"`, `${ files( '1x', '2x' ) } sizes="280px" width="280"`, 2 ],
-		[ 'an image per device when `sizes` picks its file', sized, `${ files( '280w', '490w' ) } sizes="490px"`, `${ files( '280w', '490w' ) } sizes="280px"`, 2 ],
-		[ 'one image when each device compressed the whole picture its own way', '', picture( 'fit/w_1920,h_1920,q_85' ), picture( 'fit/w_1920,h_1920,q_80' ), 1 ],
-		[ 'an image per device when the whole picture has another size', '', picture( 'fit/w_1920,h_1920,q_85' ), picture( 'fit/w_640,h_640,q_85' ), 2 ],
-		[ 'an image per device when each holds its own crop', '', picture( 'fill/w_1920,h_1080,q_85' ), picture( 'fill/w_1920,h_1080,al_t,q_85' ), 2 ],
-		[ 'an image per device when the file sizes its box', '', picture( 'fit/w_1920,h_1920,q_85', 'width:100%' ), picture( 'fit/w_1920,h_1920,q_80', 'width:100%' ), 2 ],
-	] )( 'stores %s', ( _case, css, desktop, tablet, images ) => {
-		const page = ( image: string ) => document( `<div id="card"><p id="cake">Cake</p><img id="photo" class="photo" alt="Cake" ${ image }></div>` );
-		const { body, reconciled } = reconcileDeviceDocuments( { desktop: page( desktop ), tablet: page( tablet ) }, selection, () => `p{margin:0}${ css }` );
-		expect( [ ...reconciled ] ).toEqual( [ 'tablet' ] );
-		expect( cheerio.load( body )( 'img' ) ).toHaveLength( images );
+		[ 'one image when only its compression differs', 'fit/w_1920,h_1920,al_c,q_90,usm_0.66_1.00_0.01', 1 ],
+		[ 'an image per device when the file has another size', 'fit/w_640,h_640,al_c,q_85', 2 ],
+		[ 'an image per device when it holds another part of the picture', 'fit/w_1920,h_1920,al_t,q_90', 2 ],
+	] )( 'stores %s on a tablet no media condition can offer its own file', ( _case, tablet, images ) => {
+		const page = ( viewport: string, transform: string ) => document( `<div id="card"><p id="cake">Cake</p><img id="photo" alt="Cake" src="${ rendition( transform ) }" style="width:100%;height:100%;object-fit:cover"></div>` ).replace( '<head>', `<head><meta name="viewport" content="${ viewport }">` );
+		const base = 'fit/w_1920,h_1920,al_c,q_85', phone = base.replace( 'q_85', 'q_80' );
+		const { body } = reconcileDeviceDocuments( { desktop: page( 'width=device-width', base ), tablet: page( 'width=980', tablet ), phone: page( 'width=320', phone ) }, { ...selection, documents: [ 'desktop', 'tablet', 'phone' ] }, () => 'p{margin:0}' );
+		const $ = cheerio.load( body );
+		expect( $( 'img' ).toArray().map( node => node.attribs.src ).sort() ).toEqual( [ base, tablet ].slice( 0, images ).map( rendition ).sort() );
+		// The phone still loads the file its own document loads.
+		expect( $( 'source' ).toArray().map( node => node.attribs.srcset ) ).toEqual( [ rendition( phone ) ] );
 	} );
 
 	it.each( [
@@ -334,20 +436,20 @@ describe( 'device component reconciliation', () => {
 
 	const layer = '.layer{position:absolute}', drawing = '<svg viewBox="0 0 9 9"><path d="M0 0l9 4-9 4z"></path></svg>', recorded = 'data-blocks-engine-capture-action="play-media" data-blocks-engine-capture-action-media="film-1"';
 	it.each( [
-		[ 'once when the phone\'s class sizes its drawn play button', layer, recorded, drawing, '260,204', 1, 1 ],
-		[ 'once around a poster per device when the phone crops it differently', layer, recorded, drawing, '280,158', 1, 2 ],
-		[ 'per device when the button holds words', layer, recorded, `${ drawing }Play`, '260,204', 2, 2 ],
-		[ 'per device when the phone recorded no press', layer, '', drawing, '260,204', 2, 2 ],
-		[ 'per device when the button is not in a layer over the poster', '', recorded, drawing, '260,204', 2, 2 ],
-	] )( 'stores the cover of a video %s', ( _case, css, phoneAction, label, phoneBox, buttons, posters ) => {
+		[ 'once when the phone\'s class sizes its drawn play button', layer, recorded, drawing, '260,204', 1 ],
+		[ 'once when the phone crops its poster differently', layer, recorded, drawing, '280,158', 1 ],
+		[ 'per device when the button holds words', layer, recorded, `${ drawing }Play`, '260,204', 2 ],
+		[ 'per device when the phone recorded no press', layer, '', drawing, '260,204', 2 ],
+		[ 'per device when the button is not in a layer over the poster', '', recorded, drawing, '260,204', 2 ],
+	] )( 'stores the cover of a video %s', ( _case, css, phoneAction, label, phoneBox, copies ) => {
 		const cover = ( classes: string, box: string, action: string ) => {
 			const [ width, height ] = box.split( ',' );
 			return document( `<div id="player"><video src="/film.mp4" data-blocks-engine-capture-media-key="film-1"></video><div id="cover" class="${ classes }" data-blocks-engine-capture-media-cover="film-1"><div id="poster"><img alt="" src="https://cdn.test/still.jpg/v1/fill/w_${ width },h_${ height },al_c,q_80/still.jpg" style="object-fit:cover;width:${ width }px;height:${ height }px"></div><div class="layer"><button class="play" aria-label="Play video" ${ action }>${ label }</button></div></div></div>` ).replace( '</head>', `<style>.play{width:50px;height:50px}.small .play{width:30px;height:30px}${ css }</style></head>` );
 		};
-		const { body, reconciled } = reconcileDeviceDocuments( { desktop: cover( 'cover', '304,239', recorded ), tablet: cover( 'cover small', phoneBox, phoneAction ) }, selection, () => 'p{margin:0}' );
+		const { body, reconciled } = reconcileDeviceDocuments( { desktop: cover( 'cover', '304,239', recorded ), tablet: cover( 'cover small', phoneBox, phoneAction ).replace( '<head>', '<head><meta name="viewport" content="width=320">' ) }, selection, () => 'p{margin:0}' );
 		expect( [ ...reconciled ] ).toEqual( [ 'tablet' ] );
 		const $ = cheerio.load( body );
-		expect( [ $( 'button' ).length, $( 'img' ).length ] ).toEqual( [ buttons, posters ] );
+		expect( [ $( 'button' ).length, $( 'img' ).length ] ).toEqual( [ copies, copies ] );
 		for ( const [ device, classes, box, action ] of [ [ 'desktop', 'cover', 'width:304px', recorded ], [ 'tablet', 'cover small', `width:${ phoneBox.split( ',' )[ 0 ] }px`, phoneAction ] ] as const ) {
 			const shown = shownOn( body, device );
 			expect( [ shown( '#cover' ).attr( 'class' ), shown( 'img' ).length, shown( 'button' ).length ] ).toEqual( [ classes, 1, 1 ] );
@@ -618,6 +720,15 @@ describe( 'device entrance reconciliation', () => {
 		const entrances = $( `[${ ENTRANCE }]` ).toArray().map( node => JSON.parse( node.attribs[ ENTRANCE ] ) );
 		expect( entrances ).toHaveLength( 2 );
 		for ( const source of [ desktop, tablet ] ) expect( entrances ).toContainEqual( expect.objectContaining( source ) );
+	} );
+
+	it( 'stores a component once whose entrance the devices start within its first quarter', () => {
+		const at = ( share: number, width: number, height: number ) => ( { ...state( width, height ), threshold: [ share ] } );
+		const merge = ( share: number ) => cheerio.load( reconcileDeviceDocuments( { desktop: documentWithEntrance( at( 0.15, 1440, 900 ) ), tablet: documentWithEntrance( at( share, 980, 1148 ) ) }, selection ).body )( `[${ ENTRANCE }]` ).toArray().map( node => JSON.parse( node.attribs[ ENTRANCE ] ) );
+		const [ shared, ...copies ] = merge( 0.01 );
+		expect( copies ).toHaveLength( 0 );
+		expect( shared ).toMatchObject( { threshold: [ 0.01 ], startupContexts: [ { width: 1440 }, { width: 980 } ] } );
+		expect( merge( 0.4 ) ).toHaveLength( 2 );
 	} );
 
 	it( 'retains a separate device for invalid entrance evidence', () => {

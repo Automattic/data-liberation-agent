@@ -22,7 +22,8 @@ const MARK = 'data-item-order';
  * order the default's component `own` has them; undefined when none stands in
  * another order, or when a rule reads the order.
  */
-export function inDefaultOrder( own: Element, { $, styles }: DeviceSource, component: Element ): DeviceSource | undefined {
+export function inDefaultOrder( own: Element, source: DeviceSource, component: Element ): DeviceSource | undefined {
+	const { $, styles } = source;
 	const places = new Map< string, number >();
 	[ own, ...cheerio.load( '' )( own ).find( '*' ).toArray() ].forEach( ( node, index ) => { if ( node.attribs.id ) places.set( node.attribs.id, index ); } );
 	/** The place in the default of the first identified element an item holds. */
@@ -49,5 +50,5 @@ export function inDefaultOrder( own: Element, { $, styles }: DeviceSource, compo
 		view( copyOf( list ) ).append( [ ...items ].sort( ( a, b ) => a.place! - b.place! ).map( ( { item } ) => copyOf( item ) ) );
 	}
 	const restored = restoredCascade( styles, $, view, nodes.map( ( node, index ) => ( { own: node, merged: copies[ index ]!, style: copies[ index ]!.attribs.style ?? '' } ) ) );
-	return restored instanceof Map && restored.size === 0 ? { $: view, styles } : undefined;
+	return restored instanceof Map && restored.size === 0 ? { ...source, $: view } : undefined;
 }

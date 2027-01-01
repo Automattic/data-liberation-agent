@@ -15,6 +15,36 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.67.56] - 2027-01-01
+
+### Fixed
+- store text once when a device puts it behind a button
+
+## [0.67.55] - 2027-01-01
+
+### Fixed
+- share a component whose entrance devices only measure or start differently
+
+## [0.67.54] - 2027-01-01
+
+### Fixed
+- store a picture once when each device loads its own file
+
+## [0.67.53] - 2027-01-01
+
+### Fixed
+- recognize a shared disclosure spelled by another serializer
+
+## [0.67.52] - 2026-12-31
+
+### Fixed
+- keep going when a picture's header is damaged
+
+## [0.67.51] - 2026-12-31
+
+### Fixed
+- keep the time reserved for the build when media is slow
+
 ## [0.67.50] - 2026-12-31
 
 ### Fixed

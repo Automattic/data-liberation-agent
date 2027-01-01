@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import { copyExclusive, moveExclusive } from './media-fetch/exclusive-file.js';
 import { basename, extname, join, resolve as resolvePath } from 'node:path';
 import postcss from 'postcss';
-import { imageSize } from 'image-size';
+import { readImageHeaderSize } from './image-header-size.js';
 import { cssUrlTokens } from './css-url-escapes.js';
 import { srcsetCandidates } from './srcset.js';
 import { metadataImageReferences } from './identity-resources.js';
@@ -606,9 +606,13 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 		if ( contentType === 'image/svg+xml' ) Object.assign( metadata, svgDeclaredSize( bytes ) );
 		// Browser decoding verifies pixels but applies EXIF rotation. The
 		// original describes the stored JPEG frame, not its display geometry.
+		// If the header is unreadable, keep the dimensions verified by decoding.
 		if ( contentType === 'image/jpeg' ) {
-			const { width, height, orientation } = imageSize( bytes );
-			Object.assign( metadata, { width, height }, orientation === undefined ? {} : { orientation } );
+			const header = readImageHeaderSize( bytes );
+			if ( header ) {
+				const { width, height, orientation } = header;
+				Object.assign( metadata, { width, height }, orientation === undefined ? {} : { orientation } );
+			}
 		}
 		let encoded: EncodedRendition | undefined;
 		if ( fallback && ! rendition ) {

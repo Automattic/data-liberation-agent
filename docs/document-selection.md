@@ -169,8 +169,9 @@ component one tree cannot serve ships once per device and the rest stays shared:
 Such a component is stored once after all when every device can be shown to keep
 its look (`src/lib/device-copy-merge.ts`). Two cases need no layout of their own:
 
-- one image file each device states another size for, where its rules give the
-  box, or files that hold the same whole picture at one size;
+- a file that is the default's in size and crop and differs only in how it is
+  compressed or sharpened. A phone is still offered its own file through a
+  `<source>`; a device whose document states no phone width gets the default's;
 - the items of a flex container that a device lists in another order. They keep
   the default's order in the document and state the device's with `order`, so on
   that device the reading and focus order is the default's.
