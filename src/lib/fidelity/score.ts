@@ -9,6 +9,7 @@
 import { sanitizeMediaFilename } from '../media-fetch/media.js';
 import type { DismissedOverlay } from '../screenshot/page-helpers.js';
 import type { InternalRouteOutcome } from './internal-route.js';
+import { pairEmbeds } from './embeds.js';
 
 /**
  * One image the page actually renders at this viewport: where it sits (the
@@ -136,6 +137,10 @@ export interface LayoutObservation {
 	socialIcons?: SocialIcon[];
 	/** Visible buttons that open the site menu. Absent in older evidence. */
 	menuButtons?: Array< { x: number; y: number; width: number; height: number } >;
+	/** Visible frames in the page's flow, e.g. a map or a video player. Absent in older evidence. */
+	embeds?: VisibleEmbed[];
+	/** Visible content a capture can put in place of a platform's frame. Absent in older evidence. */
+	embedStandIns?: EmbedStandIn[];
 	/** Painted boxes of elements with CSS background images. Absent in older
 	 *  frozen evidence. */
 	backgrounds?: Array< { x: number; y: number; width: number; height: number; transparent?: boolean } >;
@@ -180,6 +185,10 @@ export interface LayoutObservation {
 	 */
 	dismissedOverlays?: DismissedOverlay[];
 }
+
+/** A visible `<iframe>`. `host` is absent when the page itself serves the frame's document. */
+export interface VisibleEmbed { x: number; y: number; width: number; height: number; host?: string }
+export interface EmbedStandIn { x: number; y: number; width: number; height: number; kind: string }
 
 export interface DialogProbe {
 	label: string;
@@ -691,7 +700,10 @@ export function scoreViewport(
 	// An embed the source carries too (the same map or video provider) is
 	// faithful, not an unlocalized dependency of the copy.
 	const sourceFrames = new Set( source.embeddedFrames ?? [] );
-	const externalHosts = liberated.externalHosts.filter( host => ! ( sourceFrames.has( host ) && liberated.embeddedFrames?.includes( host ) ) );
+	// So is a frame the copy shows in place of the source's own: a capture can
+	// point a map that only works on its platform at the map provider itself.
+	const standsFor = new Set( pairEmbeds( source, liberated ).pairs.map( ( [ , copy ] ) => copy.host ) );
+	const externalHosts = liberated.externalHosts.filter( host => ! ( ( sourceFrames.has( host ) || standsFor.has( host ) ) && liberated.embeddedFrames?.includes( host ) ) );
 	if ( externalHosts.length > 0 ) {
 		failures.push(
 			`copy requested ${ externalHosts.length } external host(s): ${ externalHosts

@@ -277,6 +277,8 @@ describe( 'decidePageFacts → completeMeasurement', () => {
 		backgrounds: [ { x: 0, y: 0, width: 640, height: 300, backgroundImage: 'url(hero.jpg)', hidden: false } ],
 		vectors: [],
 		menuButtons: [],
+		embeds: [],
+		embedStandIns: [],
 		typography: [],
 		fontFaceRules: [],
 		fontFaces: [],

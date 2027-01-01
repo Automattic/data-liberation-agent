@@ -10,7 +10,7 @@
 import type { AnimationFact } from '../viewport-entrances.js';
 import { srcsetReferences } from '../srcset.js';
 import { materializableInlineImage } from '../portable-assets.js';
-import { normalizeImageKey, type HashTarget, type RenderedImage, type RenderedSubject, type RenderedTextStyle, type SocialIcon } from './score.js';
+import { normalizeImageKey, type EmbedStandIn, type HashTarget, type RenderedImage, type RenderedSubject, type RenderedTextStyle, type SocialIcon, type VisibleEmbed } from './score.js';
 
 export interface Box { x: number; y: number; width: number; height: number }
 
@@ -93,6 +93,11 @@ export interface MenuButtonFact extends ImageBox {
 	iconOpensNavigation: boolean;
 }
 
+/** A visible `<iframe>`, with the address it states. */
+export interface EmbedFact extends ImageBox { src: string; fixed: boolean }
+/** Something a capture puts where a platform's frame was: its own note or text, a player, a form. */
+export interface EmbedStandInFact extends ImageBox { kind: string; fixed: boolean }
+
 export interface LinkFact { href: string; rendered: boolean; tab?: boolean }
 export interface AnchorFact { id: string; name: string | null }
 
@@ -102,6 +107,8 @@ export interface PageFacts {
 	backgrounds: BackgroundFact[];
 	vectors: VectorFact[];
 	menuButtons: MenuButtonFact[];
+	embeds: EmbedFact[];
+	embedStandIns: EmbedStandInFact[];
 	typography: TypographyFact[];
 	fontFaceRules: FontFaceRuleFact[];
 	fontFaces: FontFaceFact[];
@@ -582,7 +589,26 @@ export function menuButtons( controls: MenuButtonFact[] ): ImageBox[] {
 		.map( ( { x, y, width, height } ) => ( { x: Math.round( x ), y: Math.round( y ), width: Math.round( width ), height: Math.round( height ) } ) );
 }
 
-export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWidestImage: number | null; socialIcons: SocialIcon[]; menuButtons: ImageBox[]; drawnTextChars: number } {
+/** A frame smaller than this either way is a tracker or a helper, not something to look at. */
+const MIN_EMBED_SIDE_PX = 50;
+
+const roundedBox = ( { x, y, width, height }: ImageBox ) => ( { x: Math.round( x ), y: Math.round( y ), width: Math.round( width ), height: Math.round( height ) } );
+
+/**
+ * The frames a visitor sees in the page's flow. A fixed one floats over the
+ * page (a chat bubble) and comes and goes; a tiny one is a tracker.
+ */
+export function visibleEmbeds( embeds: EmbedFact[], location: string ): VisibleEmbed[] {
+	const page = new URL( location );
+	return embeds.filter( embed => ! embed.fixed && embed.width >= MIN_EMBED_SIDE_PX && embed.height >= MIN_EMBED_SIDE_PX ).flatMap( embed => {
+		let url: URL;
+		try { url = new URL( embed.src, page ); } catch { return []; }
+		if ( ! /^https?:$/.test( url.protocol ) ) return [];
+		return [ { ...roundedBox( embed ), ...( url.origin === page.origin ? {} : { host: url.host } ) } ];
+	} );
+}
+
+export function decidePageFacts( facts: PageFacts ): PageDecisions & { embeds: VisibleEmbed[]; embedStandIns: EmbedStandIn[];  layoutWidestImage: number | null; socialIcons: SocialIcon[]; menuButtons: ImageBox[]; drawnTextChars: number } {
 	const images = measuredImages( facts.images, facts.innerHeight, facts.location );
 	const backgrounds = paintedBackgrounds( facts.backgrounds );
 	const vectors = paintedVectors( facts.vectors );
@@ -595,6 +621,8 @@ export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWid
 		layoutWidestImage: widestImage( images, backgrounds, vectors ),
 		socialIcons: socialIcons( facts.vectors, facts.location ),
 		menuButtons: menuButtons( facts.menuButtons ),
+		embeds: visibleEmbeds( facts.embeds, facts.location ),
+		embedStandIns: facts.embedStandIns.filter( standIn => ! standIn.fixed ).map( standIn => ( { ...roundedBox( standIn ), kind: standIn.kind } ) ),
 		images,
 		backgrounds,
 		typography: typographyStyles( facts.typography, facts.fontFaceRules, facts.fontFaces ),
