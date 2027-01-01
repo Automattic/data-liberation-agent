@@ -1,19 +1,97 @@
-import { createServer } from 'node:http';
+import { createServer, type RequestListener } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { chromium } from 'playwright';
 import { describe, expect, it, vi } from 'vitest';
 import { captureWebsite } from './capture.js';
+import { captureScreenshots } from './screenshot/screenshotter.js';
+import { ensureCaptureBrowser } from './browser-kit/ensure-capture-browser.js';
+
+vi.mock( './browser-kit/ensure-capture-browser.js', { spy: true } );
 
 vi.mock( './media-fetch/safe-fetch.js', async () => {
 	const actual = await vi.importActual< typeof import( './media-fetch/safe-fetch.js' ) >( './media-fetch/safe-fetch.js' );
 	return { ...actual,
-		safeFetch: vi.fn( async ( url: string ) => ( { finalUrl: url, status: 200, headers: new Headers(), body: Buffer.alloc( 0 ) } ) ),
+		safeFetch: vi.fn< typeof actual.safeFetch >( async ( url, options ) => new URL( url ).hostname === '127.0.0.1'
+			? actual.safeFetch( url, options ) : { finalUrl: url, status: 200, headers: new Headers(), body: Buffer.alloc( 0 ) } ),
 		assertPublicHttpUrl( raw: string ) {
 			const url = new URL( raw );
 			return url.hostname === '127.0.0.1' ? url : actual.assertPublicHttpUrl( raw );
 		},
 	};
 } );
+
+async function entryFixture( handler: RequestListener, run: ( origin: string, outputDir: string ) => Promise< void > ) {
+	const server = createServer( handler );
+	await new Promise< void >( resolve => server.listen( 0, '127.0.0.1', resolve ) );
+	const origin = `http://127.0.0.1:${ ( server.address() as { port: number } ).port }`;
+	mkdirSync( '.tmp-test', { recursive: true } );
+	const outputDir = mkdtempSync( join( process.cwd(), '.tmp-test', 'entrypoint-redirect-' ) );
+	try {
+		await run( origin, outputDir );
+	} finally {
+		server.closeAllConnections();
+		await new Promise< void >( resolve => server.close( () => resolve() ) );
+		rmSync( outputDir, { recursive: true, force: true } );
+	}
+}
+
+const loginForm = '<form><label>Password <input type="password"></label><button>Sign in</button></form>';
+
+it( 'stops at a redirected password gate before discovery or browser setup', async () => {
+	const requests: string[] = [];
+	vi.mocked( ensureCaptureBrowser ).mockClear();
+	await entryFixture( ( request, response ) => {
+		requests.push( request.url! );
+		if ( request.url === '/' ) return void response.writeHead( 302, { location: '/login' } ).end();
+		response.writeHead( 200, { 'content-type': 'text/html' } ).end( `<main><h1>Sign in</h1>${ loginForm }</main><nav><a href="/other">Other</a></nav>` );
+	}, async ( origin, outputDir ) => {
+		const sourceUrl = `${ origin }/`;
+		const findAdapter = vi.fn();
+		await expect( captureWebsite( { url: sourceUrl, outputDir, trustedOrigins: [ origin ] }, { findAdapter } ) ).rejects.toMatchObject( {
+			code: 'source_login_required', evidence: { sourceUrl, targetUrl: `${ origin }/login` },
+		} );
+		expect( requests ).toEqual( [ '/', '/login' ] );
+		expect( ensureCaptureBrowser ).not.toHaveBeenCalled();
+		expect( findAdapter ).not.toHaveBeenCalled();
+		expect( existsSync( join( outputDir, 'screenshots' ) ) ).toBe( false );
+	} );
+} );
+
+it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'captures a browser redirect target before queued links, even with a small login form in the chrome', async () => {
+	const links = Array.from( { length: 6 }, ( _, index ) => `/page-${ index }` );
+	await entryFixture( ( request, response ) => {
+		if ( request.url === '/' ) return void response.writeHead( 302, { location: '/en/' } ).end();
+		if ( request.url !== '/en/' && ! links.includes( request.url ?? '' ) ) return void response.writeHead( 404 ).end();
+		const menu = links.map( url => `<a href="${ url }">${ url }</a>` ).join( '' );
+		response.writeHead( 200, { 'content-type': 'text/html' } ).end( `<!doctype html><title>${ request.url }</title><header>${ loginForm }</header><main><h1>Public page ${ request.url }</h1><p>Published content.</p>${ request.url === '/en/' ? menu : '' }</main>` );
+	}, async ( origin, outputDir ) => {
+		const captured: string[] = [];
+		const result = await captureScreenshots( {
+			urls: [ `${ origin }/`, ...links.map( link => origin + link ), `${ origin }/en/` ], primaryUrl: `${ origin }/`,
+			outputDir, concurrency: 2, settleMs: 0, learnFluid: false, viewports: [ { id: 'desktop', width: 1440, height: 900 } ],
+			onRouteCaptured: url => { captured.push( new URL( url ).pathname ); },
+		} );
+		expect( result.captured ).toBe( links.length + 1 );
+		expect( captured[0] ).toBe( '/en/' );
+	} );
+}, 90_000 );
+
+it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'does not admit other browser routes when the entry target renders a sign-in screen', async () => {
+	const requests: string[] = [];
+	await entryFixture( ( request, response ) => {
+		requests.push( request.url! );
+		if ( request.url === '/' ) return void response.writeHead( 302, { location: '/login' } ).end();
+		if ( request.url !== '/login' ) return void response.writeHead( 404 ).end();
+		response.writeHead( 200, { 'content-type': 'text/html' } ).end( `<!doctype html><title>Sign in</title><main></main><script>document.querySelector('main').innerHTML = ${ JSON.stringify( loginForm ) }</script>` );
+	}, async ( origin, outputDir ) => {
+		await expect( captureScreenshots( {
+			urls: [ `${ origin }/`, `${ origin }/other` ], primaryUrl: `${ origin }/`,
+			outputDir, concurrency: 2, settleMs: 0, learnFluid: false, viewports: [ { id: 'desktop', width: 1440, height: 900 } ],
+		} ) ).rejects.toMatchObject( { code: 'source_login_required' } );
+		expect( requests ).not.toContain( '/other' );
+	} );
+}, 60_000 );
 
 describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'entrypoint challenge diagnostics (real Chromium)', () => {
 	it.each( [ false, true ] )( 'propagates rejected homepage evidence, challenge=%s', async ( challenge ) => {
@@ -30,7 +108,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'entrypoint challe
 		mkdirSync( '.tmp-test', { recursive: true } );
 		const outputDir = mkdtempSync( join( process.cwd(), '.tmp-test', 'entrypoint-challenge-' ) );
 		try {
-			const error = await captureWebsite( { url, outputDir, learnFluid: false }, {
+			const error = await captureWebsite( { url, outputDir, learnFluid: false, trustedOrigins: [ url ] }, {
 				findAdapter: () => ( { id: 'generic', discover: async () => ( { urls: [], siteMeta: { title: 'Fixture' } } ) } ),
 			} ).catch( ( thrown: unknown ) => thrown );
 			expect( error ).toBeInstanceOf( Error );

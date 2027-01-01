@@ -61,6 +61,8 @@ export interface SafeFetchOpts {
 export interface SafeFetchResult {
   /** Final (post-redirect) URL that produced the body. */
   finalUrl: string;
+  /** A redirect hop set a cookie which this stateless fetch did not carry forward. */
+  redirectSetCookie?: boolean;
   /** HTTP status of the final response. */
   status: number;
   /** Response headers of the final response. */
@@ -102,6 +104,7 @@ export async function safeFetch(rawUrl: string, opts: SafeFetchOpts = {}): Promi
 
   // Hosts only: a redirect target's query can carry tokens.
   const redirectHosts = new Set<string>();
+  let redirectSetCookie = false;
 
   try {
     for (let hop = 0; hop <= maxRedirects; hop++) {
@@ -139,6 +142,7 @@ export async function safeFetch(rawUrl: string, opts: SafeFetchOpts = {}): Promi
       // can't 302 to an internal host.
       if (res.status >= 300 && res.status < 400) {
         const location = header('location');
+        redirectSetCookie ||= header('set-cookie') !== null;
         // Drain the redirect body so the connection can be reused/closed.
         try { await res.body?.cancel(); } catch { /* ignore */ }
         if (!location) {
@@ -173,7 +177,7 @@ export async function safeFetch(rawUrl: string, opts: SafeFetchOpts = {}): Promi
       } catch (error) {
         throw withNetworkCause(error);
       }
-      return { finalUrl: currentUrl, status: res.status, headers: res.headers, body };
+      return { finalUrl: currentUrl, status: res.status, headers: res.headers, body, ...(redirectSetCookie ? { redirectSetCookie } : {}) };
     }
 
     // Unreachable: the loop returns or throws on every path.

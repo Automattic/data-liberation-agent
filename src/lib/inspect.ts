@@ -1,4 +1,5 @@
 import * as cheerio from 'cheerio';
+import { refuseRedirectedLogin } from './access-gate.js';
 import { classifyUrl, isNonDocumentUrl } from './extraction/sitemap.js';
 import { fetchSitemapWithDiagnostics } from './extraction/sitemap.js';
 import { extractNavLinks } from './html-extract/index.js';
@@ -174,6 +175,7 @@ async function inspectSourceInScope(url: string, options: InspectOptions): Promi
   options.log?.('Inspecting entry route');
   const entry = await fetchBounded(url);
   const entryHtml = entry.body.toString('utf8');
+  refuseRedirectedLogin(url, entry, entryHtml);
   const finalUrl = entry.finalUrl;
   const origin = new URL(finalUrl).origin;
   const routes: Route[] = [{ url: finalUrl, type: 'homepage' }];

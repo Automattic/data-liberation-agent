@@ -154,7 +154,7 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 	// Verified clusters' members leave the browser pass for derivation (#784).
 	const deferral = await openTemplateDeferral( config, source, plan, governors, contract );
 	const screenshotResult = await captureScreenshots( {
-		governors, maxTotalBytes: config.maxTotalBytes, urls: plan.urls, routeScope, routeSpellings: plan.spellings, outputDir, primaryUrl: sourceUrl,
+		governors, maxTotalBytes: config.maxTotalBytes, urls: plan.urls, routeScope, routeSpellings: plan.spellings, outputDir, primaryUrl: sourceUrl, entryRedirectedFrom: source.redirectedFrom,
 		runtimePaths: adapter.runtimePaths, sourceTelemetry: adapter.sourceTelemetry,
 		linkedPages: config.linkedPages,
 		...linkedRouteHooks( config, source, plan, governors ),

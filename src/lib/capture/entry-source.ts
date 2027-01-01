@@ -14,6 +14,8 @@ import type { PlatformAdapter } from '../../types.js';
 import { githubPagesRouteScope } from '../../hosts/github-pages.js';
 import { folderEntryRouteScope } from './folder-entry-scope.js';
 import { establishSourceSession, sourceSessionCookieHeader } from '../browser-kit/browser-kit.js';
+import { refuseRedirectedLogin } from '../access-gate.js';
+import { orElse } from '../failure-class.js';
 import { decodeHtml } from '../decode-html.js';
 import { detect, type DetectionResult } from '../detect-platform/index.js';
 import type { DiagnosticCode } from '../diagnostics/codes.js';
@@ -21,6 +23,7 @@ import { safeFetch } from '../media-fetch/safe-fetch.js';
 import { isNavigationTimeout, maxSourceNavigationBudgetMs, SOURCE_NAVIGATION_LIMITS, SOURCE_NAVIGATION_SLOW } from '../source-navigation.js';
 import { THROTTLE_STATUSES, type SourceRequestGovernors } from '../source-request-governor.js';
 import { completeSourceTlsChain } from '../tls-aia.js';
+import { documentRequestUrl } from '../url/route-key.js';
 import { RouteSpellings, routeInScope, validateRouteScope } from '../url/route-scope.js';
 import type { EntrySourceConfig } from './config.js';
 
@@ -30,6 +33,8 @@ export interface EntrySource {
 	/** The entry URL after redirects, normalized to the route scope. */
 	sourceUrl: string;
 	entryHtml: string;
+	/** Original request when the HTTP entry fetch adopted a redirect target. */
+	redirectedFrom?: string;
 	detection: DetectionResult;
 	adapter: PlatformAdapter;
 	routeScope?: SiteRouteScope;
@@ -39,18 +44,17 @@ export interface EntrySource {
 
 export async function resolveEntrySource( config: EntrySourceConfig, dependencies: CaptureDependencies, governors: SourceRequestGovernors ): Promise< EntrySource > {
 	const browser = config.acquisition !== 'http';
-	if ( browser ) await ( await import( '../browser-kit/ensure-capture-browser.js' ) ).ensureCaptureBrowser();
 	const scopeDiagnostics: EntrySource['scopeDiagnostics'] = [];
-	const response = await fetchEntryDocument( await resolveEntryUrl( config.url ), governors, { session: browser, diagnostics: scopeDiagnostics } );
+	const entryUrl = await resolveEntryUrl( config.url );
+	const response = await fetchEntryDocument( entryUrl, governors, { session: browser, diagnostics: scopeDiagnostics } );
+	const redirectedFrom = documentRequestUrl( entryUrl ) !== documentRequestUrl( response.finalUrl ) ? entryUrl : undefined;
 	// The governor already waited out Retry-After; a still-throttled entry would
 	// detect from a throttle page. Other statuses keep their browser capture.
 	if ( THROTTLE_STATUSES.has( response.status ) ) {
 		throw new Error( `entry_document_throttled: Entry document ${ response.finalUrl } is still throttled (HTTP ${ response.status }) after Retry-After` ); // failure-class: operational
 	}
 	let sourceUrl = response.finalUrl;
-	const entryHtml = response.body && response.headers
-		? decodeHtml( new Uint8Array( response.body ), response.headers.get( 'content-type' ) ?? '', { fatal: false } )
-		: '';
+	const entryHtml = entryDocumentHtml( response );
 	const detection = await detect( sourceUrl, { headers: response.headers, html: entryHtml } );
 	process.stderr.write( `[capture] platform detection ${ JSON.stringify( { status: response.status, ...detection } ) }\n` );
 	const adapter = dependencies.findAdapter( detection.platform );
@@ -66,20 +70,19 @@ export async function resolveEntrySource( config: EntrySourceConfig, dependencie
 	}
 	// failure-class: programmer
 	if ( ! browser && ! adapter.acquisition ) throw new UnsupportedCapturePlatformError( `Platform ${ adapter.id } has no HTTP acquisition profile` );
-	return { sourceUrl, entryHtml, detection, adapter, routeScope, scopeDiagnostics };
+	return { sourceUrl, entryHtml, redirectedFrom, detection, adapter, routeScope, scopeDiagnostics };
 }
 
 /**
- * Fetch the entry document. With `session`, the entry URL's own session is
- * harvested first: a tokenized link may set it on a redirect that drops the
- * token, and every later step continues from the redirected URL.
+ * Inspect the HTTP entry before opening Chromium. If it does not prove a
+ * login gate, harvest the original URL's session: a tokenized link may set
+ * it on a redirect that drops the token.
  *
  * The read gets the browser navigation's budget and its single slow-source
  * retry: a slow origin serving a large document still arrives, and a dead one
  * fails after two bounded requests.
  */
 export async function fetchEntryDocument( url: string, governors: SourceRequestGovernors, options: { session: boolean; diagnostics?: EntrySource['scopeDiagnostics'] } ): ReturnType< typeof safeFetch > {
-	if ( options.session ) await establishSourceSession( url, { publicUrlsOnly: true, governors } );
 	const entryFetchOptions = {
 		governors,
 		headersForOrigin: async ( origin: string ) => {
@@ -99,13 +102,35 @@ export async function fetchEntryDocument( url: string, governors: SourceRequestG
 		if ( await completeSourceTlsChain( entryUrl, error ) ) return fetchWithinBudget( entryUrl );
 		throw error; // failure-class: operational
 	} );
-	return fetchEntry( url ).catch( async error => {
+	const fetchWithFallback = () => fetchEntry( url ).catch( async error => {
 		const insecure = httpFallbackUrl( url, error );
 		if ( ! insecure ) throw error; // failure-class: operational
 		// Capture continues from the HTTP address, as if it had been entered.
 		// HTTP that redirects back to the broken HTTPS reports the original failure.
 		return fetchEntry( insecure ).catch( () => { throw error; } ); // failure-class: operational
 	} );
+	const checkLogin = ( response: Awaited< ReturnType< typeof safeFetch > > ) => {
+		refuseRedirectedLogin( url, response, entryDocumentHtml( response ) );
+		return response;
+	};
+	if ( ! options.session ) return checkLogin( await fetchWithFallback() );
+	const inspected = await fetchWithFallback().catch( orElse( undefined ) );
+	if ( inspected ) checkLogin( inspected );
+	await ( await import( '../browser-kit/ensure-capture-browser.js' ) ).ensureCaptureBrowser();
+	await establishSourceSession( url, { publicUrlsOnly: true, governors } );
+	// Harvest can change an apparent gate into public content, especially
+	// when a tokenized entry set a cookie during its redirect.
+	if ( ! inspected || inspected.redirectSetCookie || inspected.status >= 400 ||
+		await sourceSessionCookieHeader( new URL( url ).origin ) || await sourceSessionCookieHeader( new URL( inspected.finalUrl ).origin ) ) {
+		return checkLogin( await fetchWithFallback() );
+	}
+	return inspected;
+}
+
+function entryDocumentHtml( response: Awaited< ReturnType< typeof safeFetch > > ): string {
+	return response.body && response.headers
+		? decodeHtml( response.body, response.headers.get( 'content-type' ) ?? '', { fatal: false } )
+		: '';
 }
 
 /**

@@ -10,6 +10,7 @@
  */
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { SIGN_IN_GATE_FAILURE, SourceLoginRequiredError } from '../access-gate.js';
 import { orElse } from '../failure-class.js';
 import { routeProfileTimeoutDiagnostic } from '../capture-time-budget.js';
 import { boundaryIdentity } from '../source-navigation.js';
@@ -59,6 +60,7 @@ function finishAlias( run: CaptureRun, url: string, target: string ): void {
 	const targetRoute = run.queue.enqueue( target, run.inventory.frontier?.depths.get( url ) ?? 0, 'alias', url );
 	// The alias's reference evidence belongs to the canonical route.
 	if ( targetRoute ) {
+		if ( run.queue.entry === url ) run.queue.entry = targetRoute;
 		if ( referenceRoutes?.has( url ) ) referenceRoutes.add( targetRoute );
 		if ( ! run.documentAliases.notified.has( url ) ) onRouteAlias?.( url, targetRoute );
 	}
@@ -339,6 +341,11 @@ function reportRoute( run: CaptureRun, route: RouteCapture ): void {
 	}
 	if ( entry.dismissed && entry.dismissed.length > 0 ) {
 		sendLog( server, `[overlay] ${ url } dismissed ${ entry.dismissed.length } (${ entry.dismissed.map( ( d ) => d.method ).join( ',' ) })` );
+	}
+	const sourceUrl = run.config.inventory.entryRedirectedFrom ?? run.inventory.entrypoint;
+	if ( sourceUrl && sourceUrl !== url && run.queue.entry === url && failures.some( failure => failure.error === SIGN_IN_GATE_FAILURE ) ) {
+		// failure-class: operational
+		throw new SourceLoginRequiredError( { sourceUrl, targetUrl: url } );
 	}
 	classifyRouteOutcome( run, route );
 	if ( ( entry.html || entry.mobileHtml ) && ! entry.redirectedTo ) {

@@ -39,6 +39,8 @@ export interface SourceAccessConfig {
 export interface RouteInventoryConfig {
 	urls: string[];
 	primaryUrl?: string; // reference for same-origin enforcement
+	/** HTTP request address before the entry fetch adopted its redirect target. */
+	entryRedirectedFrom?: string;
 	/** Platform runtime namespaces on the primary source origin, excluded from route admission. */
 	runtimePaths?: string[];
 	types?: UrlType[];

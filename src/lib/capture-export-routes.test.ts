@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { allocateCaptureRoutes, EntrypointNotCapturedError, type RouteEntry } from './capture-export-routes.js';
-import { SIGN_IN_GATE_FAILURE } from './screenshot/absent-document.js';
+import { SIGN_IN_GATE_FAILURE } from './access-gate.js';
 import { routeTimeoutDiagnostic } from './capture-time-budget.js';
 import { squarespaceAdapter } from '../adapters/squarespace/index.js';
 

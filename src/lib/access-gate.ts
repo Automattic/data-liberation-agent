@@ -1,5 +1,9 @@
+import * as cheerio from 'cheerio';
 import type { Page, Response } from 'playwright';
 import { attributeSourceDocuments } from './browser-kit/source-traffic.js';
+import type { DiagnosticCode } from './diagnostics/codes.js';
+import type { SafeFetchResult } from './media-fetch/safe-fetch.js';
+import { documentRequestUrl } from './url/route-key.js';
 import type { CleanupPolicy } from './source-cleanup.js';
 import { withEvaluateTimeout } from './screenshot/page-helpers.js';
 import { isRouteDrift } from './screenshot/document-integrity.js';
@@ -18,7 +22,84 @@ import { navigateSlowSourceDocument } from './source-navigation.js';
  *
  * The gate is recognized by the source cleanup policy (`CleanupRule.accessGate`),
  * so its identity stays adapter-owned and versioned with the other removals.
+ * An entry that redirects to a standalone sign-in screen is different: it
+ * has no public entry document to copy and cannot be replaced by a shell.
  */
+
+/** Owner-readable outcome for an entry that shows visitors only a sign-in prompt. */
+export const SIGN_IN_GATE_FAILURE = 'This address shows visitors a sign-in page, so its content can\'t be copied. Make it public (publish or share it) and import its public address.';
+
+export const PASSWORD_FIELD = 'input[type="password" i]';
+const SIGN_IN_GATE_MAX_TEXT = 600;
+
+const CONTENT_MEDIA = 'img, picture, video, audio, iframe, canvas, svg, object, embed';
+
+const SITE_CHROME = 'header, footer, nav, [role="banner"], [role="navigation"], [role="contentinfo"]';
+
+/**
+ * A rendered document that is only a sign-in prompt for itself: thin (no
+ * filled content root, little body text) and offering,
+ * outside site chrome, a same-origin link whose query carries this document's
+ * own path as its return target (`/login?returnTo=%2Fartifact%2Fabc`).
+ *
+ * On a redirect destination, a thin page whose main content is a password
+ * form also counts.
+ *
+ * Structural: no sign-in wording or vendor is
+ * matched. A page with real content beside a header "Log in" link that
+ * carries a return parameter has a content root or more text, and its link
+ * sits in chrome, so it is never matched.
+ */
+export function isSignInGateRender( html: string, documentUrl: string, redirected = false ): boolean {
+	const $ = cheerio.load( html );
+	$( 'script, style, noscript, template' ).remove();
+	const bodyText = $( 'body' ).text().replace( /\s+/g, ' ' ).trim();
+	if ( bodyText.length > SIGN_IN_GATE_MAX_TEXT ) return false;
+	// A content root counts only when it holds something: an app can keep an
+	// empty mount (a frame slot, a hidden loader) beside the prompt.
+	const filled = ( _: number, root: Parameters< typeof $ >[ 0 ] ) => Boolean( $( root ).text().trim() ) || $( root ).find( CONTENT_MEDIA ).length > 0;
+	const roots = $( 'main, [role="main"], article' ).filter( filled ).toArray();
+	if ( redirected && $( 'form' ).toArray().some( form => {
+		if ( $( form ).closest( `${ SITE_CHROME }, [hidden], [aria-hidden="true"], dialog:not([open])` ).length ) return false;
+		if ( ! $( form ).find( PASSWORD_FIELD ).length ) return false;
+		// A form in the main landmark can be the entire login screen. A
+		// separate content root or authored content alongside it is not a gate.
+		return roots.every( root => $( root ).find( form ).length &&
+			! $( root ).find( `p, ${ CONTENT_MEDIA }` ).toArray().some( element => ! $( element ).closest( 'form' ).length ) );
+	} ) ) return true;
+	if ( roots.length ) return false;
+	const self = new URL( documentUrl );
+	const ownPath = ( url: URL ) => url.origin === self.origin && url.pathname.replace( /\/$/, '' ) === self.pathname.replace( /\/$/, '' );
+	return $( 'a[href]' ).toArray().some( ( element ) => {
+		if ( $( element ).closest( SITE_CHROME ).length ) return false;
+		let link: URL;
+		try { link = new URL( $( element ).attr( 'href' ) ?? '', self ); } catch { return false; }
+		if ( link.origin !== self.origin || ownPath( link ) ) return false;
+		return [ ...link.searchParams.values() ].some( ( value ) => {
+			// Only a path or an absolute URL names a return target; a bare token does not.
+			if ( ! value.startsWith( '/' ) && ! /^https?:\/\//i.test( value ) ) return false;
+			try { return ownPath( new URL( value, self ) ); } catch { return false; }
+		} );
+	} );
+}
+
+export class SourceLoginRequiredError extends Error {
+	readonly code = 'source_login_required' satisfies DiagnosticCode;
+
+	constructor( readonly evidence: { sourceUrl: string; targetUrl: string } ) {
+		super( SIGN_IN_GATE_FAILURE );
+	}
+}
+
+/** Refuse only a confirmed HTTP redirect to a sign-in document. */
+export function refuseRedirectedLogin( sourceUrl: string, response: SafeFetchResult, html: string ): void {
+	if ( response.redirectSetCookie || ! html || response.status < 200 || response.status >= 300 ||
+		! /^(?:text\/html|application\/xhtml\+xml)(?:\s*;|$)/i.test( response.headers.get( 'content-type' ) ?? '' ) ||
+		documentRequestUrl( sourceUrl ) === documentRequestUrl( response.finalUrl ) ||
+		! isSignInGateRender( html, response.finalUrl, true ) ) return;
+	// failure-class: operational
+	throw new SourceLoginRequiredError( { sourceUrl, targetUrl: response.finalUrl } );
+}
 
 export interface AccessGateEvidence {
 	/** The cleanup rule whose removal identified the gate. */

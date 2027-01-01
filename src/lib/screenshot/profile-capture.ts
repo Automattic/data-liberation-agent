@@ -236,7 +236,8 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 	const { viewport, contextOptions, identity } = state;
 	const routeDevice = route.device.decision;
 	const routeDeadlineMs = run.lifecycle.deadlineMs;
-	const linked = ! isSourceCaptureUrl( url, primaryUrl ?? urls[ 0 ] );
+	const entryTarget = url === run.queue.entry && ( url !== run.inventory.entrypoint || Boolean( run.config.inventory.entryRedirectedFrom ) );
+	const linked = ! entryTarget && ! isSourceCaptureUrl( url, primaryUrl ?? urls[ 0 ] );
 	const { phoneProfile } = run.profiles;
 	const { evidence, artifacts } = run;
 	return {
@@ -255,6 +256,7 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 		onPlayerSwaps: swaps => { state.playerSwaps = swaps; },
 		requireNonEmptyDocument: linked,
 		refuseSignInGate: ! linked,
+		entryRedirectTarget: entryTarget,
 		absentDocument: linked ? absentDocumentProbe( run, url, attempt ) : undefined,
 		routeDeadlineMs,
 		routeRemainingMs: () => routeDeadlineMs ? Math.max( 1, routeDeadlineMs - ( Date.now() - startedAt ) ) : 600_000,
@@ -331,7 +333,7 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 		restoreRuntimeEmoji: pageConfig.restoreRuntimeEmoji,
 		observeSource: pageConfig.observeSource,
 		deferSourceObservation: pageConfig.deferSourceObservation,
-		...( url === urls[ 0 ] && viewport.id === 'desktop' ? { publishRenderedLinks: run.entryLinks.publish } : {} ),
+		...( ! entryTarget && url === run.queue.entry && viewport.id === 'desktop' ? { publishRenderedLinks: run.entryLinks.publish } : {} ),
 		...( pageConfig.canonicalizeHtml ? { canonicalizeHtml: pageConfig.canonicalizeHtml } : {} ),
 		...( pageConfig.probeExclusions ? { probeExclusions: pageConfig.probeExclusions } : {} ),
 	};

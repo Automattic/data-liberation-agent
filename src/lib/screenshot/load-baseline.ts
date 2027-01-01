@@ -12,7 +12,7 @@ import { externalNavigationMessage, navigateSourceDocument, reuseSourceDocument,
 import { resolveDocumentReferences } from '../document-resource-base.js';
 import { applyCaptureRemovals } from './apply-removals.js';
 import { accessGateRemoval, cleanupPolicyForResponse, applySourceCleanup, readSourceCleanup, cleanupPolicy, type CleanupPolicy } from '../source-cleanup.js';
-import { ACCESS_GATE_SETTLE_MS, awaitAccessGateOrContent, openAccessGateShell, placeAccessGatePlaceholder, routeKeptContent, type AccessGateEvidence } from '../access-gate.js';
+import { ACCESS_GATE_SETTLE_MS, awaitAccessGateOrContent, openAccessGateShell, placeAccessGatePlaceholder, routeKeptContent, isSignInGateRender, SIGN_IN_GATE_FAILURE, type AccessGateEvidence } from '../access-gate.js';
 import { navigationDocumentUrl, serverRedirectTarget } from './document-integrity.js';
 import { waitForHiddenEmbeds } from './embed-readiness.js';
 import { nonHtmlDocumentError } from './absent-document.js';
@@ -54,6 +54,7 @@ export interface SourceLoad {
 }
 
 interface SourceLoadInput {
+	entryRedirectTarget?: boolean;
 	page: Page;
 	url: string;
 	viewport: Viewport;
@@ -404,6 +405,18 @@ async function loadSource( args: SourceLoadInput, onConsentResize?: () => void )
 	};
 	const gated = await placeAccessGate( true );
 	if ( ! gated ) return undefined;
+	// Read a redirected entry before overlay dismissal can remove its form.
+	if ( args.entryRedirectTarget && viewport.id === 'desktop' && gated === 'none' ) {
+		try {
+			const html = await withEvaluateTimeout( page.content(), evaluateTimeoutMs );
+			if ( isSignInGateRender( html, navigationUrl, true ) ) {
+				fail( 'content', SIGN_IN_GATE_FAILURE );
+				return undefined;
+			}
+		} catch ( error ) {
+			return stoppedResponding( error, 'entry sign-in gate' );
+		}
+	}
 	// Preserve one-way scroll-driven classes before overlays, probes or lazy-load scroll.
 	await withEvaluateTimeout( markInitialScrollClasses( page ), evaluateTimeoutMs );
 	// Dismiss takeover modals / consent banners BEFORE lazy-load (a modal's

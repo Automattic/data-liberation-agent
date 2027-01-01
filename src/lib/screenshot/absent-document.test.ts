@@ -1,9 +1,9 @@
+import { isSignInGateRender } from '../access-gate.js';
 import { describe, it, expect } from 'vitest';
 import {
 	isAbsentDocumentError,
 	isAbsentDocumentRender,
 	isEmptyDocumentRender,
-	isSignInGateRender,
 	isHtmlFragment,
 	nonHtmlDocumentError,
 } from './absent-document.js';
