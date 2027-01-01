@@ -52,6 +52,9 @@ export interface HttpAcquisitionOptions {
 	 */
 	governors?: SourceRequestGovernors;
 	onProgress?: ( completed: number, total: number, document: AcquiredHttpDocument ) => void;
+	/** Optional admission and ordered consumption of concurrency-sized batches. */
+	skipDocument?: ( url: string ) => string | undefined;
+	onDocumentBatch?: ( documents: readonly AcquiredHttpDocument[] ) => Promise< void >;
 }
 
 const digest = ( value: string | Buffer ) => createHash( 'sha256' ).update( value ).digest( 'hex' );
@@ -78,9 +81,15 @@ export async function acquireHttpDocuments( options: HttpAcquisitionOptions, dep
 	const signal = options.deadline === undefined ? undefined : options.deadline <= Date.now()
 		? AbortSignal.abort( new DOMException( 'Capture window exhausted', 'TimeoutError' ) )
 		: AbortSignal.timeout( options.deadline - Date.now() );
-	const documents = await mapPool( tasks, concurrency, async ( { url, variant } ) => {
+	const acquire = async ( { url, variant }: typeof tasks[ number ] ): Promise< AcquiredHttpDocument > => {
 		const routeStarted = performance.now();
 		const document: AcquiredHttpDocument = { url, variant: variant.id, status: 'failed', attempts: 0, durationMs: 0 };
+		const skip = options.skipDocument?.( url );
+		if ( skip ) {
+			document.error = skip;
+			options.onProgress?.( ++completed, tasks.length, document );
+			return document;
+		}
 		try {
 			let response;
 			// Throttle responses (429/503) are retried by the origin's governor; a
@@ -140,7 +149,17 @@ export async function acquireHttpDocuments( options: HttpAcquisitionOptions, dep
 		document.durationMs = performance.now() - routeStarted;
 		options.onProgress?.( ++completed, tasks.length, document );
 		return document;
-	} );
+	};
+	const consumeBatches = async ( onBatch: NonNullable< HttpAcquisitionOptions['onDocumentBatch'] > ) => {
+		const documents: AcquiredHttpDocument[] = [];
+		for ( let offset = 0; offset < tasks.length; offset += concurrency ) {
+			const batch = await mapPool( tasks.slice( offset, offset + concurrency ), concurrency, acquire );
+			await onBatch( batch );
+			documents.push( ...batch );
+		}
+		return documents;
+	};
+	const documents = options.onDocumentBatch ? await consumeBatches( options.onDocumentBatch ) : await mapPool( tasks, concurrency, acquire );
 	let resources: { manifestPath: string; captured: number; failures: number } | undefined;
 	if ( options.collectAssets ) {
 		const { CapturedResourceStore, resourceRequestHeaders } = await import( './screenshot/resource-capture.js' );
