@@ -28,6 +28,7 @@ import { recoverLoadingRegions } from './loading-region-recovery.js';
 import * as cheerio from 'cheerio';
 import type { WebsiteInventory } from './website-inventory.js';
 import { renderRoutePages, projectPortableWebsite } from './capture-export-render.js';
+import { dropRepeatedRules } from './repeated-rules.js';
 import { materializeSharedStylesheets } from './shared-stylesheets.js';
 import { allocateCaptureRoutes, type RouteDiagnostic } from './capture-export-routes.js';
 import { renderSourceData, type SourceDataScript } from './source-data.js';
@@ -617,6 +618,7 @@ function buildExportCapture(
 		// Canonicalizing a restored fallback names the replacement again: settle it the same way.
 		writeFileSync( entry.htmlPath, settleFallbackSources( entry, options.canonicalizeHtml( readFileSync( entry.htmlPath, 'utf8' ) ) ) );
 	}
+	dropRepeatedRules( retainedEntries.map( entry => entry.htmlPath ) );
 	const stylesheetStage = materializeSharedStylesheets( {
 		entries: retainedEntries, websiteDir, sourceUrl: options.sourceUrl,
 		mediaReplacements, resourceReplacements, rejectedReplacementKeys,
