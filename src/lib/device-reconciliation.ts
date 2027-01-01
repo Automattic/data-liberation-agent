@@ -223,7 +223,6 @@ function reconcileDevices( documents: Record<string, string>, selection: DeviceD
 	const reconciled = new Set<string>();
 	const sharedSegments = new Map<string, Map<string, string>>();
 	const devices: DeviceReconciliationEvidence['devices'] = {};
-	const apart = new Set<string>();
 	for ( const key of selection.documents ) {
 		if ( key === selection.defaultDocument || ! documents[ key ] ) continue;
 		if ( separate.has( key ) ) {
@@ -314,7 +313,6 @@ function reconcileDevices( documents: Record<string, string>, selection: DeviceD
 			insertIndexed( merged, mergedNodes, landing( marker.section ), 'prepend', device.html( copy ), sections );
 		}
 		reconciled.add( key );
-		pair.keptApart?.forEach( id => apart.add( id ) );
 		devices[ key ] = { outcome: 'collapsed-identity-subset', matchedNodes: pair.matchedNodes, desktopOnlyElements: pair.desktopOnlyElements, mobileOnlyElements: pair.mobileOnlyElements, projectedElements: pair.projectedElements, divergedComponents: pair.divergedComponents, ...( pair.unpairedElements ? { unpairedElements: pair.unpairedElements } : {} ) };
 		// Variant clones inherit source markers; only their default-side copies
 		// may update the shared tree. New islands are inserted at their pair's
@@ -395,7 +393,7 @@ function reconcileDevices( documents: Record<string, string>, selection: DeviceD
 		// Merging the component around it replaced this one, with its copies.
 		if ( ! context.body.has( node ) ) continue;
 		// A header or footer has to take the same shape on every route. An image does.
-		if ( apart.has( id ) || context.island.has( node ) || ( node.tagName !== 'img' && context.chrome.has( node ) ) ) continue;
+		if ( context.island.has( node ) || ( node.tagName !== 'img' && context.chrome.has( node ) ) ) continue;
 		const copies = new Map( [ ...reconciled ].flatMap( key => {
 			const copy = indexedNodes( merged, mergedIds, copyId( id, key ) ).filter( ( _i, other ) => other !== node && other.parent === node.parent && other.attribs[ ONLY ] === key );
 			return copy.length === 1 ? [ [ key, copy ] as const ] : [];
@@ -446,7 +444,7 @@ function reconcileDevices( documents: Record<string, string>, selection: DeviceD
 	}
 	for ( const node of merged( `[${ HIDE }][id]` ).toArray() ) {
 		const component = merged( node ), id = node.attribs.id!, hidden = ( node.attribs[ HIDE ] ?? '' ).split( ' ' );
-		if ( apart.has( id ) || context.island.has( node ) || context.chrome.has( node ) ||
+		if ( context.island.has( node ) || context.chrome.has( node ) ||
 			( ! context.body.has( node ) && component.closest( `[${ ONLY }],header,footer` ).length ) ) continue;
 		const copies = hidden.map( key => indexedNodes( merged, mergedIds, copyId( id, key ) ).filter( ( _i, other ) => other.attribs[ ONLY ] === key ) );
 		if ( copies.some( copy => copy.length !== 1 || copy.parent().get( 0 ) === component.parent().get( 0 ) ) ) continue;
