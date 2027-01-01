@@ -10,10 +10,11 @@ import { withParsedDocuments } from './parsed-documents.js';
 const { options, platform, dir } = workerData as { options: Omit<RouteCollectionOptions, 'resolveDocumentSelection'>; platform: string; dir: string };
 const { entries, context } = browserRouteCollectionContext( { ...options, resolveDocumentSelection: findAdapter( platform )?.liberation?.documentSelection } );
 parentPort!.on( 'message', ( { url, ordinal }: { url: string; ordinal: number } ) => {
+	const startedAt = Date.now();
 	const route = withParsedDocuments( () => tryCollectCapturedRoute( url, entries[ url ], context, html => {
 		const path = join( dir, `${ ordinal }.html` );
 		writeFileSync( path, html );
 		return path;
 	} ) );
-	parentPort!.postMessage( { url, route } );
+	parentPort!.postMessage( { url, route, ms: Date.now() - startedAt } );
 } );

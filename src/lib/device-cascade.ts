@@ -1,8 +1,9 @@
 import type * as cheerio from 'cheerio';
-import type { Element } from 'domhandler';
+import type { AnyNode, Element } from 'domhandler';
 import type { Rule } from 'postcss';
 import selectorParser from 'postcss-selector-parser';
 import { parseCss, parseSelectorList } from './css-scope.js';
+import { deviceSelector, elementShape, type ElementShape } from './device-selector.js';
 import type { LinkedStylesheetReader } from './responsive-stylesheets.js';
 import { inlineDeclarations } from './viewport-correspondence.js';
 
@@ -14,13 +15,16 @@ import { inlineDeclarations } from './viewport-correspondence.js';
  * reads the element's tag, id, attributes, ancestors or siblings may not. This
  * module compares, for one device, the rules that reach each element in the
  * device's own document and in the merged tree, and says which declarations
- * must be restated inline, or that the two cannot be made equal.
+ * must be restated inline, or that the two cannot be made equal. Match only
+ * the compared elements, but in their full tree context. Each source owns
+ * its compiled rules and can reuse element matches until its tree changes.
  */
 
 interface Declared { property: string; value: string; important: boolean }
 interface StyleRule {
 	/** What a parsed tree can match; undefined when it cannot tell. */
 	selector: string | undefined;
+	matcher: ReturnType< typeof deviceSelector >;
 	/** Reads more than the classes of the element itself. */
 	sensitive: boolean;
 	/** Pseudo-element and dynamic state the declarations wait for. */
@@ -34,6 +38,18 @@ interface StyleRule {
 	names: string[];
 }
 export type DeviceStyles = StyleRule[];
+
+interface SourceMatches {
+	queries: Map< StyleRule, WeakMap< Element, boolean > >;
+	legacyQueries: Map< StyleRule, Set< AnyNode > >;
+	tests: Map< StyleRule, WeakMap< Element, boolean > >;
+}
+const sourceMatches = new WeakMap< cheerio.CheerioAPI, SourceMatches >();
+
+/** Only source trees are reused. Call after initial pruning or after a lasting edit. */
+export function resetDeviceMatches( $: cheerio.CheerioAPI ): void {
+	sourceMatches.set( $, { queries: new Map(), legacyQueries: new Map(), tests: new Map() } );
+}
 
 /** States css-select cannot see; they are compared by name instead. */
 const DYNAMIC = /^:(?:hover|focus|active|visited|focus-within|focus-visible|target|link|any-link|autofill|fullscreen|placeholder-shown|user-invalid|user-valid|invalid|valid|in-range|out-of-range|modal|popover-open|open|playing|paused|defined|active-view-transition(?:-type)?|-[\w-]+)$/i;
@@ -71,7 +87,7 @@ export function deviceStyles( $: cheerio.CheerioAPI, read: LinkedStylesheetReade
 				selector.walk( node => { if ( node.type === 'class' || node.type === 'id' || ( node.type === 'attribute' && [ 'class', 'id' ].includes( node.attribute ) ) ) names.push( node.value ?? '' ); } );
 				const rank = specificity( selector );
 				const cleaned = nested || ! rank ? undefined : cleanSelector( selector );
-				rules.push( { selector: cleaned?.selector, sensitive: cleaned?.sensitive ?? true, state: cleaned?.state ?? '', conditional, declarations, precedence: rank ?? [], order: rules.length, text: selector.toString(), names } );
+				rules.push( { selector: cleaned?.selector, matcher: deviceSelector( cleaned?.selector ), sensitive: cleaned?.sensitive ?? true, state: cleaned?.state ?? '', conditional, declarations, precedence: rank ?? [], order: rules.length, text: selector.toString(), names } );
 			}
 		} );
 	}
@@ -154,6 +170,53 @@ const defaultDisplay = ( { tagName }: Element ): string => tagName === 'span' ||
 const outranks = ( left: StyleRule, leftImportant: boolean, right: StyleRule, rightImportant: boolean ): boolean =>
 	leftImportant !== rightImportant ? leftImportant : ( compareSpecificity( left.precedence, right.precedence ) || left.order - right.order ) > 0;
 
+/** The old .is() and whole-document queries use different scope contexts. */
+function matchesElement( cache: Map< StyleRule, WeakMap< Element, boolean > > | undefined, rule: StyleRule, shape: ElementShape, test: () => boolean ): boolean {
+	if ( ! cache ) return test();
+	let matches = cache.get( rule );
+	if ( ! matches ) cache.set( rule, matches = new WeakMap() );
+	let value = matches.get( shape.node );
+	if ( value === undefined ) { value = test(); matches.set( shape.node, value ); }
+	return value;
+}
+
+function elementTest( $: cheerio.CheerioAPI, rule: StyleRule, shape: ElementShape ): boolean | undefined {
+	const matcher = rule.matcher( $, false );
+	if ( 'unreadable' in matcher ) return undefined;
+	return matchesElement( sourceMatches.get( $ )?.tests, rule, shape, () => 'legacy' in matcher
+		? $( shape.node ).is( rule.selector! )
+		: matcher.requires( shape ) && matcher.test( shape, $._root ) );
+}
+
+/** Test only the compared elements, still attached to their document so ancestors and siblings count. */
+function documentTests( $: cheerio.CheerioAPI, index: Map< Element, number > ) {
+	const root = $._root, cache = sourceMatches.get( $ );
+	const shapes = [ ...index ].flatMap( ( [ node, position ] ) => {
+		// A freshly parsed replacement need not have been inserted, e.g. if the
+		// placeholder was in a context the HTML parser discarded.
+		let ancestor: AnyNode | null = node;
+		while ( ancestor && ancestor !== root ) ancestor = ancestor.parent;
+		return ancestor === root ? [ { shape: elementShape( node ), position } ] : [];
+	} );
+	return ( rule: StyleRule ): number[] | undefined => {
+		const matcher = rule.matcher( $, true );
+		if ( 'unreadable' in matcher ) return undefined;
+		if ( 'legacy' in matcher ) {
+			let found = cache?.legacyQueries.get( rule );
+			if ( ! found ) {
+				found = new Set( $( rule.selector! ).toArray() );
+				cache?.legacyQueries.set( rule, found );
+			}
+			const positions: number[] = [];
+			for ( const [ node, position ] of index ) if ( found.has( node ) ) positions.push( position );
+			return positions;
+		}
+		const found: number[] = [];
+		for ( const { shape, position } of shapes ) if ( matcher.requires( shape ) && matchesElement( cache?.queries, rule, shape, () => matcher.test( shape, root ) ) ) found.push( position );
+		return found;
+	};
+}
+
 export interface ComparedElement {
 	/** The element in the device's own document; undefined for a wrapper the device does not have. */
 	own: Element | undefined;
@@ -176,24 +239,22 @@ export function restoredCascade( styles: DeviceStyles, own: cheerio.CheerioAPI, 
 	const lost = elements.map( (): StyleRule[] => [] ), gained = elements.map( (): StyleRule[] => [] ), kept = elements.map( (): StyleRule[] => [] );
 	const ownIndex = new Map( elements.flatMap( ( { own: node }, index ) => node ? [ [ node, index ] as const ] : [] ) );
 	const mergedIndex = new Map( elements.map( ( { merged: node }, index ) => [ node, index ] ) );
-	// Selected in the whole document: a search below the component would miss
-	// every rule that names an ancestor outside it.
-	const matches = ( $: cheerio.CheerioAPI, selector: string, index: Map< Element, number > ) => new Set( $( selector ).toArray().flatMap( node => index.get( node as Element ) ?? [] ) );
+	const ownTests = documentTests( own, ownIndex ), mergedTests = documentTests( merged, mergedIndex );
 	for ( const rule of styles ) {
 		if ( ! rule.sensitive ) continue;
-		if ( rule.selector === undefined ) {
+		let before, after;
+		try {
+			before = ownTests( rule );
+			if ( before ) after = mergedTests( rule );
+		} catch { /* Unreadable here: below. */ }
+		if ( ! before || ! after ) {
 			if ( rule.names.some( name => names.has( name ) ) ) return `cannot match ${ rule.text }`;
 			continue;
 		}
-		let before, after;
-		try {
-			before = matches( own, rule.selector, ownIndex );
-			after = matches( merged, rule.selector, mergedIndex );
-		} catch {
-			if ( ! rule.names.some( name => names.has( name ) ) ) continue;
-			return `cannot match ${ rule.text }`;
-		}
-		for ( const index of new Set( [ ...before, ...after ] ) ) ( before.has( index ) ? after.has( index ) ? kept : lost : gained )[ index ]!.push( rule );
+		if ( ! before.length && ! after.length ) continue;
+		const keptPositions = new Set( after );
+		for ( const index of before ) ( keptPositions.delete( index ) ? kept : lost )[ index ]!.push( rule );
+		for ( const index of keptPositions ) gained[ index ]!.push( rule );
 	}
 	const restored = new Map< number, string >();
 	for ( const [ index, element ] of elements.entries() ) {
@@ -208,7 +269,8 @@ export function restoredCascade( styles: DeviceStyles, own: cheerio.CheerioAPI, 
 		const inline = inlineOf( element.style );
 		// Rules that read only the element's classes reach it on both sides, and
 		// can outrank what it loses or gains.
-		for ( const rule of styles ) if ( ! rule.sensitive && merged( element.merged ).is( rule.selector! ) ) kept[ index ]!.push( rule );
+		const shape = elementShape( element.merged );
+		for ( const rule of styles ) if ( ! rule.sensitive && ( elementTest( merged, rule, shape ) ?? merged( element.merged ).is( rule.selector! ) ) ) kept[ index ]!.push( rule );
 		const beaten = ( rule: StyleRule, { property, important }: Declared ): boolean =>
 			inline.some( other => covers( other.property, property ) && ( other.important || ! important ) ) ||
 			kept[ index ]!.some( other => ! other.conditional && other.state === rule.state && other.declarations.some( declared => covers( declared.property, property ) && outranks( other, declared.important, rule, important ) ) );
@@ -240,13 +302,14 @@ export function restoredCascade( styles: DeviceStyles, own: cheerio.CheerioAPI, 
 export function cascadedValue( styles: DeviceStyles, $: cheerio.CheerioAPI, element: Element, property: string ): string | null | undefined {
 	const inline = inlineOf( element.attribs.style ?? '' ).filter( declared => touches( declared.property, property ) );
 	if ( inline.length ) return inline.length === 1 && inline[ 0 ]!.property === property ? inline[ 0 ]!.value : null;
+	const shape = elementShape( element );
 	const names = [ element.attribs.id ?? '', ...( element.attribs.class ?? '' ).split( /\s+/ ) ].filter( Boolean );
 	let winner: { rule: StyleRule; declared: Declared } | undefined;
 	for ( const rule of styles ) {
 		const declared = rule.declarations.filter( other => touches( other.property, property ) );
 		if ( ! declared.length || rule.state ) continue;
 		let matched: boolean | undefined;
-		try { matched = rule.selector === undefined ? undefined : $( element ).is( rule.selector ); } catch { /* Unreadable here: below. */ }
+		try { matched = rule.selector === undefined ? undefined : elementTest( $, rule, shape ); } catch { /* Unreadable here: below. */ }
 		// An unreadable rule that names nothing of the element cannot single it out.
 		if ( matched === undefined ) matched = rule.names.some( name => names.includes( name ) ) ? undefined : false;
 		if ( matched === false ) continue;

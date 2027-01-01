@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import * as cheerio from 'cheerio';
 import type { Element } from 'domhandler';
-import { cascadedValue, restoredCascade } from './device-cascade.js';
+import { cascadedValue, resetDeviceMatches, restoredCascade } from './device-cascade.js';
 import type { DeviceSources } from './device-copy-merge.js';
 import { isElementNode } from './html-nodes.js';
 import { boxTreePath, NODE_ID_ATTRIBUTE, type BoxTree } from './screenshot/box-tree.js';
@@ -111,11 +111,15 @@ export function placeMovedComponent( base: cheerio.CheerioAPI, id: string, key: 
 	result.set( landing, `grid-template-rows:min-content ${ rows }` );
 	result.set( home, `padding-bottom:${ +( px( room.used_styles[ 'padding-bottom' ] ) + kept ).toFixed( 3 ) }px` );
 	// Every rule the component and its neighbours met before, they still meet.
-	theirs.attribs[ 'data-moved' ] = ''; target.attribs[ 'data-landing' ] = '';
 	const region = [ before, after ], all = region.flatMap( node => [ node, ...$( node ).find( '*' ).toArray() ] ) as Element[];
+	const markers = [ 'data-moved', 'data-landing', 'data-order' ];
+	const changesSource = ! all.includes( theirs ) || ! all.includes( target ) ||
+		all.some( node => markers.some( name => node.attribs[ name ] !== undefined ) );
+	theirs.attribs[ 'data-moved' ] = ''; target.attribs[ 'data-landing' ] = '';
 	all.forEach( ( node, index ) => { node.attribs[ 'data-order' ] = String( index ); } );
 	const view = cheerio.load( $.html() );
-	for ( const node of all ) for ( const name of [ 'data-moved', 'data-landing', 'data-order' ] ) delete node.attribs[ name ];
+	for ( const node of all ) for ( const name of markers ) delete node.attribs[ name ];
+	if ( changesSource ) resetDeviceMatches( $ );
 	view( '[data-landing]' ).prepend( view( '[data-moved]' ) );
 	const copies = new Map( view( '[data-order]' ).toArray().map( node => [ node.attribs[ 'data-order' ], node ] ) );
 	const compared = all.map( ( node, index ) => ( { own: node, merged: copies.get( String( index ) )!, style: node.attribs.style ?? '' } ) );

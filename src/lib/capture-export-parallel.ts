@@ -48,9 +48,10 @@ export async function precollectCapturedRoutes( options: ExportCaptureOptions ):
 	if ( options.resolveDocumentSelection && options.resolveDocumentSelection !== selection ) return undefined;
 	const manifestPath = join( options.outputDir, 'screenshots', 'manifest.json' );
 	if ( ! existsSync( manifestPath ) ) return undefined;
-	const urls = Object.entries( ( JSON.parse( readFileSync( manifestPath, 'utf8' ) ) as ScreenshotManifest ).entries ).filter( ( [ , entry ] ) => entry.html ).map( ( [ url ] ) => url );
-	if ( urls.length < MIN_PARALLEL_ROUTES ) return undefined;
-	const workers = Math.min( urls.length, MAX_WORKERS, availableParallelism() - 1, Math.floor( runtimeMemoryLimit() / 4 / WORKER_MEMORY_BYTES ) );
+	const entries = Object.entries( ( JSON.parse( readFileSync( manifestPath, 'utf8' ) ) as ScreenshotManifest ).entries );
+	const pending = entries.flatMap( ( [ url, entry ], ordinal ) => entry.html ? [ { url, ordinal } ] : [] );
+	if ( pending.length < MIN_PARALLEL_ROUTES ) return undefined;
+	const workers = Math.min( pending.length, MAX_WORKERS, availableParallelism() - 1, Math.floor( runtimeMemoryLimit() / 4 / WORKER_MEMORY_BYTES ) );
 	if ( workers < 2 ) return undefined;
 	const script = routeWorkerScript( import.meta.url, import.meta.filename );
 	if ( ! script ) return undefined;
@@ -82,12 +83,17 @@ export async function precollectCapturedRoutes( options: ExportCaptureOptions ):
 		}
 		let inFlight: number | undefined;
 		const send = () => {
-			const ordinal = orphaned.shift() ?? ( next < urls.length ? next++ : undefined );
-			inFlight = ordinal;
-			if ( ordinal === undefined ) { void worker.terminate(); return; }
-			worker.postMessage( { url: urls[ ordinal ], ordinal } );
+			const index = orphaned.shift() ?? ( next < pending.length ? next++ : undefined );
+			inFlight = index;
+			if ( index === undefined ) { void worker.terminate(); return; }
+			worker.postMessage( { url: pending[ index ]!.url, ordinal: index } );
 		};
-		worker.on( 'message', ( { url, route }: { url: string; route: CollectedRoute | FailedRouteCollection } ) => { routes.set( url, route ); send(); } );
+		worker.on( 'message', ( { url, route, ms }: { url: string; route: CollectedRoute | FailedRouteCollection; ms: number } ) => {
+			const { ordinal } = pending[ inFlight! ]!;
+			process.stderr.write( `[export] route ${ ordinal + 1 }/${ entries.length } ${ ms }ms ${ url }\n` );
+			routes.set( url, route );
+			send();
+		} );
 		// A worker that dies hands its in-flight route to a surviving worker once
 		// (a route that kills two workers is left to the export's inline collection).
 		worker.on( 'error', ( error: Error ) => {
@@ -104,6 +110,6 @@ export async function precollectCapturedRoutes( options: ExportCaptureOptions ):
 		release();
 		throw error; // failure-class: programmer
 	}
-	process.stderr.write( `[timing] route-collection ${ Date.now() - startedAt }ms (${ routes.size } of ${ urls.length } routes, ${ workers } workers)\n` );
+	process.stderr.write( `[timing] route-collection ${ Date.now() - startedAt }ms (${ routes.size } of ${ pending.length } routes, ${ workers } workers)\n` );
 	return { routes, release };
 }
