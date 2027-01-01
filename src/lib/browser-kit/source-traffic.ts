@@ -1,5 +1,5 @@
 import type { APIResponse, BrowserContext, Page, Request, Route } from 'playwright';
-import { checkSourceResponse, sourceDocumentRefusal } from './source-document-address.js';
+import { checkSourceResponse } from './source-document-address.js';
 import { isSourceTransportThrottle } from '../source-request-governor.js';
 import type { SourceRequestAttribution, SourceReplayOutcome, SourceRequestCategory, SourceRequestGovernors } from '../source-request-governor.js';
 import { platformNavigationHeaders } from '../../platform/registry.js';
@@ -133,23 +133,17 @@ export async function governSourceContext(context: BrowserContext, governors: So
   context.on('response', response => {
     const entry = nativeRequests.get(response.request());
     if (!entry) return;
-    const observe = () => {
-      entry.status = response.status();
-      if (entry.status === 429 || entry.status === 503) {
-        entry.throttled = true;
-        recordInterruptedLoad(response.request());
-        entry.governor.observeBrowserOutcome(entry.status, response.headers()['retry-after'], undefined, entry.routeUrl, entry.refusalAdmission, entry.category, entry.attribution);
-      } else entry.governor.observeSourceResponse(entry.status, entry.category);
-    };
-    const check = sourceDocumentRefusal(response);
-    if (check) entry.responseChecked = check.then(refusal => { if (!refusal) observe(); return refusal; });
-    else observe();
+    entry.status = response.status();
+    if (entry.status === 429 || entry.status === 503) {
+      entry.throttled = true;
+      recordInterruptedLoad(response.request());
+      entry.governor.observeBrowserOutcome(entry.status, response.headers()['retry-after'], undefined, entry.routeUrl, entry.refusalAdmission, entry.category, entry.attribution);
+    } else entry.governor.observeSourceResponse(entry.status, entry.category);
   });
-  const finish = async (request: Request, failed: boolean) => {
+  const finish = (request: Request, failed: boolean) => {
     const entry = nativeRequests.get(request);
     if (!entry) return;
     nativeRequests.delete(request);
-    if (entry.responseChecked && await entry.responseChecked) return;
     if (failed && !entry.throttled && isSourceTransportThrottle(new Error(request.failure()?.errorText ?? ''))) recordInterruptedLoad(request);
     if (!entry.throttled) entry.governor.observeBrowserOutcome(failed ? undefined : entry.status, undefined,
       failed ? new Error(request.failure()?.errorText ?? '') : undefined, entry.routeUrl, entry.refusalAdmission, entry.category, entry.attribution);
@@ -247,7 +241,6 @@ const nativeRequests = new WeakMap<Request, {
   governor: ReturnType<SourceRequestGovernors['forOrigin']>;
   category: SourceRequestCategory;
   refusalAdmission?: number;
-  responseChecked?: Promise<Error | undefined>;
   routeUrl?: string;
   status?: number;
   throttled?: boolean;
@@ -349,7 +342,7 @@ export async function getSourceResponse(context: BrowserContext, url: string, op
  */
 async function governedResponse(context: BrowserContext, url: string, task: (timeout: number | undefined) => Promise<APIResponse>, maxAttempts: number, routeUrl: string | undefined = url, category: SourceRequestCategory = traffic.get(context)?.category ?? 'document', timeout?: number, request?: Request): Promise<APIResponse> {
   const governor = sourceGovernorFor(context, url);
-  if (!governor) return task(timeout).then(checkSourceResponse);
+  if (!governor) return task(timeout).then(response => checkSourceResponse(response, context));
   const requestAttribution = { ...attribution(context, request), url, document: countedDocumentLoad(context, request, url) };
   const bounded = timeout !== undefined && timeout > 0;
   const deadline = bounded ? governor.activeTime() + timeout : undefined;
@@ -359,7 +352,7 @@ async function governedResponse(context: BrowserContext, url: string, task: (tim
   const cancel = bounded ? governor.scheduleTimeout(() => abort.abort(new DOMException('Source request timed out', 'TimeoutError')), timeout) : undefined;
   try {
     const result = await governor.run(async () => {
-      const response = await task(deadline === undefined ? timeout : Math.max(1, deadline - governor.activeTime())).then(checkSourceResponse);
+      const response = await task(deadline === undefined ? timeout : Math.max(1, deadline - governor.activeTime())).then(response => checkSourceResponse(response, context));
       const headers = new Headers(response.headersArray().map(({ name, value }): [string, string] => [name, value]));
       return { status: response.status(), headers, response, body: { cancel: () => response.dispose() } };
     }, { browser: true, maxAttempts, routeUrl, category, signal: abort.signal, attribution: requestAttribution });
@@ -402,6 +395,6 @@ export async function fetchSourceRoute(route: Route, options: NonNullable<Parame
   const requested = options.headers ?? route.request().headers();
   const headers = isTopLevelNavigation(route.request()) ? withNavigationFetchMetadata(requested) : requested;
   const fetchOptions = { ...options, headers: withNavigationHeaders(route.request(), url, headers), maxRedirects: 0, maxRetries: 0 };
-  if (!state || new URL(url).origin !== state.origin) return route.fetch(fetchOptions).then(checkSourceResponse);
+  if (!state || new URL(url).origin !== state.origin) return route.fetch(fetchOptions).then(response => checkSourceResponse(response, context));
   return governedResponse(context, url, timeout => route.fetch({ ...fetchOptions, timeout }), maxAttempts, owningDocumentUrl(route.request()), route.request().resourceType() === 'document' ? state.category ?? 'document' : 'subresource', options.timeout, route.request());
 }

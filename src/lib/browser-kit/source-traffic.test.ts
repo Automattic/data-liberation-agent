@@ -1,8 +1,12 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
+import { createSecureServer } from 'node:http2';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { launchChromium } from './browser-kit.js';
 import { createSourceContext } from './source-identity.js';
 import { fetchSourceRoute, getSourceResponse } from './source-traffic.js';
 import { allowLoopbackForTests, SsrfBlockedError } from '../source-address.js';
@@ -164,6 +168,7 @@ describe.skipIf(skipBrowser)('source connection addresses', () => {
   let origin: string;
   let destination: string;
   const hits: string[] = [];
+  let connections = 0;
 
   beforeAll(async () => {
     allowLoopbackForTests(false);
@@ -171,18 +176,25 @@ describe.skipIf(skipBrowser)('source connection addresses', () => {
       hits.push(req.url!);
       res.writeHead(req.url?.startsWith('/throttle-') ? 429 : 200, { 'content-type': 'text/html', 'access-control-allow-origin': '*' }).end('<h1>Local document</h1>');
     });
+    local.on('connection', () => connections++);
     local.on('upgrade', (req, socket) => { hits.push(req.url!); socket.destroy(); });
     destination = `http://local.localtest.me:${await listen(local)}`;
     source = createServer((req, res) => {
       if (req.url === '/redirect') res.writeHead(302, { location: `${destination}/redirected` }).end();
-      else res.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>Public fixture</title>');
+      else if (req.url === '/asset.js') res.writeHead(200, { 'content-type': 'text/javascript' }).end('document.title = "Own script loaded"');
+      else if (req.url === '/worker.js') res.writeHead(200, { 'content-type': 'text/javascript' }).end('onmessage = async ({data}) => { await fetch(data).catch(() => {}); postMessage("done"); };');
+      else if (req.url === '/shared.js') res.writeHead(200, { 'content-type': 'text/javascript' }).end('onconnect = ({ports: [port]}) => { port.onmessage = async ({data}) => { await fetch(data).catch(() => {}); port.postMessage("done"); }; };');
+      else if (req.url === '/sw.js') res.writeHead(200, { 'content-type': 'text/javascript' }).end('onmessage = event => event.waitUntil(fetch(event.data).catch(() => {}).then(() => event.ports[0].postMessage("done")));');
+      else res.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>Fixture</title><script src="/asset.js"></script>');
+    });
+    source.on('upgrade', (req, socket) => {
+      const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+      socket.once('data', () => socket.end());
     });
     const port = await listen(source);
-    origin = `http://public.localtest.me:${port}`;
-    browser = await chromium.launch({ args: [
-      '--host-resolver-rules=MAP *.localtest.me 127.0.0.1',
-      `--ip-address-space-overrides=127.0.0.1:${port}=public`,
-    ] });
+    origin = `http://127.0.0.1:${port}`;
+    browser = await runWithTrustedOrigins([origin], () => launchChromium({ args: ['--disable-features=LocalNetworkAccessChecks'] }));
   });
 
   afterAll(async () => {
@@ -192,56 +204,141 @@ describe.skipIf(skipBrowser)('source connection addresses', () => {
     } finally { allowLoopbackForTests(true); }
   });
 
-  it.each([false, true])('keeps local subresource requests from reaching the server (routing: %s)', async routing => {
+  it('blocks page traffic before connecting, without depending on request interception', async () => {
+    // Use a raw context to cover browser paths that Playwright routing does not see.
     const context = await browser.newContext();
     try {
       const page = await context.newPage();
-      if (routing) await page.route('**/*', route => route.continue());
       await page.goto(origin);
-      expect(await page.title()).toBe('Public fixture');
-      const from = hits.length;
-      await page.evaluate(async target => {
-        const socket = new WebSocket(`${target.replace('http:', 'ws:')}/socket`);
-        const image = new Image();
-        const frame = document.createElement('iframe');
-        const loaded = (element: HTMLElement) => new Promise<void>(resolve => {
+      expect(await page.title()).toBe('Own script loaded');
+      await page.evaluate(() => new Promise<void>((resolve, reject) => {
+        const socket = new WebSocket(`ws://${location.host}/own-socket`);
+        socket.onopen = () => { socket.close(); resolve(); };
+        socket.onerror = () => reject(new Error('Own WebSocket failed to open'));
+      }));
+      const literal = new URL(destination);
+      literal.hostname = '127.0.0.1';
+      const from = connections;
+      await page.evaluate(async ({ named, loopback }) => {
+        const load = (element: HTMLElement) => new Promise<void>(resolve => {
           element.onload = element.onerror = () => resolve();
+          document.body.append(element);
         });
-        const imageDone = loaded(image);
-        const frameDone = loaded(frame);
-        image.src = `${target}/image`;
-        frame.src = `${target}/frame`;
-        document.body.append(image, frame);
-        await Promise.all([
-          fetch(`${target}/fetch`).catch(() => {}), fetch('/redirect').catch(() => {}),
-          imageDone, frameDone, new Promise<void>(resolve => {
-            socket.onerror = () => resolve();
-            socket.onopen = () => { socket.close(); resolve(); };
-          }),
+        const image = new Image();
+        const imageDone = load(image);
+        image.src = `${loopback}/image`;
+        const frame = document.createElement('iframe');
+        frame.src = `${named}/iframe`;
+        const script = document.createElement('script');
+        script.src = `${named}/script`;
+        const css = document.createElement('link');
+        css.rel = 'stylesheet';
+        css.href = `${named}/stylesheet`;
+        const worker = new Worker('/worker.js');
+        const workerDone = new Promise(resolve => { worker.onmessage = resolve; });
+        worker.postMessage(`${named}/worker-fetch`);
+        const shared = new SharedWorker('/shared.js');
+        const sharedDone = new Promise(resolve => { shared.port.onmessage = resolve; });
+        shared.port.postMessage(`${named}/shared-worker-fetch`);
+        const service = await navigator.serviceWorker.register('/sw.js');
+        await Promise.race([
+          navigator.serviceWorker.ready,
+          new Promise((_, reject) => setTimeout(() => reject(new Error('Service worker did not activate')), 3_000)),
         ]);
-      }, destination);
-      expect(hits.slice(from)).toEqual([]);
+        const channel = new MessageChannel();
+        const serviceDone = new Promise(resolve => { channel.port1.onmessage = resolve; });
+        service.active!.postMessage(`${named}/service-worker-fetch`, [channel.port2]);
+        const socket = new WebSocket(`${loopback.replace('http:', 'ws:')}/socket`);
+        const socketDone = new Promise<void>(resolve => {
+          socket.onerror = () => resolve();
+          socket.onopen = () => { socket.close(); resolve(); };
+        });
+        const xhrDone = new Promise<void>(resolve => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('GET', `${named}/xhr`);
+          xhr.onloadend = () => resolve();
+          xhr.send();
+        });
+        const events = new EventSource(`${named}/events`);
+        const eventsDone = new Promise<void>(resolve => {
+          events.onopen = events.onerror = () => { events.close(); resolve(); };
+        });
+        navigator.sendBeacon(`${named}/beacon`, 'fixture');
+        await Promise.all(Object.entries({
+          image: imageDone, iframe: load(frame), script: load(script), css: load(css),
+          socketDone, workerDone, sharedDone, serviceDone, xhrDone, eventsDone,
+          fetch: fetch(`${named}/fetch`, { mode: 'no-cors' }).catch(() => {}),
+          redirect: fetch('/redirect').catch(() => {}),
+        }).map(([kind, result]) => Promise.race([
+          result,
+          new Promise((_, reject) => setTimeout(() => reject(new Error(`${kind} did not finish`)), 4_000)),
+        ])));
+        worker.terminate();
+        shared.port.close();
+        channel.port1.close();
+      }, { named: destination, loopback: literal.origin });
+      const popup = context.waitForEvent('page', { timeout: 3_000 });
+      await page.evaluate(url => { window.open(url); }, `${destination}/popup`);
+      await (await popup).waitForLoadState('load', { timeout: 3_000 });
+      // Server redirect, script location and direct navigation all fail closed.
+      for (const url of [`${destination}/direct`, `${origin}/redirect`, `${new URL(origin).protocol}//${new URL(origin).hostname}:${new URL(destination).port}/other-port`]) {
+        await expect(page.goto(url, { timeout: 5_000 })).rejects.toThrow(/net::ERR_/);
+      }
+      const formPage = await context.newPage();
+      await formPage.goto(origin);
+      const formFailed = formPage.waitForEvent('requestfailed', { predicate: request => request.url().endsWith('/form'), timeout: 3_000 });
+      await formPage.evaluate(url => {
+        const form = document.createElement('form');
+        form.action = url;
+        form.method = 'POST';
+        document.body.append(form);
+        form.submit();
+      }, `${destination}/form`);
+      await formFailed;
+      const scripted = await context.newPage();
+      await scripted.goto(origin);
+      const failed = scripted.waitForEvent('requestfailed', { predicate: request => request.url().endsWith('/location'), timeout: 3_000 });
+      await scripted.evaluate(url => { location.href = url; }, `${destination}/location`);
+      await failed;
+      expect(hits).toEqual([]);
+      expect(connections).toBe(from);
     } finally { await context.close(); }
   });
 
-  it('closes pages on local main-frame responses from goto, redirects and scripts', async () => {
-    const context = await runWithTrustedOrigins([origin], () => createSourceContext(browser));
+  it('leaves TLS validation and HTTP/2 negotiation to Chromium', async () => {
+    mkdirSync('.tmp-test', { recursive: true });
+    const dir = mkdtempSync(join('.tmp-test', 'source-proxy-tls-'));
     try {
-      for (const url of [`${destination}/direct`, `${origin}/redirect`]) {
-        const page = await context.newPage();
-        const closed = page.waitForEvent('close', { timeout: 5_000 });
-        await expect(page.goto(url, { timeout: 5_000 })).rejects.toBeInstanceOf(SsrfBlockedError);
-        await closed;
-        await expect(page.content()).rejects.toThrow();
-      }
-      const page = await context.newPage();
-      await page.goto(origin);
-      const closed = page.waitForEvent('close', { timeout: 5_000 });
-      await page.evaluate(url => { location.href = url; }, `${destination}/script`);
-      await closed;
-      await expect(page.content()).rejects.toThrow();
-      expect(hits).toEqual(expect.arrayContaining(['/direct', '/redirected', '/script']));
-    } finally { await context.close(); }
+      execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'key.pem', '-out', 'cert.pem', '-subj', '/CN=127.0.0.1', '-days', '2'], { cwd: dir, stdio: 'pipe' });
+      const tls = createSecureServer({ key: readFileSync(join(dir, 'key.pem')), cert: readFileSync(join(dir, 'cert.pem')) });
+      let tlsConnections = 0;
+      tls.on('connection', () => tlsConnections++);
+      tls.on('request', (_request, response) => {
+        response.writeHead(200, { 'content-type': 'text/html' });
+        response.end('<title>Tunneled HTTP/2</title>');
+      });
+      await new Promise<void>(resolve => tls.listen(0, '127.0.0.1', resolve));
+      const secure = `https://127.0.0.1:${(tls.address() as { port: number }).port}`;
+      try {
+        const blocked = await createSourceContext(browser, { ignoreHTTPSErrors: true });
+        try {
+          await expect((await blocked.newPage()).goto(secure)).rejects.toThrow(/net::ERR_/);
+        } finally { await blocked.close(); }
+        expect(tlsConnections).toBe(0);
+        await runWithTrustedOrigins([secure], async () => {
+          const strict = await createSourceContext(browser);
+          const permissive = await createSourceContext(browser, { ignoreHTTPSErrors: true });
+          try {
+            await expect(getSourceResponse(strict, secure.replace('https:', 'http:'))).rejects.toBeInstanceOf(SsrfBlockedError);
+            expect(tlsConnections).toBe(0);
+            await expect((await strict.newPage()).goto(secure)).rejects.toThrow(/net::ERR_CERT_/);
+            const page = await permissive.newPage();
+            await page.goto(secure);
+            expect(await page.title()).toBe('Tunneled HTTP/2');
+          } finally { await Promise.all([strict.close(), permissive.close()]); }
+        });
+      } finally { await new Promise<void>(resolve => tls.close(() => resolve())); }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   it('refuses local Playwright responses before handing them to readers', async () => {
@@ -256,9 +353,9 @@ describe.skipIf(skipBrowser)('source connection addresses', () => {
           await expect(fetchSourceRoute(route)).rejects.toBeInstanceOf(SsrfBlockedError);
         } finally { await route.abort(); }
       });
-      await expect(page.goto(`${destination}/throttle-route`, { timeout: 5_000 })).rejects.toThrow(/ERR_FAILED/);
-      await expect(page.goto(`${destination}/throttle-document`, { timeout: 5_000 })).rejects.toBeInstanceOf(SsrfBlockedError);
-      expect(hits.slice(from)).toEqual(['/throttle-request', '/throttle-route', '/throttle-document']);
+      await expect(page.goto(`${destination}/throttle-route`, { timeout: 5_000 })).rejects.toThrow(/net::ERR_/);
+      await expect(page.goto(`${destination}/throttle-document`, { timeout: 5_000 })).rejects.toThrow(/net::ERR_/);
+      expect(hits.slice(from)).toEqual([]);
       const stats = governors.forOrigin(destination).stats();
       expect(stats.throttleEvents).toBe(0);
       expect(stats.requestCounts).toMatchObject({ retry: 0, 'refusal-probe': 0 });
