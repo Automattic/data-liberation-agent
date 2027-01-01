@@ -441,6 +441,21 @@ describe( 'device component reconciliation', () => {
 		} );
 	} );
 
+	const rendition = ( transform: string ) => `https://cdn.test/a.png/v1/${ transform }/a.png`;
+	it.each( [
+		[ 'one image when only its compression differs', 'fit/w_1920,h_1920,al_c,q_90,usm_0.66_1.00_0.01', 1 ],
+		[ 'an image per device when the file has another size', 'fit/w_640,h_640,al_c,q_85', 2 ],
+		[ 'an image per device when it holds another part of the picture', 'fit/w_1920,h_1920,al_t,q_90', 2 ],
+	] )( 'stores %s on a tablet no media condition can offer its own file', ( _case, tablet, images ) => {
+		const page = ( viewport: string, transform: string ) => document( `<div id="card"><p id="cake">Cake</p><img id="photo" alt="Cake" src="${ rendition( transform ) }" style="width:100%;height:100%;object-fit:cover"></div>` ).replace( '<head>', `<head><meta name="viewport" content="${ viewport }">` );
+		const base = 'fit/w_1920,h_1920,al_c,q_85', phone = base.replace( 'q_85', 'q_80' );
+		const { body } = reconcileDeviceDocuments( { desktop: page( 'width=device-width', base ), tablet: page( 'width=980', tablet ), phone: page( 'width=320', phone ) }, { ...selection, documents: [ 'desktop', 'tablet', 'phone' ] }, () => 'p{margin:0}' );
+		const $ = cheerio.load( body );
+		expect( $( 'img' ).toArray().map( node => node.attribs.src ).sort() ).toEqual( [ base, tablet ].slice( 0, images ).map( rendition ).sort() );
+		// The phone still loads the file its own document loads.
+		expect( $( 'source' ).toArray().map( node => node.attribs.srcset ) ).toEqual( [ rendition( phone ) ] );
+	} );
+
 	it.each( [
 		[ 'once when the phone stacks the two columns', {}, 1 ],
 		[ 'per device when the phone\'s first column has a height of its own', { 'min-height': '200px' }, 2 ],
