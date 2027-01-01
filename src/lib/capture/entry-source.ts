@@ -18,8 +18,8 @@ import { refuseRedirectedLogin } from '../access-gate.js';
 import { decodeHtml } from '../decode-html.js';
 import { detect, type DetectionResult } from '../detect-platform/index.js';
 import type { DiagnosticCode } from '../diagnostics/codes.js';
-import { StaticFileAliases, type CanonicalRouteAlias } from '../route-aliases.js';
-import { documentRequestUrl, staticFileRequestUrl } from '../url/route-key.js';
+import type { StaticFileAliases, CanonicalRouteAlias } from '../route-aliases.js';
+import { documentRequestUrl } from '../url/route-key.js';
 import { safeFetch } from '../media-fetch/safe-fetch.js';
 import { SameOriginViolation } from '../screenshot/same-origin.js';
 import { isNavigationTimeout, maxSourceNavigationBudgetMs, SOURCE_NAVIGATION_LIMITS, SOURCE_NAVIGATION_SLOW } from '../source-navigation.js';
@@ -43,14 +43,13 @@ export interface EntrySource {
 	scopeDiagnostics: Array< { code: DiagnosticCode; url: string; reason: string } >;
 }
 
-export async function resolveEntrySource( config: EntrySourceConfig, dependencies: CaptureDependencies, governors: SourceRequestGovernors ): Promise< EntrySource > {
+export async function resolveEntrySource( config: EntrySourceConfig, dependencies: CaptureDependencies, governors: SourceRequestGovernors, staticFileAliases?: StaticFileAliases ): Promise< EntrySource > {
 	const browser = config.acquisition !== 'http';
 	if ( browser ) await ( await import( '../browser-kit/ensure-capture-browser.js' ) ).ensureCaptureBrowser();
 	const scopeDiagnostics: EntrySource['scopeDiagnostics'] = [];
-	const staticFileAliases = config.staticFiles ? new StaticFileAliases( new URL( config.url ).origin, ( url, opts ) => safeFetch( url, { ...opts, governors } ) ) : undefined;
 	const entryAliases = await staticFileAliases?.aliases( [ documentRequestUrl( config.url ) ] );
 	const entryUrl = staticFileAliases
-		? entryAliases?.[ 0 ]?.canonicalUrl ?? staticFileRequestUrl( config.url )
+		? entryAliases?.[ 0 ]?.canonicalUrl ?? documentRequestUrl( config.url )
 		: await resolveEntryUrl( config.url );
 	const response = await fetchEntryDocument( entryUrl, governors, { session: browser, diagnostics: scopeDiagnostics } );
 	// The governor already waited out Retry-After; a still-throttled entry would

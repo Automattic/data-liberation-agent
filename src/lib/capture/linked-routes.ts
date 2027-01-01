@@ -137,6 +137,7 @@ function frontierGrouping( config: BrowserPassConfig, source: EntrySource, plan:
 				const { extendTemplateGroups } = await import( '../template-grouping/fingerprint.js' );
 				await extendTemplateGroups( report, {
 					sourceUrl, urls, routeScope, governors, entryIsDocument: entryIsDocument( source ), imageViews: plan.imageViews,
+					preserveStaticRoutes: Boolean( source.staticFileAliases ),
 					styleNormalization: adapter.templateStyleNormalization, templateIdentity: adapter.templateIdentity, runtimeStateClasses: adapter.runtimeStateClasses,
 					limits: {
 						...frontierRoundLimits( limits, urls.length, deadline, Date.now() ),

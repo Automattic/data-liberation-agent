@@ -23,7 +23,7 @@ export function documentRequestUrl( url: string ): string {
 	return parsed.href;
 }
 
-/** Request address of a static file, whose query is navigation state only. */
+/** Query-free address to test as a static-file alias target. */
 export function staticFileRequestUrl( url: string ): string {
 	const parsed = new URL( documentRequestUrl( url ) );
 	parsed.search = '';

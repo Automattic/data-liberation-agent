@@ -372,6 +372,8 @@ export interface TemplateGroupingInput {
 	imageViews?: ImageViews;
 	/** Known routes against which frontier aliases can be excluded. */
 	canonicalAliasInventory?: readonly string[];
+	/** Static capture resolves aliases separately, with rendered or byte proof. */
+	preserveStaticRoutes?: boolean;
 }
 
 type RouteOutcome = { fingerprint: TemplateFingerprint } | { reason: UnfingerprintedReason; httpStatus?: number };
@@ -535,7 +537,7 @@ function groupTemplates( sourceUrl: string, urls: string[], outcomes: RouteOutco
 export async function extendTemplateGroups( report: TemplateGroupsReport, input: TemplateGroupingInput, admitNewGroups = false, dependencies = { fetch: safeFetch } ): Promise< void > {
 	const frontier = await buildTemplateGroups( {
 		...input,
-		canonicalAliasInventory: input.canonicalAliasInventory ?? [ report.sourceUrl, ...report.groups.flatMap( group => group.members ), ...report.unfingerprinted.map( row => row.url ) ],
+		canonicalAliasInventory: input.preserveStaticRoutes ? undefined : input.canonicalAliasInventory ?? [ report.sourceUrl, ...report.groups.flatMap( group => group.members ), ...report.unfingerprinted.map( row => row.url ) ],
 	}, dependencies );
 	const byKey = new Map( report.groups.map( group => [ group.key, group ] ) );
 	const grouped = new Set( report.groups.flatMap( group => group.members ) );

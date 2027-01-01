@@ -163,6 +163,7 @@ export async function deriveTemplateRoutes( config: DerivationConfig, source: En
 				frontierUrls: screenshotResult.linkedPageCoverage?.requiredUrls ?? [],
 				...( browserSample ? { browserSample } : {} ),
 				aliasUrls: new Set( plan.aliases.map( alias => normalizedUrl( alias.url ) ) ),
+				preserveStaticRoutes: Boolean( source.staticFileAliases ),
 				platformOmissions: new Set( platformOmittedRoutes( plan.discoveryDiagnostics ).map( url => scopedRouteKey( url, source.routeScope ) ) ),
 				entryIsDocument: entryIsDocument( source ),
 				imageViews: plan.imageViews,

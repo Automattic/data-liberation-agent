@@ -350,7 +350,7 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 			: {} ),
 		resolveClientRedirect: pageConfig.resolveClientRedirect,
 		// The entrypoint is the capture's own identity, never an alias.
-		canonicalQueryAlias: ! primaryRef || documentRequestUrl( url ) !== documentRequestUrl( primaryRef ),
+		canonicalQueryAlias: ! pageConfig.preserveQueryRoutes && ( ! primaryRef || documentRequestUrl( url ) !== documentRequestUrl( primaryRef ) ),
 		beforeFluid: pageConfig.beforeFluid,
 		beforeSerialize: pageConfig.beforeSerialize,
 		contentFrameSelectors: pageConfig.contentFrameSelectors,

@@ -96,14 +96,14 @@ function catalogSignals( sourceUrl: string, contentSource: StructuredContentSour
 	};
 }
 
-export function canonicalAliasDiagnostic( { url, canonicalUrl, identicalDocument, staticFiles }: CanonicalRouteAlias ): RouteDiagnostic {
+export function canonicalAliasDiagnostic( { url, canonicalUrl, identicalDocument, renderedContent }: CanonicalRouteAlias ): RouteDiagnostic {
 	return identicalDocument ? {
 		code: ROUTE_ALIAS_IDENTICAL_DOCUMENT, url: documentRequestUrl( url ),
 		reason: `Route skipped before capture: its server HTML is byte-identical to ${ documentRequestUrl( canonicalUrl ) }, another inventory route`,
 	} : {
-		code: staticFiles ? 'route_alias_static_query' : ROUTE_ALIAS_CANONICAL, url: documentRequestUrl( url ),
-		reason: staticFiles
-			? `Route skipped before capture: the query does not select a different static file from ${ canonicalUrl }`
+		code: renderedContent ? 'route_alias_static_query' : ROUTE_ALIAS_CANONICAL, url: documentRequestUrl( url ),
+		reason: renderedContent
+			? `Route skipped before capture: its rendered content matches ${ canonicalUrl }`
 			: `Route skipped before capture: its server-HTML rel=canonical resolves to ${ documentRequestUrl( canonicalUrl ) }, another inventory route`,
 	};
 }

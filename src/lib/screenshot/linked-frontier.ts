@@ -72,7 +72,7 @@ export class LinkedFrontier {
 		this.deadline = now + this.limits.timeoutMs;
 	}
 
-	/** Static aliases can introduce a query-free target that is not yet in the queue. */
+	/** Static aliases can introduce a proven target that is not yet in the queue. */
 	staticAliasTarget( url: string ): string {
 		if (!this.staticAliasAddresses.size) return url;
 		const address = this.spellings.of( url );

@@ -17,8 +17,8 @@
  * query-less inventory route, which is fetched once for the comparison. Every uncertain case keeps
  * the route; other routes are never fetched.
  *
- * Trusted static sources opt into a separate rule: queries never select a
- * document, and default documents fold into their directory only on byte proof.
+ * Trusted static sources opt into a separate rule: query aliases need light
+ * rendered-content proof; directory/default-document aliases need byte proof.
  */
 import { createHash } from 'node:crypto';
 import { readDocument } from './parsed-documents.js';
@@ -57,19 +57,25 @@ export interface CanonicalRouteAlias {
 	identicalDocument?: true;
 	/** A static-file alias carries its navigation query into the export. */
 	staticFiles?: true;
+	/** A light render proved that the addresses show the same content. */
+	renderedContent?: true;
 }
 
-/** Share bounded index/directory proofs across entry resolution and discovery. */
+/** Share proofs and query representatives across entry, inventory and linked discovery. */
 export class StaticFileAliases {
 	private readonly digests = new Map< string, Promise< string | undefined > >();
 
-	constructor( readonly origin: string, private readonly fetch = safeFetch ) {}
+	private readonly rendered = new Map< string, string | undefined >();
+	private readonly representatives = new Map< string, Map< string, string > >();
+
+	constructor( readonly origin: string, private readonly fetch = safeFetch, private readonly render?: ( url: string, routeScope?: SiteRouteScope ) => Promise< string | undefined >, private readonly deadline = Infinity ) {}
 
 	private digest( url: string ): Promise< string | undefined > {
 		let proof = this.digests.get( url );
 		if ( ! proof ) {
+			const timeoutMs = Math.max( 1, Math.min( ROUTE_ALIAS_LIMITS.requestTimeoutMs, this.deadline - Date.now() ) );
 			proof = this.fetch( url, {
-				timeoutMs: ROUTE_ALIAS_LIMITS.requestTimeoutMs, maxBytes: ROUTE_ALIAS_LIMITS.maxDocumentBytes,
+				timeoutMs, signal: AbortSignal.timeout( timeoutMs ), maxBytes: ROUTE_ALIAS_LIMITS.maxDocumentBytes,
 				maxRedirects: 0,
 			} ).then( response => response.status === 200 && /^text\/html(?:;|$)/i.test( response.headers.get( 'content-type' ) ?? '' )
 				? createHash( 'sha256' ).update( response.body ).digest( 'hex' ) : undefined, () => undefined );
@@ -79,19 +85,45 @@ export class StaticFileAliases {
 	}
 
 	async aliases( urls: readonly string[], routeScope?: SiteRouteScope ): Promise< CanonicalRouteAlias[] > {
-		const aliases = await mapPool( urls, ROUTE_ALIAS_LIMITS.concurrency, async ( url ): Promise< CanonicalRouteAlias | undefined > => {
-			if ( new URL( url ).origin !== this.origin || ! routeInScope( url, routeScope ) ) return;
+		const offered = [ ...new Set( urls.map( documentRequestUrl ) ) ].filter( url => new URL( url ).origin === this.origin && routeInScope( url, routeScope ) );
+		const rows = await mapPool( offered, ROUTE_ALIAS_LIMITS.concurrency, async url => {
 			const base = staticFileRequestUrl( url );
-			if ( /\/index\.html?$/.test( new URL( base ).pathname ) ) {
-				const directory = new URL( './', base ).href;
-				if ( routeInScope( directory, routeScope ) ) {
-					const [ index, folder ] = await Promise.all( [ this.digest( base ), this.digest( directory ) ] );
-					if ( index && index === folder ) return { url, canonicalUrl: directory, identicalDocument: true, staticFiles: true };
-				}
+			const directory = new URL( './', base ).href;
+			if ( Date.now() < this.deadline && /\/index\.html?$/.test( new URL( base ).pathname ) && routeInScope( directory, routeScope ) ) {
+				const [ index, folder ] = await Promise.all( [ this.digest( base ), this.digest( directory ) ] );
+				if ( index && index === folder ) return { url, base, target: directory };
 			}
-			if ( url !== base ) return { url, canonicalUrl: base, staticFiles: true };
+			return { url, base, target: base };
 		} );
-		return aliases.filter( ( alias ): alias is CanonicalRouteAlias => alias !== undefined );
+		const queries = rows.filter( ( { url, base } ) => url !== base && routeInScope( base, routeScope ) );
+		const render = this.render;
+		// Entry, inventory and linked-frontier batches run in sequence. Pool
+		// unique addresses, not pairs, so shared bases don't spend extra slots.
+		if ( render ) {
+			const addresses = [ ...new Set( queries.flatMap( ( { url, base, target } ) => [ base, target, url ] ) ) ];
+			await mapPool( addresses.filter( url => ! this.rendered.has( url ) ), ROUTE_ALIAS_LIMITS.concurrency, async url => {
+				const digest = Date.now() < this.deadline ? await render( url, routeScope ).catch( () => undefined ) : undefined;
+				this.rendered.set( url, Date.now() < this.deadline ? digest : undefined );
+			} );
+		}
+		const aliases: CanonicalRouteAlias[] = [];
+		for ( const { url, base, target } of rows ) {
+			if ( url === base ) {
+				if ( base !== target ) aliases.push( { url, canonicalUrl: target, identicalDocument: true, staticFiles: true } );
+				continue;
+			}
+			const digest = this.rendered.get( url );
+			if ( digest === undefined || ! routeInScope( base, routeScope ) || this.rendered.get( base ) === undefined ) continue;
+			const siblings = this.representatives.get( base ) ?? new Map< string, string >();
+			const representative = digest === this.rendered.get( base ) && digest === this.rendered.get( target ) ? target : siblings.get( digest );
+			if ( representative && representative !== url ) {
+				aliases.push( { url, canonicalUrl: representative, renderedContent: true, staticFiles: true } );
+			} else if ( ! representative ) {
+				siblings.set( digest, url );
+				this.representatives.set( base, siblings );
+			}
+		}
+		return aliases;
 	}
 }
 

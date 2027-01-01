@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { Browser, BrowserContext, BrowserContextOptions } from 'playwright';
 import { mapPool, withTimeout } from '../concurrency.js';
+import { LightSourceRenderer } from '../browser-kit/light-source-render.js';
 import { interactionReportMismatch, projectInteractionReport } from '../interaction-projection.js';
 import { authoredBaseUrl } from '../document-resource-base.js';
 import { fetchTemplateDocument } from './fetch.js';
@@ -95,11 +95,12 @@ export class TemplateClusterDeferral {
 	private readonly checks: Promise< void >[] = [];
 	private readonly prefetchQueue: string[] = [];
 	private prefetching = 0;
-	private browser?: Promise< Browser >;
-	private identity?: Promise< BrowserContextOptions >;
+	private readonly renderer: LightSourceRenderer;
 	private closing = false;
 
-	constructor( private readonly input: TemplateClusterDeferralInput, private readonly groups: () => readonly Group[] ) {}
+	constructor( private readonly input: TemplateClusterDeferralInput, private readonly groups: () => readonly Group[] ) {
+		this.renderer = new LightSourceRenderer( input.sourceUrl, input.governors );
+	}
 
 	/** The browser pass captured `url`; `htmlPath` is its desktop document. */
 	routeCaptured( url: string, htmlPath: string | undefined, interactions?: InteractionStatesReport, profiles?: CapturedProfiles ): void {
@@ -199,7 +200,7 @@ export class TemplateClusterDeferral {
 	/** Stop: no further render starts, running ones end with the browser. */
 	async close(): Promise< void > {
 		this.closing = true;
-		await this.browser?.then( shared => shared.close(), () => {} ).catch( () => {} );
+		await this.renderer.close();
 		await Promise.allSettled( this.checks );
 	}
 
@@ -373,23 +374,10 @@ export class TemplateClusterDeferral {
 		const admission = decide( TEMPLATE_DECISION_TABLE.deferral.lightRender, { throttled, closing: this.closing, deadlinePassed: deadline <= Date.now() } ).outcome;
 		if ( admission !== 'render' ) return { unavailable: admission };
 		const startedAt = Date.now();
-		const left = () => Math.max( 1, deadline - Date.now() );
-		let context: BrowserContext | undefined;
-		try {
-			const { attributeSourceDocuments, connectBrowser, createSourceContext, sourceContextOptions } = await import( '../browser-kit/index.js' );
-			const { navigateSourceDocument } = await import( '../source-navigation.js' );
-			this.browser ??= connectBrowser( {} );
-			const browser = await withTimeout( this.browser, left(), 'light render browser startup' );
-			this.identity ??= sourceContextOptions( browser, this.input.sourceUrl, { publicUrlsOnly: true, governors: this.input.governors } );
-			const options = await withTimeout( this.identity, left(), 'light render source identity' );
-			context = await withTimeout( createSourceContext( browser, { ...options, ...profile?.identity, viewport: profile?.viewport ?? { width: 1440, height: 900 } }, { governors: this.input.governors, sourceUrl: this.input.sourceUrl } ), left(), 'light render context', late => late.close() );
-			attributeSourceDocuments( context, 'light-render', url );
-			const page = await context.newPage();
-			const navigation = await navigateSourceDocument( page, url, { timeoutMs: left(), publicUrlsOnly: true, routeScope: this.input.routeScope } );
-			if ( navigation.boundary || navigation.redirectedTo ) return { unavailable: `navigation left the route (${ navigation.redirectedTo ?? 'external boundary' })` };
-			const status = navigation.response?.status() ?? 0;
-			if ( status < 200 || status >= 300 ) return { unavailable: `HTTP ${ status }` };
-			await page.waitForLoadState( 'networkidle', { timeout: Math.min( TEMPLATE_DEFERRAL_LIMITS.settleMs, left() ) } ).catch( () => {} );
+		const result = await this.renderer.read( url, {
+			deadline, settleMs: TEMPLATE_DEFERRAL_LIMITS.settleMs, routeScope: this.input.routeScope,
+			context: { ...profile?.identity, viewport: profile?.viewport },
+		}, async ( page, left ) => {
 			// Media may hydrate only on intersection. One bounded viewport walk,
 			// inside this same render, keeps a single final DOM serialization.
 			if ( this.input.rewriteDerivedMedia ) {
@@ -408,12 +396,9 @@ export class TemplateClusterDeferral {
 				} ), left(), 'light render media hydration' );
 				process.stderr.write( `[timing] template light-render hydration ${ url } ${ Date.now() - hydrationStartedAt }ms\n` );
 			}
-			return { html: await withTimeout( page.content(), left(), 'light render DOM read' ) };
-		} catch ( error ) {
-			return { unavailable: error instanceof Error ? error.message : String( error ) };
-		} finally {
-			await context?.close().catch( () => {} );
-			process.stderr.write( `[timing] template light-render ${ url }${ profile ? ` ${ profile.id }` : '' } ${ Date.now() - startedAt }ms\n` );
-		}
+			return page.content();
+		} );
+		process.stderr.write( `[timing] template light-render ${ url }${ profile ? ` ${ profile.id }` : '' } ${ Date.now() - startedAt }ms\n` );
+		return 'value' in result ? { html: result.value } : result;
 	}
 }

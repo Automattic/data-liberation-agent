@@ -24,10 +24,10 @@ describe( 'capture export route stage', () => {
 		const home = entry( dir, 'root.html', 'https://example.com/', '<h1>Home</h1>' );
 		const contact = entry( dir, 'contact.html', 'https://example.com/contact.html', '<h1>Contact</h1>' );
 		const url = `${ contact.url }?room=x`;
-		const { canonicalRouteAliases, duplicateRoutes, routePathOf } = allocateCaptureRoutes( [ home, contact ], home.url, [], [], [ { url, canonicalUrl: contact.url, staticFiles: true } ] );
+		const { canonicalRouteAliases, duplicateRoutes, routePathOf } = allocateCaptureRoutes( [ home, contact ], home.url, [], [], [ { url, canonicalUrl: contact.url, staticFiles: true, renderedContent: true } ] );
 		const path = routePathOf( contact.url );
 		expect( canonicalRouteAliases.get( url ) ).toBe( `${ path }?room=x` );
-		expect( duplicateRoutes ).toEqual( [ { url, canonicalUrl: contact.url, path: `website/${ path }` } ] );
+		expect( duplicateRoutes ).toEqual( [ { url, canonicalUrl: contact.url, path: `website/${ path }`, renderedContent: true } ] );
 	} );
 	it( 'proves canonical aliases despite adapter-declared asset version skew, but keeps content differences', () => {
 		mkdirSync( '.tmp-test', { recursive: true } );

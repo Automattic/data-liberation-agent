@@ -243,7 +243,7 @@ function rewriteRouteLinksIn(
 		}
 		// A query that names one of the target page's own tabs selects a tab on
 		// that captured page; it is not a different document.
-		if ( resolved.search && portable?.tabKeysByRoute ) {
+		if ( resolved.search && resolved.origin !== portable?.staticFileOrigin && portable?.tabKeysByRoute ) {
 			const base = new URL( resolved.href );
 			base.search = '';
 			const baseKey = scopedRouteKey( base.href, portable.routeScope );

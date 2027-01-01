@@ -232,7 +232,7 @@ export interface RouteStage<T extends RouteEntry> {
 	entrypointEntry: T;
 	routePathOf: ( url: string ) => string;
 	retainedEntries: T[];
-	duplicateRoutes: Array< { url: string; canonicalUrl: string; path: string } >;
+	duplicateRoutes: Array< { url: string; canonicalUrl: string; path: string; renderedContent?: true } >;
 	canonicalRouteAliases: Map< string, string >;
 	portableRedirects: Array< { from: string; to: string } >;
 	missingRedirectTargets: Array< { code: DiagnosticCode; url: string; reason: string } >;
@@ -405,6 +405,8 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 		const shown = shownContent( left.url );
 		return shown !== undefined && shown === shownContent( right.url );
 	};
+	// Static aliases are resolved by the route plan, never inferred from canonical metadata at export.
+	const declaresAlias = ( entry: T, target: T ) => ! staticFiles && declaresCanonicalRoute( entry, target );
 	const contentAliasPartners = new Map< string, string >();
 	// Static capture already checked the response bytes; equal rendered DOM is not proof there.
 	// A directory and its default document (`/` and `/index.html`) share one
@@ -434,7 +436,7 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 	const caseAlias = ( left: T, right: T ) => {
 		const leftPath = naturalRoutePath( left.url );
 		const rightPath = naturalRoutePath( right.url );
-		return leftPath !== rightPath && pathKey( leftPath ) === pathKey( rightPath ) && contentDigest( left ) === contentDigest( right );
+		return ! staticFiles && leftPath !== rightPath && pathKey( leftPath ) === pathKey( rightPath ) && contentDigest( left ) === contentDigest( right );
 	};
 	const routePathOf = ( url: string ) => allocatedPaths.get( url ) ?? naturalRoutePath( url );
 	const pathGroups = new Map< string, T[] >();
@@ -452,7 +454,7 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 		const clusters: T[][] = [];
 		for ( const entry of sorted ) {
 			const matching = clusters.filter( cluster => cluster.some( member =>
-				declaresCanonicalRoute( entry, member ) || declaresCanonicalRoute( member, entry ) ||
+				declaresAlias( entry, member ) || declaresAlias( member, entry ) ||
 				contentAliasPartners.get( entry.url ) === member.url || caseAlias( entry, member ) ) );
 			const cluster = [ entry, ...matching.flat() ];
 			for ( const matched of matching ) clusters.splice( clusters.indexOf( matched ), 1 );
@@ -519,7 +521,7 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 			}
 			continue;
 		}
-		if ( ! declaresCanonicalRoute( entry, claimed ) && ! declaresCanonicalRoute( claimed, entry ) && contentAliasPartners.get( entry.url ) !== claimed.url && ! caseAlias( entry, claimed ) ) {
+		if ( ! declaresAlias( entry, claimed ) && ! declaresAlias( claimed, entry ) && contentAliasPartners.get( entry.url ) !== claimed.url && ! caseAlias( entry, claimed ) ) {
 			collide( entry, routePath, `website/${ routePath } is already claimed by ${ claimed.url }` );
 			continue;
 		}
@@ -532,7 +534,7 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 	// can be stale SPA shell metadata, so require matching rendered content too.
 	// Never infer aliases from social metadata, or drop cycles/chains with no final target.
 	const canonicalTargets = new Map< T, T >();
-	for ( const entry of retained ) {
+	for ( const entry of staticFiles ? [] : retained ) {
 		if ( entry.url === entrypointUrl || ! entry.canonicalLinkUrl ) continue;
 		if ( new URL( entry.canonicalLinkUrl ).origin !== new URL( entry.url ).origin ) continue;
 		const target = entryForAddress( entry.canonicalLinkUrl );
@@ -554,7 +556,7 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 	// address only selects which route to compare; matching content is the proof.
 	const entrypointEntry = entrypointCandidates[ 0 ];
 	const entrypointAddress = entrypointEntry.canonicalLinkUrl ?? entrypointEntry.canonicalUrl;
-	const homepageAlias = entrypointAddress && new URL( entrypointAddress ).origin === new URL( entrypointUrl ).origin
+	const homepageAlias = ! staticFiles && entrypointAddress && new URL( entrypointAddress ).origin === new URL( entrypointUrl ).origin
 		? entryForAddress( entrypointAddress ) : undefined;
 	if ( homepageAlias && homepageAlias !== entrypointEntry && retained.has( homepageAlias ) && contentDigest( homepageAlias ) === contentDigest( entrypointEntry ) ) {
 		const routePath = routePathOf( entrypointUrl );
@@ -594,11 +596,11 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 	// the browser, so their result is recorded here to match a capture that had
 	// run them and collapsed them: the canonical route's own page carries the
 	// alias's link key, so exported links to the alias resolve to it.
-	for ( const { url, canonicalUrl, staticFiles } of preCaptureAliases ) {
+	for ( const { url, canonicalUrl, staticFiles, renderedContent } of preCaptureAliases ) {
 		const targetEntry = entryForAddress( canonicalUrl );
 		if ( ! targetEntry || ! retained.has( targetEntry ) ) continue;
 		const routePath = routePathOf( targetEntry.url );
-		duplicateRoutes.push( { url, canonicalUrl: targetEntry.url, path: `website/${ routePath }` } );
+		duplicateRoutes.push( { url, canonicalUrl: targetEntry.url, path: `website/${ routePath }`, ...( renderedContent ? { renderedContent } : {} ) } );
 		canonicalRouteAliases.set( documentRequestUrl( url ), staticFiles ? `${ routePath }${ new URL( url ).search }` : routePath );
 	}
 	return { entrypointUrl, entrypointEntry: entrypointCandidates[ 0 ], routePathOf, retainedEntries, duplicateRoutes, canonicalRouteAliases, portableRedirects, missingRedirectTargets, duplicateSourceData, pathDiagnostics };

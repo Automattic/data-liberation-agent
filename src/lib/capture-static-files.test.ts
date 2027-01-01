@@ -25,7 +25,14 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'captures four static fi
 	try {
 		mkdirSync( join( root, 'guide' ) );
 		writeFileSync( join( root, 'index.html' ), page( 'Home', links.map( ( [ href ], i ) => `<a id="link-${ i }" href="${ href }">Link ${ i }</a>` ).join( ' ' ) ) );
-		writeFileSync( join( root, 'contact.html' ), page( 'Contact', '<p id="form">Contact the team</p><script>document.querySelector("main").insertAdjacentHTML("beforeend", \'<a id="late-link" href="/about.html?mode=short">About</a>\');</script>' ) );
+		writeFileSync( join( root, 'contact.html' ), page( 'Contact', `<form id="form"><label for="room">Room: <span id="selection">Any</span></label>
+			<select id="room"><option value="">Any</option><option value="x">East</option><option value="y">West</option></select></form>
+			<script>
+			const room = document.querySelector('#room');
+			room.value = new URLSearchParams(location.search).get('room') || '';
+			document.querySelector('#selection').textContent = room.selectedOptions[0].label;
+			document.querySelector('main').insertAdjacentHTML('beforeend', '<a id="late-link" href="/about.html?mode=short">About</a>');
+			</script>` ) );
 		writeFileSync( join( root, 'guide/index.htm' ), page( 'Guide' ) );
 		writeFileSync( join( root, 'about.html' ), page( 'About' ) );
 		const { origin } = await serve( ( req, res ) => {
@@ -53,18 +60,61 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'captures four static fi
 			expect( $( `#link-${ i }` ).attr( 'href' ) ).toBe( `/${ path.replace( /^website\//, '' ) }${ source.search }${ source.hash }` );
 			source.hash = '';
 			source.searchParams.delete( 'utm_source' );
-			expect( receipt.duplicateRoutes ).toContainEqual( { url: source.href, canonicalUrl: `${ origin }${ canonical }`, path } );
+			expect( receipt.duplicateRoutes ).toContainEqual( { url: source.href, canonicalUrl: `${ origin }${ canonical }`, path, ...( source.search ? { renderedContent: true } : {} ) } );
 		}
 		const aboutPath = routes.get( `${ origin }/about.html` )!;
 		const contact = readDocument( readFileSync( join( outputDir, routes.get( `${ origin }/contact.html` )! ), 'utf8' ) );
 		expect( contact( '#late-link' ).attr( 'href' ) ).toBe( `/${ aboutPath.replace( /^website\//, '' ) }?mode=short` );
-		expect( receipt.duplicateRoutes ).toContainEqual( { url: `${ origin }/about.html?mode=short`, canonicalUrl: `${ origin }/about.html`, path: aboutPath } );
+		expect( receipt.duplicateRoutes ).toContainEqual( { url: `${ origin }/about.html?mode=short`, canonicalUrl: `${ origin }/about.html`, path: aboutPath, renderedContent: true } );
 		const routeFiles = new Map( [ ...routes ].map( ( [ url, path ] ) => [ url, path.replace( /^website\//, '' ) ] ) );
 		expect( checkSelfConsistency( join( outputDir, 'website' ), routeFiles ).pass ).toBe( true );
 		for ( const path of routes.values() ) {
 			const exported = readDocument( readFileSync( join( outputDir, path ), 'utf8' ) );
 			expect( exported( 'a[href]' ).toArray().some( anchor => anchor.attribs.href.includes( origin ) ) ).toBe( false );
 		}
+	} finally {
+		rmSync( root, { recursive: true, force: true } );
+	}
+}, 90_000 );
+
+it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'keeps distinct scripted products and not-found content, and aliases matching products', async ( { serve } ) => {
+	mkdirSync( '.tmp-test', { recursive: true } );
+	const root = mkdtempSync( '.tmp-test/static-products-' );
+	const outputDir = join( root, 'output' );
+	const variants = [ '/product.html', '/product.html?id=1', '/product.html?id=2', '/product.html?id=999', '/product.html?id=1&view=full' ];
+	try {
+		writeFileSync( join( root, 'index.html' ), page( 'Home', variants.map( ( url, i ) => `<a id="product-${ i }" href="${ url }#product">Product ${ i }</a>` ).join( ' ' ) ) );
+		writeFileSync( join( root, 'product.html' ), page( 'Catalog', `<p id="product"></p><script>
+			const id = new URLSearchParams(location.search).get('id');
+			const title = id === '1' ? 'Red product' : id === '2' ? 'Blue product' : id ? 'Product not found' : 'Catalog';
+			document.title = title;
+			document.querySelector('#product').textContent = title;
+			</script>` ).replace( '</head>', '<link rel="canonical" href="/product.html"><meta property="og:url" content="/product.html"></head>' ) );
+		const { origin } = await serve( ( req, res ) => {
+			const { pathname } = new URL( req.url!, 'http://fixture.test' );
+			if ( pathname !== '/' && pathname !== '/product.html' ) return void res.writeHead( 404 ).end();
+			res.writeHead( 200, { 'Content-Type': 'text/html' } ).end( readFileSync( join( root, pathname === '/' ? 'index.html' : pathname ) ) );
+		} );
+		const result = await captureWebsite( {
+			url: `${ origin }/`, outputDir, trustedOrigins: [ origin ], staticFiles: true, routeLimit: 5,
+			deviceMode: 'reflow-only', learnFluid: false,
+		} );
+		expect( result.complete ).toBe( true );
+		expect( result.missingRoutes ).toEqual( [] );
+		const receipt = JSON.parse( readFileSync( result.captureReceiptPath, 'utf8' ) );
+		const routes = new Map< string, string >( receipt.routes.map( ( route: { url: string; path: string } ) => [ route.url, route.path ] ) );
+		expect( [ ...routes.keys() ].sort() ).toEqual( [ '/', ...variants.slice( 0, 4 ) ].map( path => `${ origin }${ path }` ).sort() );
+		const home = readDocument( readFileSync( join( outputDir, routes.get( `${ origin }/` )! ), 'utf8' ) );
+		for ( const [ i, variant ] of variants.entries() ) {
+			const target = `${ origin }${ i === 4 ? variants[ 1 ] : variant }`;
+			const path = routes.get( target )!;
+			const product = readDocument( readFileSync( join( outputDir, path ), 'utf8' ) );
+			expect( product( '#product' ).text() ).toBe( [ 'Catalog', 'Red product', 'Blue product', 'Product not found', 'Red product' ][ i ] );
+			expect( home( `#product-${ i }` ).attr( 'href' ) ).toBe( `/${ path.replace( /^website\//, '' ) }${ new URL( variant, origin ).search }#product` );
+		}
+		expect( receipt.duplicateRoutes ).toEqual( [ {
+			url: `${ origin }${ variants[ 4 ] }`, canonicalUrl: `${ origin }${ variants[ 1 ] }`, path: routes.get( `${ origin }${ variants[ 1 ] }` ), renderedContent: true,
+		} ] );
 	} finally {
 		rmSync( root, { recursive: true, force: true } );
 	}
