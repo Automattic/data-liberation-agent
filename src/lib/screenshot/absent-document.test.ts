@@ -1,9 +1,9 @@
+import { isSignInGateRender } from '../access-gate.js';
 import { describe, it, expect } from 'vitest';
 import {
 	isAbsentDocumentError,
 	isAbsentDocumentRender,
 	isEmptyDocumentRender,
-	isSignInGateRender,
 	isHtmlFragment,
 	nonHtmlDocumentError,
 } from './absent-document.js';
@@ -161,6 +161,16 @@ describe( 'isHtmlFragment', () => {
 
 describe( 'isSignInGateRender', () => {
 	const entry = 'https://app.example/artifact/abc';
+	const form = '<form><label>Password <input type="password"></label><button>Sign in</button></form>';
+	it.each( [
+		[ `<main><h1>Sign in</h1>${ form }</main>`, true, true ],
+		[ `<main><h1>Sign in</h1>${ form }</main>`, false, false ],
+		[ `<header>${ form }</header><main><h1>Welcome</h1></main>`, true, false ],
+		[ `<main><p>Published content</p>${ form }</main>`, true, false ],
+		[ `<main><dialog>${ form }</dialog></main>`, true, false ],
+	] )( 'detects password forms in %s with redirected=%s', ( html, redirected, expected ) => {
+		expect( isSignInGateRender( html, entry, redirected ) ).toBe( expected );
+	} );
 	const prompt = ( link: string ) => `<html><body><div id="root"><h2>Sign in to view this page</h2><a href="${ link }">Sign in</a></div></body></html>`;
 	const content = '<main><h1>Field notes</h1><p>Real paragraphs of published content.</p><p>More of it.</p></main>';
 	it.each( [

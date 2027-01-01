@@ -12,6 +12,7 @@ import { rmSync } from 'node:fs';
 import { relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Browser, BrowserContext, BrowserContextOptions, Page } from 'playwright';
+import { isSignInGateRender, SourceLoginRequiredError } from '../access-gate.js';
 import { createSourceContext, sourceContextOptions } from '../browser-kit/index.js';
 import { attributeSourceDocuments, attributeSourcePhase, forgetSourceDocument } from '../browser-kit/source-traffic.js';
 import { isIntegrityError, orElse } from '../failure-class.js';
@@ -272,7 +273,15 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 		expectedPlayers: route.expectedPlayers,
 		onPlayerSwaps: swaps => { state.playerSwaps = swaps; },
 		requireNonEmptyDocument: linked,
-		refuseSignInGate: ! linked,
+		get refuseSignInGate() {
+			const sourceUrl = run.inventory.entrypoint;
+			if ( ! sourceUrl || ( url !== sourceUrl && url !== run.queue.entryTarget ) ) return undefined;
+			return ( html: string, documentUrl: string ) => {
+				if ( run.lifecycle.retired( url ) || ! isSignInGateRender( html, documentUrl, true ) ) return false;
+				run.lifecycle.refuseLogin( new SourceLoginRequiredError( { sourceUrl, targetUrl: documentUrl } ) );
+				return true;
+			};
+		},
 		absentDocument: linked ? absentDocumentProbe( run, url, attempt ) : undefined,
 		routeDeadlineMs,
 		routeRemainingMs: () => routeDeadlineMs ? Math.max( 1, routeDeadlineMs - ( Date.now() - startedAt ) ) : 600_000,
