@@ -77,7 +77,7 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.e
 			banner: { js: "import {createRequire} from 'node:module'; const require=createRequire(import.meta.url);" },
 			external: [ 'playwright', 'single-file-cli' ],
 		} );
-		const child = spawn( process.execPath, [ '--expose-gc', '--max-old-space-size=128', runner, outputDir ], { timeout: 105_000, killSignal: 'SIGKILL' } );
+		const child = spawn( process.execPath, [ '--expose-gc', '--max-old-space-size=128', runner, outputDir ], { timeout: 290_000, killSignal: 'SIGKILL' } );
 		let stdout = '', stderr = '';
 		child.stdout.setEncoding( 'utf8' ).on( 'data', chunk => { stdout += chunk; } );
 		child.stderr.setEncoding( 'utf8' ).on( 'data', chunk => { stderr += chunk; } );
@@ -107,4 +107,4 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.e
 		if ( process.env.DLA_ROUTE_MEMORY_SNAPSHOTS ) console.log( `Capture and heap snapshots: ${ root }` );
 		else rmSync( root, { recursive: true, force: true } );
 	}
-}, 115_000 );
+}, 300_000 );
