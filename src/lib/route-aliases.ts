@@ -16,6 +16,9 @@
  * alias when its server HTML has no script and is byte-identical to its
  * query-less inventory route, which is fetched once for the comparison. Every uncertain case keeps
  * the route; other routes are never fetched.
+ *
+ * Trusted static sources opt into a separate rule: queries never select a
+ * document, and default documents fold into their directory only on byte proof.
  */
 import { createHash } from 'node:crypto';
 import { readDocument } from './parsed-documents.js';
@@ -23,7 +26,7 @@ import type { SiteRouteScope } from '../platform/types.js';
 import { mapPool } from './concurrency.js';
 import { safeFetch } from './media-fetch/safe-fetch.js';
 import { SOURCE_DOCUMENT_MAX_BYTES, SOURCE_DOCUMENT_MAX_TOTAL_BYTES, sourceDocumentBudgetExceeded } from './source-document-policy.js';
-import { documentRequestUrl } from './url/route-key.js';
+import { documentRequestUrl, staticFileRequestUrl } from './url/route-key.js';
 import { routeInScope, scopedRouteKey } from './url/route-scope.js';
 import { isRouteDrift } from './screenshot/document-integrity.js';
 import type { DiagnosticCode } from './diagnostics/codes.js';
@@ -48,10 +51,48 @@ export const ROUTE_ALIAS_CLIENT_REDIRECT = 'route_alias_client_redirect' as cons
 export interface CanonicalRouteAlias {
 	/** The inventory route that was skipped. */
 	url: string;
-	/** The inventory route it is captured as. */
+	/** The route it is captured as, which may be introduced by the alias. */
 	canonicalUrl: string;
 	/** Set when byte-identical server HTML, not `rel=canonical`, proved the alias. */
 	identicalDocument?: true;
+	/** A static-file alias carries its navigation query into the export. */
+	staticFiles?: true;
+}
+
+/** Share bounded index/directory proofs across entry resolution and discovery. */
+export class StaticFileAliases {
+	private readonly digests = new Map< string, Promise< string | undefined > >();
+
+	constructor( readonly origin: string, private readonly fetch = safeFetch ) {}
+
+	private digest( url: string ): Promise< string | undefined > {
+		let proof = this.digests.get( url );
+		if ( ! proof ) {
+			proof = this.fetch( url, {
+				timeoutMs: ROUTE_ALIAS_LIMITS.requestTimeoutMs, maxBytes: ROUTE_ALIAS_LIMITS.maxDocumentBytes,
+				maxRedirects: 0,
+			} ).then( response => response.status === 200 && /^text\/html(?:;|$)/i.test( response.headers.get( 'content-type' ) ?? '' )
+				? createHash( 'sha256' ).update( response.body ).digest( 'hex' ) : undefined, () => undefined );
+			this.digests.set( url, proof );
+		}
+		return proof;
+	}
+
+	async aliases( urls: readonly string[], routeScope?: SiteRouteScope ): Promise< CanonicalRouteAlias[] > {
+		const aliases = await mapPool( urls, ROUTE_ALIAS_LIMITS.concurrency, async ( url ): Promise< CanonicalRouteAlias | undefined > => {
+			if ( new URL( url ).origin !== this.origin || ! routeInScope( url, routeScope ) ) return;
+			const base = staticFileRequestUrl( url );
+			if ( /\/index\.html?$/.test( new URL( base ).pathname ) ) {
+				const directory = new URL( './', base ).href;
+				if ( routeInScope( directory, routeScope ) ) {
+					const [ index, folder ] = await Promise.all( [ this.digest( base ), this.digest( directory ) ] );
+					if ( index && index === folder ) return { url, canonicalUrl: directory, identicalDocument: true, staticFiles: true };
+				}
+			}
+			if ( url !== base ) return { url, canonicalUrl: base, staticFiles: true };
+		} );
+		return aliases.filter( ( alias ): alias is CanonicalRouteAlias => alias !== undefined );
+	}
 }
 
 export interface RouteAliasProbeInput {

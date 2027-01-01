@@ -18,6 +18,17 @@ function entry( dir: string, filename: string, url: string, html: string ): Rout
 }
 
 describe( 'capture export route stage', () => {
+	it( 'maps a static query alias to the retained file with its query, without putting the query on the receipt path', () => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const dir = mkdtempSync( join( '.tmp-test', 'liberation-static-alias-' ) ); dirs.push( dir );
+		const home = entry( dir, 'root.html', 'https://example.com/', '<h1>Home</h1>' );
+		const contact = entry( dir, 'contact.html', 'https://example.com/contact.html', '<h1>Contact</h1>' );
+		const url = `${ contact.url }?room=x`;
+		const { canonicalRouteAliases, duplicateRoutes, routePathOf } = allocateCaptureRoutes( [ home, contact ], home.url, [], [], [ { url, canonicalUrl: contact.url, staticFiles: true } ] );
+		const path = routePathOf( contact.url );
+		expect( canonicalRouteAliases.get( url ) ).toBe( `${ path }?room=x` );
+		expect( duplicateRoutes ).toEqual( [ { url, canonicalUrl: contact.url, path: `website/${ path }` } ] );
+	} );
 	it( 'proves canonical aliases despite adapter-declared asset version skew, but keeps content differences', () => {
 		mkdirSync( '.tmp-test', { recursive: true } );
 		const dir = mkdtempSync( join( '.tmp-test', 'liberation-loader-alias-' ) ); dirs.push( dir );

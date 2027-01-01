@@ -256,7 +256,8 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 	nonContentAttributes: readonly string[] = [],
 	routeScope?: SiteRouteScope,
 	/** What the browser measured a captured route showing (`shownContentDigest`); undefined when nothing was measured. */
-	shownContent: ( url: string ) => string | undefined = () => undefined
+	shownContent: ( url: string ) => string | undefined = () => undefined,
+	staticFiles = false,
 ): RouteStage<T> {
 	const normalizedSourceUrl = normalizedUrl( sourceUrl );
 	const requestedEntrypointCandidates = capturedEntries.filter( ( { url } ) => documentRequestUrl( url ) === documentRequestUrl( sourceUrl ) );
@@ -405,10 +406,11 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 		return shown !== undefined && shown === shownContent( right.url );
 	};
 	const contentAliasPartners = new Map< string, string >();
+	// Static capture already checked the response bytes; equal rendered DOM is not proof there.
 	// A directory and its default document (`/` and `/index.html`) share one
 	// natural path. They are one route when they render the same document;
 	// otherwise reserve natural paths before suffixing.
-	for ( const entry of capturedEntries ) {
+	for ( const entry of staticFiles ? [] : capturedEntries ) {
 		const url = new URL( entry.url );
 		if ( url.search || url.hash || ! url.pathname.endsWith( '/index.html' ) ) continue;
 		const directoryUrl = new URL( './', url ).href;
@@ -592,12 +594,12 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 	// the browser, so their result is recorded here to match a capture that had
 	// run them and collapsed them: the canonical route's own page carries the
 	// alias's link key, so exported links to the alias resolve to it.
-	for ( const { url, canonicalUrl } of preCaptureAliases ) {
+	for ( const { url, canonicalUrl, staticFiles } of preCaptureAliases ) {
 		const targetEntry = entryForAddress( canonicalUrl );
 		if ( ! targetEntry || ! retained.has( targetEntry ) ) continue;
 		const routePath = routePathOf( targetEntry.url );
 		duplicateRoutes.push( { url, canonicalUrl: targetEntry.url, path: `website/${ routePath }` } );
-		canonicalRouteAliases.set( documentRequestUrl( url ), routePath );
+		canonicalRouteAliases.set( documentRequestUrl( url ), staticFiles ? `${ routePath }${ new URL( url ).search }` : routePath );
 	}
 	return { entrypointUrl, entrypointEntry: entrypointCandidates[ 0 ], routePathOf, retainedEntries, duplicateRoutes, canonicalRouteAliases, portableRedirects, missingRedirectTargets, duplicateSourceData, pathDiagnostics };
 }

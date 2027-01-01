@@ -18,7 +18,10 @@ import { refuseRedirectedLogin } from '../access-gate.js';
 import { decodeHtml } from '../decode-html.js';
 import { detect, type DetectionResult } from '../detect-platform/index.js';
 import type { DiagnosticCode } from '../diagnostics/codes.js';
+import { StaticFileAliases, type CanonicalRouteAlias } from '../route-aliases.js';
+import { documentRequestUrl, staticFileRequestUrl } from '../url/route-key.js';
 import { safeFetch } from '../media-fetch/safe-fetch.js';
+import { SameOriginViolation } from '../screenshot/same-origin.js';
 import { isNavigationTimeout, maxSourceNavigationBudgetMs, SOURCE_NAVIGATION_LIMITS, SOURCE_NAVIGATION_SLOW } from '../source-navigation.js';
 import { THROTTLE_STATUSES, type SourceRequestGovernors } from '../source-request-governor.js';
 import { completeSourceTlsChain } from '../tls-aia.js';
@@ -34,6 +37,8 @@ export interface EntrySource {
 	detection: DetectionResult;
 	adapter: PlatformAdapter;
 	routeScope?: SiteRouteScope;
+	staticFileAliases?: StaticFileAliases;
+	entryAliases?: CanonicalRouteAlias[];
 	/** Findings from the entry fetch and route scope, reported as discovery diagnostics. */
 	scopeDiagnostics: Array< { code: DiagnosticCode; url: string; reason: string } >;
 }
@@ -42,7 +47,11 @@ export async function resolveEntrySource( config: EntrySourceConfig, dependencie
 	const browser = config.acquisition !== 'http';
 	if ( browser ) await ( await import( '../browser-kit/ensure-capture-browser.js' ) ).ensureCaptureBrowser();
 	const scopeDiagnostics: EntrySource['scopeDiagnostics'] = [];
-	const entryUrl = await resolveEntryUrl( config.url );
+	const staticFileAliases = config.staticFiles ? new StaticFileAliases( new URL( config.url ).origin, ( url, opts ) => safeFetch( url, { ...opts, governors } ) ) : undefined;
+	const entryAliases = await staticFileAliases?.aliases( [ documentRequestUrl( config.url ) ] );
+	const entryUrl = staticFileAliases
+		? entryAliases?.[ 0 ]?.canonicalUrl ?? staticFileRequestUrl( config.url )
+		: await resolveEntryUrl( config.url );
 	const response = await fetchEntryDocument( entryUrl, governors, { session: browser, diagnostics: scopeDiagnostics } );
 	// The governor already waited out Retry-After; a still-throttled entry would
 	// detect from a throttle page. Other statuses keep their browser capture.
@@ -50,6 +59,9 @@ export async function resolveEntrySource( config: EntrySourceConfig, dependencie
 		throw new Error( `entry_document_throttled: Entry document ${ response.finalUrl } is still throttled (HTTP ${ response.status }) after Retry-After` ); // failure-class: operational
 	}
 	let sourceUrl = response.finalUrl;
+	if ( staticFileAliases && new URL( sourceUrl ).origin !== staticFileAliases.origin ) {
+		throw new SameOriginViolation( [ sourceUrl ], staticFileAliases.origin );
+	}
 	const entryHtml = response.body && response.headers
 		? decodeHtml( new Uint8Array( response.body ), response.headers.get( 'content-type' ) ?? '', { fatal: false } )
 		: '';
@@ -69,7 +81,7 @@ export async function resolveEntrySource( config: EntrySourceConfig, dependencie
 	}
 	// failure-class: programmer
 	if ( ! browser && ! adapter.acquisition ) throw new UnsupportedCapturePlatformError( `Platform ${ adapter.id } has no HTTP acquisition profile` );
-	return { sourceUrl, entryHtml, detection, adapter, routeScope, scopeDiagnostics };
+	return { sourceUrl, entryHtml, detection, adapter, routeScope, scopeDiagnostics, staticFileAliases, entryAliases };
 }
 
 /**

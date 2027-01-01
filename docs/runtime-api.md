@@ -143,7 +143,7 @@ Each GitHub Release attaches the package's `npm pack` tarball, **`data-blocks-en
 
 Node source requests use only allowed addresses from the connection’s lookup. Source browser contexts check the peer address of main-frame documents, and Playwright API responses are checked before their content is used. Chromium applies its own address-space checks to subresources.
 
-For a local source you control, pass `trustedOrigins` to `captureWebsite` or `inspectSource`, or wrap runtime calls in `runWithTrustedOrigins([origin], () => …)`. Trust matches the exact scheme, host, and port. Copies served by this process are allowed on their registered loopback origins while their servers are running.
+For a local source you control, pass `trustedOrigins` to `captureWebsite` or `inspectSource`, or wrap runtime calls in `runWithTrustedOrigins([origin], () => …)`. Trust matches the exact scheme, host, and port. Copies served by this process are allowed on their registered loopback origins while their servers are running. For a plain static file server, pass `staticFiles: true` to `captureWebsite` together with the source's exact origin in `trustedOrigins`. Capture requests query-free routes, records query variants and byte-identical directory/index addresses as aliases, and preserves queries and fragments on exported links.
 
 | Operation | Inputs | Result and failure contract |
 | --- | --- | --- |

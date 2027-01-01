@@ -96,13 +96,15 @@ function catalogSignals( sourceUrl: string, contentSource: StructuredContentSour
 	};
 }
 
-export function canonicalAliasDiagnostic( { url, canonicalUrl, identicalDocument }: CanonicalRouteAlias ): RouteDiagnostic {
+export function canonicalAliasDiagnostic( { url, canonicalUrl, identicalDocument, staticFiles }: CanonicalRouteAlias ): RouteDiagnostic {
 	return identicalDocument ? {
 		code: ROUTE_ALIAS_IDENTICAL_DOCUMENT, url: documentRequestUrl( url ),
 		reason: `Route skipped before capture: its server HTML is byte-identical to ${ documentRequestUrl( canonicalUrl ) }, another inventory route`,
 	} : {
-		code: ROUTE_ALIAS_CANONICAL, url: documentRequestUrl( url ),
-		reason: `Route skipped before capture: its server-HTML rel=canonical resolves to ${ documentRequestUrl( canonicalUrl ) }, another inventory route`,
+		code: staticFiles ? 'route_alias_static_query' : ROUTE_ALIAS_CANONICAL, url: documentRequestUrl( url ),
+		reason: staticFiles
+			? `Route skipped before capture: the query does not select a different static file from ${ canonicalUrl }`
+			: `Route skipped before capture: its server-HTML rel=canonical resolves to ${ documentRequestUrl( canonicalUrl ) }, another inventory route`,
 	};
 }
 
@@ -162,20 +164,28 @@ export async function discoverRoutes( config: RoutePlanConfig, source: EntrySour
 	// Structured content already declares each entry's canonical permalink. Do
 	// not fetch every entry merely to rediscover that identity before derivation.
 	const feedPermalinks = new Set( contentEntries.map( entry => entry.permalink ) );
-	const aliasProbe = await probeCanonicalRouteAliases( { sourceUrl, urls: inventoryUrls.filter( url => ! feedPermalinks.has( url ) ), routeScope } );
-	const aliasKeys = new Set( aliasProbe.aliases.map( ( { url } ) => documentRequestUrl( url ) ) );
-	if ( aliasProbe.aliases.length ) {
-		process.stderr.write( `[capture] canonical route aliases: ${ aliasProbe.aliases.length } of ${ inventoryUrls.length } inventory routes skipped before capture; their rel=canonical or identical server HTML is another inventory route (${ aliasProbe.probes } server-HTML probes)\n` );
+	let aliases: CanonicalRouteAlias[];
+	let prunedInventoryUrls: string[];
+	if ( source.staticFileAliases ) {
+		const discovered = await source.staticFileAliases.aliases( inventoryUrls.filter( url => url !== sourceUrl ), routeScope );
+		const byUrl = new Map( [ ...( source.entryAliases ?? [] ), ...discovered ].map( alias => [ alias.url, alias ] ) );
+		aliases = [ ...byUrl.values() ];
+		prunedInventoryUrls = await normalizeDiscoveredRoutes( inventoryUrls.map( url => byUrl.get( url )?.canonicalUrl ?? url ) );
+	} else {
+		const aliasProbe = await probeCanonicalRouteAliases( { sourceUrl, urls: inventoryUrls.filter( url => ! feedPermalinks.has( url ) ), routeScope } );
+		aliases = aliasProbe.aliases;
+		const aliasKeys = new Set( aliases.map( ( { url } ) => documentRequestUrl( url ) ) );
+		prunedInventoryUrls = inventoryUrls.filter( url => ! aliasKeys.has( documentRequestUrl( url ) ) );
+		if ( aliases.length ) {
+			process.stderr.write( `[capture] canonical route aliases: ${ aliases.length } of ${ inventoryUrls.length } inventory routes skipped before capture; their rel=canonical or identical server HTML is another inventory route (${ aliasProbe.probes } server-HTML probes)\n` );
+		}
 	}
 	return {
 		title: inventory.siteMeta?.title,
 		diagnostics: [ ...inventory.diagnostics, ...excludedActions.values(), ...omissions ],
 		probeOmissions,
 		contentSource, structuredContent, contentEntries, inventoryUrls,
-		prunedInventoryUrls: aliasProbe.aliases.length
-			? inventoryUrls.filter( url => ! aliasKeys.has( documentRequestUrl( url ) ) )
-			: inventoryUrls,
-		aliases: aliasProbe.aliases, spellings,
+		prunedInventoryUrls, aliases, spellings,
 	};
 }
 
@@ -231,7 +241,7 @@ export async function selectRoutes( config: RoutePlanConfig, source: EntrySource
 		const { renderedEntryNavigation } = await import( '../entry-navigation.js' );
 		for ( const href of await renderedEntryNavigation( sourceUrl, governors, adapter.sourceTelemetry ) ) navigationTargets.add( normalizedUrl( discovered.spellings.of( href ) ) );
 	}
-	if ( routeLimit === 'templates' ) {
+	if ( routeLimit === 'templates' || source.staticFileAliases ) {
 		for ( const { url, canonicalUrl } of discovered.aliases ) {
 			if ( navigationTargets.has( normalizedUrl( url ) ) ) navigationTargets.add( normalizedUrl( canonicalUrl ) );
 		}

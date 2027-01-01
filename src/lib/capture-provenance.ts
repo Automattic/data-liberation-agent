@@ -21,6 +21,7 @@ export interface CaptureProducer {
  */
 export interface CaptureOptionsRecord {
 	acquisition: 'browser' | 'http';
+	staticFiles?: true;
 	/** Routes with frozen baseline reference evidence: a count (entrypoint first) or every route. */
 	referenceSample: number | 'all';
 	/** True when reference cells were left for `data-liberation reference <dir>`. */
@@ -63,7 +64,7 @@ export function captureProducer( packageUrl?: string ): CaptureProducer | undefi
 }
 
 export type CaptureProvenanceOptions = Pick< CaptureOptions,
-	'acquisition' | 'producerPackage' | 'routeLimit' | 'routeReserveMs' | 'routeDeadlineMs' |
+	'acquisition' | 'staticFiles' | 'producerPackage' | 'routeLimit' | 'routeReserveMs' | 'routeDeadlineMs' |
 	'deviceMode' | 'learnFluid' | 'captureImages' | 'resume' | 'linkedPages' | 'http' | 'maxFileBytes' | 'maxTotalBytes' | 'maxFiles'
 >;
 
@@ -77,6 +78,7 @@ export function captureProvenance(
 		producer: captureProducer( options.producerPackage ),
 		captureOptions: {
 			acquisition: http ? 'http' : 'browser',
+			...( options.staticFiles ? { staticFiles: true as const } : {} ),
 			referenceSample: resolved.referenceSample ?? 'all',
 			deferReference: resolved.deferReference,
 			routeLimit: options.routeLimit ?? ( resolved.timeBudgetMs !== undefined ? 'time-budget' : 'all' ),

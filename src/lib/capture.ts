@@ -79,6 +79,8 @@ export interface CaptureOptions {
 	 * named the guard behaves exactly as before. Default: nothing vouched.
 	 */
 	trustedOrigins?: string[];
+	/** The explicitly trusted source serves static files; queries do not select documents. */
+	staticFiles?: boolean;
 	http?: import('./capture-http.js').HttpCaptureOptions;
 	/**
 	 * Route budget shared by browser and HTTP acquisition: capture at most this
@@ -327,7 +329,10 @@ export async function captureWebsite(
 	// this path — discovery, browser request routing, media, sitemap, HTTP
 	// acquisition and each redirect hop — sees exactly that set through the
 	// capture context. Malformed entries reject here, before any work starts.
-	normalizeTrustedOrigins( options.trustedOrigins );
+	const trusted = normalizeTrustedOrigins( options.trustedOrigins );
+	if ( options.staticFiles && ! trusted.has( new URL( options.url ).origin ) ) {
+		throw new TypeError( '--static-files requires --trusted-origin for the source origin (staticFiles requires matching trustedOrigins)' );
+	}
 	const config = await captureRunConfig( options );
 	const governors = new SourceRequestGovernors({ captureDeadline: config.browser.timeBudget?.abandonAt });
 	return sourceRequestContext.run(governors, async () => {

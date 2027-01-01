@@ -5,6 +5,7 @@ import {
 	probeCanonicalRouteAliases,
 	canonicalAliasCandidates,
 	queryOnlyCanonicalTarget,
+	StaticFileAliases,
 } from './route-aliases.js';
 
 function document( html: string, finalUrl = 'https://fixture.test/x' ): SafeFetchResult {
@@ -22,6 +23,24 @@ function fetchFixture( respond: ( url: string ) => SafeFetchResult | Error | Pro
 	} ) as unknown as typeof import('./media-fetch/safe-fetch.js').safeFetch;
 	return { seen, fetch };
 }
+
+it( 'proves default documents by bytes and shares the proof across alias batches', async () => {
+	const origin = 'https://fixture.test';
+	const { fetch, seen } = fetchFixture( url => document( url.endsWith( '.htm' ) ? 'different' : '<script src="site.js"></script>', url ) );
+	const resolver = new StaticFileAliases( origin, fetch );
+	const root = `${ origin }/`;
+	const index = `${ root }index.html`;
+	const other = `${ root }index.htm`;
+	const queryOnly = `${ root }contact.html`;
+	expect( await resolver.aliases( [ index, other, `${ queryOnly }?room=x` ] ) ).toEqual( [
+		{ url: index, canonicalUrl: root, identicalDocument: true, staticFiles: true },
+		{ url: `${ queryOnly }?room=x`, canonicalUrl: queryOnly, staticFiles: true },
+	] );
+	expect( await resolver.aliases( [ `${ index }?a=1` ] ) ).toEqual( [
+		{ url: `${ index }?a=1`, canonicalUrl: root, identicalDocument: true, staticFiles: true },
+	] );
+	expect( seen.sort() ).toEqual( [ root, other, index ].sort() );
+} );
 
 describe( 'canonical route-alias candidates', () => {
 	it( 'names query-only siblings of another inventory route; singletons and base routes are never candidates', () => {

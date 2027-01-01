@@ -45,6 +45,7 @@ export class LinkedFrontier {
 	readonly limits: Required<LinkedPageLimits>;
 	private readonly deadline: number;
 	private readonly routeIdentities = new Map<string, string>();
+	private readonly staticAliasAddresses = new Set<string>();
 	private readonly capturePageLimit?: number;
 	private readonly templateSample?: (url: string) => string | undefined;
 	private readonly nonPage?: (url: string) => NonPage | undefined;
@@ -55,6 +56,7 @@ export class LinkedFrontier {
 		private aliasRecords: readonly CanonicalRouteAlias[] = [],
 		private readonly runtime?: { sourceUrl: string; runtimePaths?: readonly string[] },
 		private readonly spellings = new RouteSpellings(routeScope)) {
+		for (const alias of aliasRecords) if (alias.staticFiles) this.staticAliasAddresses.add(this.spellings.of(alias.url));
 		this.capturePageLimit = limits.capturePageLimit;
 		this.templateSample = limits.templateSample;
 		this.nonPage = limits.nonPage;
@@ -70,8 +72,19 @@ export class LinkedFrontier {
 		this.deadline = now + this.limits.timeoutMs;
 	}
 
+	/** Static aliases can introduce a query-free target that is not yet in the queue. */
+	staticAliasTarget( url: string ): string {
+		if (!this.staticAliasAddresses.size) return url;
+		const address = this.spellings.of( url );
+		const target = this.aliases.get( address );
+		if ( target === undefined || !this.staticAliasAddresses.has( address ) ) return url;
+		this.aliased.set( address, target );
+		return target;
+	}
+
 	registerAliases( aliases: readonly CanonicalRouteAlias[] ): void {
 		this.aliases = new Map( [ ...this.aliases, ...aliases.map( ( { url, canonicalUrl } ) => [ this.spellings.of( url ), this.spellings.of( canonicalUrl ) ] as const ) ] );
+		for (const alias of aliases) if (alias.staticFiles) this.staticAliasAddresses.add(this.spellings.of(alias.url));
 		this.aliasRecords = [ ...this.aliasRecords, ...aliases ];
 	}
 

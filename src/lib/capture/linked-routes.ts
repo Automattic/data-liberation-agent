@@ -55,9 +55,11 @@ export function linkedRouteHooks( config: BrowserPassConfig, source: EntrySource
 			for ( const url of candidates ) aliasInventory.add( url );
 			const candidateUrls = candidates.filter( url => ! aliasOffered.has( documentRequestUrl( url ) ) && ! actionUrlExclusion( url ) && ! platformRuntimeExclusion( url, sourceUrl, adapter.runtimePaths ) );
 			for ( const url of candidateUrls ) aliasOffered.add( documentRequestUrl( url ) );
-			const { aliases } = await probeCanonicalRouteAliases( {
-				sourceUrl, urls: [ ...aliasInventory ], candidateUrls, routeScope,
-			}, { fetch: ( url, opts ) => safeFetch( url, { ...opts, governors } ) } );
+			const aliases = source.staticFileAliases
+				? await source.staticFileAliases.aliases( candidateUrls, routeScope )
+				: ( await probeCanonicalRouteAliases( {
+					sourceUrl, urls: [ ...aliasInventory ], candidateUrls, routeScope,
+				}, { fetch: ( url, opts ) => safeFetch( url, { ...opts, governors } ) } ) ).aliases;
 			plan.aliases.push( ...aliases );
 			for ( const alias of aliases ) plan.discoveryDiagnostics.push( canonicalAliasDiagnostic( alias ) );
 			return aliases;
@@ -118,7 +120,9 @@ function frontierGrouping( config: BrowserPassConfig, source: EntrySource, plan:
 	return {
 		groupLinkedRoutes: async ( candidates: string[] ) => {
 			const grouped = new Set( report.groups.flatMap( group => group.members ) );
-			const urls = candidates.filter( url => ! plan.aliases.some( alias => alias.url === url ) && ! grouped.has( url ) && ! offered.has( url ) && ! actionUrlExclusion( url ) && ! platformRuntimeExclusion( url, sourceUrl, adapter.runtimePaths ) ).slice( 0, remaining );
+			const staticTargets = source.staticFileAliases ? new Map( plan.aliases.filter( alias => alias.staticFiles ).map( alias => [ alias.url, alias.canonicalUrl ] ) ) : undefined;
+			const targets = staticTargets ? [ ...new Set( candidates.map( url => staticTargets.get( url ) ?? url ) ) ] : candidates;
+			const urls = targets.filter( url => ! plan.aliases.some( alias => alias.url === url ) && ! grouped.has( url ) && ! offered.has( url ) && ! actionUrlExclusion( url ) && ! platformRuntimeExclusion( url, sourceUrl, adapter.runtimePaths ) ).slice( 0, remaining );
 			const startedAt = Date.now();
 			const deadline = startedAt + limits.timeBudgetMs - spentMs;
 			if ( sampleBytes && sampleBytes.spent >= limits.maxTotalBytes ) return;
