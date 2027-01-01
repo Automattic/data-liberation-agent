@@ -54,6 +54,7 @@ export interface SourceLoad {
 }
 
 interface SourceLoadInput {
+	refuseSignInGate?: ( html: string, documentUrl: string ) => boolean;
 	page: Page;
 	url: string;
 	viewport: Viewport;
@@ -404,6 +405,15 @@ async function loadSource( args: SourceLoadInput, onConsentResize?: () => void )
 	};
 	const gated = await placeAccessGate( true );
 	if ( ! gated ) return undefined;
+	// Read the login document before overlay dismissal can remove its form.
+	const refuseSignInGate = args.refuseSignInGate;
+	if ( gated === 'none' && refuseSignInGate ) {
+		try {
+			if ( refuseSignInGate( await withEvaluateTimeout( page.content(), evaluateTimeoutMs ), navigationUrl ) ) return undefined;
+		} catch ( error ) {
+			return stoppedResponding( error, 'entry sign-in gate' );
+		}
+	}
 	// Preserve one-way scroll-driven classes before overlays, probes or lazy-load scroll.
 	await withEvaluateTimeout( markInitialScrollClasses( page ), evaluateTimeoutMs );
 	// Dismiss takeover modals / consent banners BEFORE lazy-load (a modal's

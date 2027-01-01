@@ -1,4 +1,5 @@
-import { writeFileSync, renameSync, existsSync, readFileSync, mkdirSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { deserialize, serialize } from 'node:v8';
 import { dirname, join } from 'node:path';
 import type { DismissedOverlay } from './page-helpers.js';
 import type { InteractionStatesReport } from './interaction-capture.js';
@@ -148,34 +149,41 @@ interface ManifestFile {
 /**
  * Serializes concurrent writes to manifest.json, failures.json, and the slug
  * collision map. Uses a single promise chain so operations are ordered.
- * Atomic writes via tmp + rename.
+ * Atomic publication via tmp + rename. The browser pass spools route entries
+ * (including interaction documents) and publishes them one at a time, so
+ * completed routes do not keep their evidence on the client heap.
  */
 export class ManifestQueue {
   private chain: Promise<void> = Promise.resolve();
-  private manifest: ManifestFile = { version: 1, entries: {} };
+  private readonly entries = new Map<string, ManifestEntry | number>();
+  private spoolDir?: string;
+  private nextEntry = 0;
   private failures: FailureEntry[] = [];
   private slugSeen = new Map<string, number>();
   private manifestPath: string;
   private failuresPath: string;
 
-  constructor(manifestPath: string) {
+  constructor(manifestPath: string, private readonly spoolEntries = false) {
     this.manifestPath = manifestPath;
     this.failuresPath = join(dirname(manifestPath), 'failures.json');
   }
 
   async init(): Promise<void> {
     mkdirSync(dirname(this.manifestPath), { recursive: true });
+    let saved: ManifestFile | undefined;
     if (existsSync(this.manifestPath)) {
       try {
-        const parsed = JSON.parse(readFileSync(this.manifestPath, 'utf8')) as ManifestFile;
-        if (parsed.version === 1 && parsed.entries) {
-          this.manifest = parsed;
-          for (const e of Object.values(parsed.entries)) {
-            const base = e.slug.replace(/-\d+$/, '');
-            this.slugSeen.set(base, (this.slugSeen.get(base) ?? 0) + 1);
-          }
-        }
+        saved = JSON.parse(readFileSync(this.manifestPath, 'utf8')) as ManifestFile;
       } catch { /* corrupt — start fresh */ }
+    }
+    if (saved?.version === 1 && saved.entries) {
+      for (const [url, entry] of Object.entries(saved.entries)) {
+        const base = entry.slug.replace(/-\d+$/, '');
+        this.slugSeen.set(base, (this.slugSeen.get(base) ?? 0) + 1);
+        // The published manifest is already on disk; move resumed entries to
+        // the same per-route store used by fresh captures.
+        this.storeEntry(url, entry);
+      }
     }
     if (existsSync(this.failuresPath)) {
       try {
@@ -186,8 +194,8 @@ export class ManifestQueue {
 
   updateEntry(url: string, entry: ManifestEntry): Promise<void> {
     const p = this.chain.then(() => {
-      const prior = this.manifest.entries[url] ?? {} as ManifestEntry;
-      this.manifest.entries[url] = { ...prior, ...entry };
+      const prior = this.getEntry(url);
+      this.storeEntry(url, { ...prior, ...entry });
     });
     this.chain = p;
     return p;
@@ -196,7 +204,9 @@ export class ManifestQueue {
   /** Forget a stored route that is no longer one. */
   removeEntry(url: string): Promise<void> {
     const p = this.chain.then(() => {
-      delete this.manifest.entries[url];
+      const stored = this.entries.get(url);
+      if (typeof stored === 'number') rmSync(this.entryPath(stored));
+      this.entries.delete(url);
     });
     this.chain = p;
     return p;
@@ -221,12 +231,37 @@ export class ManifestQueue {
 
   /** Lookup an existing entry by URL (used to reuse slug on resume). */
   getEntry(url: string): ManifestEntry | undefined {
-    return this.manifest.entries[url];
+    const stored = this.entries.get(url);
+    return typeof stored === 'number' ? deserialize(readFileSync(this.entryPath(stored))) as ManifestEntry : stored;
   }
 
   /** URLs with a manifest entry. */
   urls(): string[] {
-    return Object.keys(this.manifest.entries);
+    return [...this.entries.keys()];
+  }
+
+  private entryPath(id: number): string {
+    return join(this.spoolDir!, String(id));
+  }
+
+  private storeEntry(url: string, entry: ManifestEntry): void {
+    if (!this.spoolEntries) {
+      this.entries.set(url, entry);
+      return;
+    }
+    this.spoolDir ??= mkdtempSync(join(dirname(this.manifestPath), '.manifest-entries-'));
+    const id = (this.entries.get(url) as number | undefined) ?? this.nextEntry++;
+    // Keep undefined properties until publication: they clear older fields
+    // during a merge and retain their property order if populated later.
+    this._writeAtomic(this.entryPath(id), serialize(entry));
+    this.entries.set(url, id);
+  }
+
+  /** Release the browser pass's private spool after its last manifest lookup. */
+  dispose(): void {
+    if (this.spoolDir) rmSync(this.spoolDir, { recursive: true, force: true });
+    this.spoolDir = undefined;
+    this.entries.clear();
   }
 
   /** Claim a slug through the serialization chain. */
@@ -250,10 +285,29 @@ export class ManifestQueue {
   /** Force all queued ops through, then write atomically. */
   async flush(): Promise<void> {
     await this.chain;
-    this._writeAtomic(this.manifestPath, JSON.stringify(this.manifest, null, 2));
+    if (this.spoolEntries) this.publishSpooledEntries();
+    else this._writeAtomic(this.manifestPath, JSON.stringify({ version: 1, entries: Object.fromEntries(this.entries) }, null, 2));
     if (this.failures.length > 0) {
       this._writeAtomic(this.failuresPath, JSON.stringify(this.failures, null, 2));
     }
+  }
+
+  private publishSpooledEntries(): void {
+    const tmp = this.manifestPath + '.tmp';
+    const fd = openSync(tmp, 'w');
+    try {
+      writeFileSync(fd, '{\n  "version": 1,\n  "entries": {');
+      let separator = '\n';
+      for (const url of this.entries.keys()) {
+        const json = JSON.stringify(this.getEntry(url), null, 2).replace(/\n/g, '\n    ');
+        writeFileSync(fd, `${separator}    ${JSON.stringify(url)}: ${json}`);
+        separator = ',\n';
+      }
+      writeFileSync(fd, this.entries.size ? '\n  }\n}' : '}\n}');
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, this.manifestPath);
   }
 
   /** Wipe failures on --force. */
@@ -265,7 +319,7 @@ export class ManifestQueue {
     return p;
   }
 
-  private _writeAtomic(path: string, content: string): void {
+  private _writeAtomic(path: string, content: string | Buffer): void {
     const tmp = path + '.tmp';
     writeFileSync(tmp, content);
     renameSync(tmp, path);

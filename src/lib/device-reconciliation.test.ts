@@ -316,6 +316,7 @@ describe( 'device component reconciliation', () => {
 		expect( $( 'button' ).closest( '[data-blocks-engine-capture-device-only="tablet"]' ) ).toHaveLength( 2 );
 	} );
 
+	// The skipped cases wait for OWN_FILES_ENABLED (blocks-engine#11045 and blocks-engine#11046).
 	describe( 'one picture in files of each device\'s own', () => {
 		const css = '<style>body{margin:0}.photo{width:100%;height:100%;display:block}.frame .photo{border-radius:9px}.frame .photo:before{content:""}</style>';
 		const file = ( name: string, width: number, height: number ) => `https://cdn.test/${ name }.png/v1/fill/w_${ width },h_${ height }/${ name }.png`;
@@ -323,7 +324,7 @@ describe( 'device component reconciliation', () => {
 		const devices = { ...selection, documents: [ 'desktop', 'phone' ] };
 		const desktop = page( 'width=device-width, initial-scale=1', 332, 332 );
 
-		for ( const [ name, width, height ] of [ [ 'the same shape', 230, 230 ], [ 'another crop', 230, 120 ] ] as const ) it.skipIf( process.env.SKIP_BROWSER_TESTS )( `stores one image and loads the file each device's own document loads: ${ name }`, async ( { browser } ) => {
+		for ( const [ name, width, height ] of [ [ 'the same shape', 230, 230 ], [ 'another crop', 230, 120 ] ] as const ) it.skip( `stores one image and loads the file each device's own document loads: ${ name }`, async ( { browser } ) => {
 			const phone = page( 'width=320, user-scalable=yes', width, height );
 			const { body } = reconcileDeviceDocuments( { desktop, phone }, devices );
 			const $ = cheerio.load( body );
@@ -358,7 +359,7 @@ describe( 'device component reconciliation', () => {
 		const cardPage = ( viewport: string, container: string, width: number, height: number, density = 1 ) => `<!doctype html><html><head><meta name="viewport" content="${ viewport }"></head><body><main id="content"><div id="card"><div class="${ container }"><p id="text">Fresh cake</p><div><img alt="Cake" style="object-fit:cover;width:${ width }px;height:${ height }px" src="${ file( 'cake', density * width, density * height ) }"></div></div></div></main></body></html>`;
 		const wideCard = cardPage( 'width=device-width', 'wide', 480, 240 );
 
-		it.each( [
+		it.skip.each( [
 			[ 'fewer pixels for a smaller box', 120, 60, 1 ],
 			[ 'the desktop\'s pixels for a smaller box', 240, 120, 2 ],
 			[ 'a denser file for a smaller box', 240, 120, 4 ],
@@ -673,6 +674,27 @@ describe( 'device component reconciliation', () => {
 		expect( $( '#first > #story' ).attr( 'data-blocks-engine-capture-device-hide' ) ).toBe( 'tablet' );
 		expect( $( '#second > #story--data-blocks-engine-capture-tablet' ).attr( 'data-blocks-engine-capture-device-only' ) ).toBe( 'tablet' );
 		expect( $( '[data-blocks-engine-capture-responsive-fragment="story"]' ) ).toHaveLength( 2 );
+	} );
+
+	it.each( [ [ 'desktop' ], [ 'tablet' ], [ 'phone' ] ] )( 'gives a device that missed a landing (%s) the marker and link target the others saw', missed => {
+		const page = ( device: string ) => document( `<a id="more" ${ device === missed ? 'href="/services" data-blocks-engine-capture-anchor-unresolved="runtime trigger click failed"' : 'href="/services#story"' } data-blocks-engine-capture-anchor-fragment="story">More</a><section id="tale">${
+			device === missed ? '' : '<span id="story" data-blocks-engine-capture-anchor-target="story" data-blocks-engine-capture-anchor-source-id="tale" aria-hidden="true"></span>' }<p id="text">Tale</p></section>` );
+		const documents = [ 'desktop', 'tablet', 'phone' ];
+		const result = reconcileDeviceDocuments( Object.fromEntries( documents.map( device => [ device, page( device ) ] ) ), { ...selection, documents } );
+		const $ = cheerio.load( result.body );
+		expect( $( '[data-blocks-engine-capture-anchor-target]' ) ).toHaveLength( 1 );
+		expect( $( '#tale > #story' ).attr( 'data-blocks-engine-capture-device-hide' ) ).toBeUndefined();
+		expect( $( '#tale > #story' ).attr( 'data-blocks-engine-capture-device-only' ) ).toBeUndefined();
+		expect( $( 'a' ).toArray().map( link => [ link.attribs.href, link.attribs[ 'data-blocks-engine-capture-anchor-unresolved' ] ] ) ).toEqual( [ [ '/services#story', undefined ] ] );
+	} );
+
+	it( 'leaves a missed landing alone where its section is absent or the name is taken', () => {
+		const marker = '<span id="story" data-blocks-engine-capture-anchor-target="story" data-blocks-engine-capture-anchor-source-id="tale" aria-hidden="true"></span>';
+		for ( const own of [ '<section id="other"><p id="text">Tale</p></section>', '<section id="tale"><h2 id="story">Story</h2><p id="text">Tale</p></section>' ] ) {
+			const result = reconcileDeviceDocuments( { desktop: document( own ), tablet: document( `<section id="tale">${ marker }<p id="text">Tale</p></section>` ) }, selection );
+			const $ = cheerio.load( result.body );
+			expect( $( '[data-blocks-engine-capture-anchor-target]' ).toArray().every( node => $( node ).closest( '[data-blocks-engine-capture-device-only="tablet"]' ).length === 1 ) ).toBe( true );
+		}
 	} );
 
 	it( 'reconciles split chrome when its captured fragment lands in shared content on another device', () => {

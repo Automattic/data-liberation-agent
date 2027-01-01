@@ -314,6 +314,17 @@ export async function restoreSettledViewport(page: Page, size: { width: number; 
 	await page.evaluate(settleResize, resizeSettle());
 }
 
+/** Compare the two parses before using either tree to index the other. */
+export function boxTreeIdMismatch(expected: BoxTree['nodes'], observed: Record<string, unknown>): BoxTreeMismatch | undefined {
+	for (const id of Object.keys(observed)) {
+		if (!Object.hasOwn(expected, id)) return { kind: 'extra', id, path: 'html', detail: 'observed node absent from the saved tree' };
+	}
+	for (const id of Object.keys(expected)) {
+		if (!Object.hasOwn(observed, id)) return { kind: 'missing', id, path: 'html', detail: 'saved node absent from the observed tree' };
+	}
+	return undefined;
+}
+
 /** Observe extra widths immediately after serialization, keeping only stable ones. */
 export async function captureBoxTree(page: Page, html: string, viewports: BoxTree['viewports'], initial?: { name: string; nodes: BoxTree['nodes']; rules?: RuleMatchObservation }, onUnproven?: (mismatch: BoxTreeMismatch) => void, onDroppedViewport?: (name: string, mismatch: BoxTreeMismatch) => void): Promise<Omit<BoxTree, 'source_path' | 'source_hash' | 'scriptless_source_hash'> | undefined> {
 	const $ = cheerio.load(html);
@@ -389,6 +400,17 @@ export async function captureBoxTree(page: Page, html: string, viewports: BoxTre
 			const observations = reading && 'observations' in reading ? reading.observations : undefined;
 			if (!observations) {
 				if (!initial && size.width === original?.width && size.height === original?.height) return;
+				continue;
+			}
+			// DOMParser can retain nodes that cheerio dropped (or vice versa).
+			// Reject the whole observation before attaching any of its boxes.
+			const parseMismatch = boxTreeIdMismatch(nodes, observations);
+			if (parseMismatch) {
+				onDroppedViewport?.(name, parseMismatch);
+				if (!initial && size.width === original?.width && size.height === original?.height) {
+					onUnproven?.(parseMismatch);
+					return;
+				}
 				continue;
 			}
 			stable[name] = size;

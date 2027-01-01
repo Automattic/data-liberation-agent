@@ -15,6 +15,46 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.67.64] - 2027-01-01
+
+### Fixed
+- stop at once when the address needs a login
+
+## [0.67.63] - 2027-01-01
+
+### Fixed
+- keep build time for pages derived from a template
+
+## [0.67.62] - 2027-01-01
+
+### Fixed
+- read a jump's landing only once the page has come to rest
+
+## [0.67.61] - 2027-01-01
+
+### Fixed
+- log the client's JavaScript heap with memory admission
+
+## [0.67.60] - 2027-01-01
+
+### Fixed
+- drop a box tree that does not fit its document
+
+## [0.67.59] - 2027-01-01
+
+### Fixed
+- share a jump target with a device whose capture missed it
+
+## [0.67.58] - 2027-01-01
+
+### Fixed
+- keep the client's heap bounded as routes are captured
+
+## [0.67.57] - 2027-01-01
+
+### Fixed
+- keep an image per device until the importer reads per-device files right
+
 ## [0.67.56] - 2027-01-01
 
 ### Fixed

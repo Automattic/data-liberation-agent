@@ -4,6 +4,9 @@ import { mapPool, withTimeout } from '../concurrency.js';
 import type { HttpAcquisitionProfile } from '../../platform/acquisition.js';
 import type { SiteRouteScope } from '../../platform/types.js';
 import type { RouteDiagnostic } from '../capture-export-routes.js';
+import type { CaptureTimeBudgetWindow } from '../capture-time-budget.js';
+import { pageAdmissionDeadline, pageReserveSkip } from '../capture/captured-routes.js';
+import type { AcquiredHttpDocument } from '../http-acquisition.js';
 import type { SourceRequestGovernors } from '../source-request-governor.js';
 import type { ManifestQueue, ManifestEntry } from '../screenshot/manifest-queue.js';
 import { normalizedUrl } from '../url/route-key.js';
@@ -56,6 +59,8 @@ export async function acquireEscalatedMembers( input: {
 	maxTotalBytes?: number;
 	/** Absolute HTTP deadline; defaults to a fresh HTTP_FALLBACK_BUDGET_MS window. */
 	deadline?: number;
+	/** Downstream reserve, checked before admitting each page. */
+	timeBudget?: CaptureTimeBudgetWindow;
 	/** Budget for runtime renders, measured from the start of that stage. */
 	runtimeRenderBudgetMs?: number;
 	/**
@@ -84,31 +89,27 @@ export async function acquireEscalatedMembers( input: {
 	const desktop = fallbackDesktopVariant( input.profile );
 	const variants = input.profile.variants.filter( variant => variant.id === desktop );
 	if ( ! variants.length ) return failAll( `acquisition profile ${ input.profile.id } declares no desktop variant` );
-	// Learning only narrows to no rules; it never fails the fallback.
-	const learning = learnSiteHydrationRules( input, variants[ 0 ]!.headers ).catch( (): HydrationClassRule[] => [] );
-	let documents: Awaited< ReturnType< typeof acquireHttpDocuments > >[ 'documents' ];
 	const fallbackDir = join( input.outputDir, TEMPLATE_FALLBACK_DIR );
-	try {
-		const acquired = await acquireHttpDocuments( {
-			url: input.sourceUrl, urls: input.members.map( member => member.url ), routeScope: input.routeScope,
-			outputDir: fallbackDir, profile: { ...input.profile, variants }, governors: input.governors, deadline: input.deadline,
-		} );
-		documents = acquired.documents;
-	} catch ( error ) {
-		return failAll( error instanceof Error ? error.message : String( error ) );
-	}
-	const byUrl = new Map( documents.map( document => [ document.url, document ] ) );
+	const membersByUrl = new Map( input.members.map( member => [ member.url, member ] ) );
+	const reserveSkipped = new Set< string >();
+	const skipDocument = ( url: string ) => {
+		if ( Date.now() < pageAdmissionDeadline( input.queue, input.timeBudget ) ) return;
+		const diagnostic = pageReserveSkip( url, input.timeBudget! );
+		reserveSkipped.add( url );
+		result.diagnostics.push( diagnostic );
+		result.failed.set( url, diagnostic.reason );
+		return diagnostic.reason;
+	};
+	// Learning only narrows to no rules; it never fails the fallback.
+	const learning = Date.now() < pageAdmissionDeadline( input.queue, input.timeBudget )
+		? learnSiteHydrationRules( input, variants[ 0 ]!.headers ).catch( (): HydrationClassRule[] => [] ) : [];
 	const signal = input.deadline === undefined ? undefined : AbortSignal.timeout( Math.max( 1, input.deadline - Date.now() ) );
 	const store = new CapturedResourceStore( input.outputDir, input.sourceUrl, signal ? async ( url, maxBytes, timeoutMs ) => {
 		const { safeFetch } = await import( '../media-fetch/safe-fetch.js' );
 		return safeFetch( url, { maxBytes, timeoutMs, signal, governors: input.governors, category: 'subresource', headers: resourceRequestHeaders( url ) } );
 	} : undefined, input.maxTotalBytes );
-	const sourcePath = ( url: string ): string | undefined => {
-		const document = byUrl.get( url );
-		return document?.status === 'acquired' && document.documentPath ? resolve( fallbackDir, document.documentPath ) : undefined;
-	};
-	const rendered = await renderRuntimeMembers( input, sourcePath, result.runtime );
-	const hydrationRules = await learning;
+	const sourcePath = ( document: AcquiredHttpDocument | undefined ): string | undefined =>
+		document?.status === 'acquired' && document.documentPath ? resolve( fallbackDir, document.documentPath ) : undefined;
 	const sheetSelectors = new Map< string, string[] >();
 	const linkedHidingSelectors = ( html: string, baseUrl: string ) => cheerio.load( html )( 'link[rel~="stylesheet"][href]' ).toArray().flatMap( link => {
 		let url: string;
@@ -132,15 +133,16 @@ export async function acquireEscalatedMembers( input: {
 		if ( cleaned.report.failures.length || cleaned.report.residual ) throw new Error( 'Source cleanup incomplete; see cleanup evidence' ); // failure-class: operational
 		return { html: cleaned.html, cleanup: { policy, reports: [ cleaned.report ] } };
 	};
-	try {
-		for ( const member of input.members ) {
-			// Keep documents already acquired before the deadline, even when later
-			// cluster requests exhausted it. Dependencies still use the HTTP signal.
-			const document = byUrl.get( member.url );
-			if ( ! document ) {
-				result.failed.set( member.url, 'route is outside the adapter route scope' );
-				continue;
-			}
+	let runtimeDeadline: number | undefined;
+	const publish = async ( documents: readonly AcquiredHttpDocument[] ) => {
+		const byUrl = new Map( documents.map( document => [ document.url, document ] ) );
+		const candidates = documents.map( document => membersByUrl.get( document.url )! );
+		const rendered = await renderRuntimeMembers( candidates, input, url => sourcePath( byUrl.get( url ) ), result.runtime,
+			() => runtimeDeadline ??= Date.now() + ( input.runtimeRenderBudgetMs ?? RUNTIME_RENDER_LIMITS.budgetMs ) );
+		const hydrationRules = await learning;
+		for ( const document of documents ) {
+			const member = membersByUrl.get( document.url )!;
+			if ( reserveSkipped.has( member.url ) ) continue;
 			if ( document.status !== 'acquired' || ! document.documentPath ) {
 				if ( document.httpStatus === 404 || document.httpStatus === 410 ) {
 					result.diagnostics.push( { code: 'route_not_found', url: member.url, reason: `HTTP ${ document.httpStatus }` } );
@@ -148,8 +150,11 @@ export async function acquireEscalatedMembers( input: {
 				result.failed.set( member.url, `${ document.status }: ${ document.error ?? document.status }` );
 				continue;
 			}
+			// A staged HTTP document is not a page. Recheck in priority order
+			// as this batch adds pages to the live manifest.
+			if ( skipDocument( member.url ) ) continue;
 			try {
-				const hydrated = applyHydrationClassRules( rendered.get( member.url ) ?? readFileSync( sourcePath( member.url )!, 'utf8' ), hydrationRules ).html;
+				const hydrated = applyHydrationClassRules( rendered.get( member.url ) ?? readFileSync( sourcePath( document )!, 'utf8' ), hydrationRules ).html;
 				const baseUrl = document.finalUrl ?? member.url;
 				await store.captureDomDependencies( hydrated, baseUrl );
 				const { html, cleanup } = await clean( hydrated, baseUrl );
@@ -170,6 +175,22 @@ export async function acquireEscalatedMembers( input: {
 			} catch ( error ) {
 				result.failed.set( member.url, error instanceof Error ? error.message : String( error ) );
 			}
+		}
+	};
+	try {
+		const { documents } = await acquireHttpDocuments( {
+			url: input.sourceUrl, urls: input.members.map( member => member.url ), routeScope: input.routeScope,
+			outputDir: fallbackDir, profile: { ...input.profile, variants }, governors: input.governors, deadline: input.deadline,
+			// Publish each batch before admitting the next: only one batch of
+			// pages can be in flight against the same held-page count.
+			...( input.timeBudget?.routeReserveMs ? { skipDocument, onDocumentBatch: publish } : {} ),
+		} );
+		if ( ! input.timeBudget?.routeReserveMs ) await publish( documents );
+		const seen = new Set( documents.map( document => document.url ) );
+		for ( const member of input.members ) if ( ! seen.has( member.url ) ) result.failed.set( member.url, 'route is outside the adapter route scope' );
+	} catch ( error ) {
+		for ( const member of input.members ) if ( ! result.acquired.includes( member.url ) && ! result.failed.has( member.url ) ) {
+			result.failed.set( member.url, error instanceof Error ? error.message : String( error ) );
 		}
 	} finally {
 		await store.flush();
@@ -226,16 +247,18 @@ async function learnSiteHydrationRules( input: Parameters< typeof acquireEscalat
  * earlier derivation rounds cannot spend it. Returns the transplanted documents.
  */
 async function renderRuntimeMembers(
+	candidates: readonly EscalatedMember[],
 	input: Parameters< typeof acquireEscalatedMembers >[ 0 ],
 	sourcePath: ( url: string ) => string | undefined,
-	runtime: EscalationFallback[ 'runtime' ]
+	runtime: EscalationFallback[ 'runtime' ],
+	runtimeDeadline: () => number,
 ): Promise< Map< string, string > > {
-	const members = input.members.filter( member => decide( TEMPLATE_DECISION_TABLE.fallback.runtimeRender, { gate: member.gate, acquired: Boolean( sourcePath( member.url ) ) } ).outcome );
+	const members = candidates.filter( member => decide( TEMPLATE_DECISION_TABLE.fallback.runtimeRender, { gate: member.gate, acquired: Boolean( sourcePath( member.url ) ) } ).outcome );
 	const rendered = new Map< string, string >();
 	if ( ! members.length ) return rendered;
 	const { attributeSourceDocuments, connectBrowser, createSourceContext, sourceContextOptions } = await import( '../browser-kit/index.js' );
 	const { runtimeMountObserved, runtimeMountSelector, transplantRuntimeMount } = await import( './transplant.js' );
-	const stageDeadline = Date.now() + ( input.runtimeRenderBudgetMs ?? RUNTIME_RENDER_LIMITS.budgetMs );
+	const stageDeadline = runtimeDeadline();
 	let browser: Promise< import('playwright').Browser > | undefined;
 	try {
 		await mapPool( members, RUNTIME_RENDER_LIMITS.concurrency, async member => {

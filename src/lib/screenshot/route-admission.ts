@@ -1,4 +1,5 @@
 import { totalmem } from 'node:os';
+import { getHeapStatistics } from 'node:v8';
 import { availableRuntimeMemory } from './runtime-memory.js';
 
 export type RouteKind = 'reference' | 'plain';
@@ -176,7 +177,14 @@ export function createRouteAdmission( {
 			if ( kind === 'reference' || committedWorkingSet.plain > 0 ) calibrated[ kind ] = true;
 		},
 		diagnostic( kind: RouteKind, active: number, url: string ) {
-			return { limitBytes: memoryLimit, availableBytes: sampleMemory(), observedWorkingSetBytes: observedWorkingSet, idleFloorBytes: idleFloor, routeWorkingSetBytes: { reference: Math.round( workingSet( 'reference' ) ), plain: Math.round( workingSet( 'plain' ) ) }, reservedBytes: routeEstimate( kind ), activeRoutes: active, calibrated, kind, url };
+			const availableBytes = sampleMemory();
+			const { heapUsed, external } = process.memoryUsage();
+			return {
+				limitBytes: memoryLimit, availableBytes, observedWorkingSetBytes: observedWorkingSet, idleFloorBytes: idleFloor,
+				routeWorkingSetBytes: { reference: Math.round( workingSet( 'reference' ) ), plain: Math.round( workingSet( 'plain' ) ) },
+				reservedBytes: routeEstimate( kind ), activeRoutes: active, calibrated, kind, url,
+				heapUsedBytes: heapUsed, heapLimitBytes: getHeapStatistics().heap_size_limit, externalBytes: external,
+			};
 		},
 	};
 }

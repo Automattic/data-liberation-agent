@@ -199,6 +199,13 @@ class Unmergeable extends Error {
 	device?: string;
 }
 
+/**
+ * Off until an importer release has the fixes for blocks-engine#11045 (such an
+ * image loses its crop) and blocks-engine#11046 (inside a link, every device
+ * gets the default file). Each device keeps an image element of its own.
+ */
+const OWN_FILES_ENABLED: boolean = false;
+
 /** One component's tree while its devices are merged into it. */
 class ComponentUnion {
 	readonly $: cheerio.CheerioAPI;
@@ -277,7 +284,7 @@ class ComponentUnion {
 	/** The files `key` shows an image of the tree from, when a media condition can offer them to it alone. */
 	private ownFiles( mine: AnyNode, theirs: AnyNode, key: string ): Record< string, string > | undefined {
 		const own = isElementNode( mine ) ? this.own.get( mine )?.get( this.defaultKey ) : undefined;
-		if ( ! own || ! isElementNode( theirs ) || own.tagName !== 'img' || own.parent && isElementNode( own.parent ) && own.parent.tagName === 'picture' ) return undefined;
+		if ( ! OWN_FILES_ENABLED || ! own || ! isElementNode( theirs ) || own.tagName !== 'img' || own.parent && isElementNode( own.parent ) && own.parent.tagName === 'picture' ) return undefined;
 		const candidates = pictureCandidates( own, theirs ), device = this.sources( key ), other = this.sources( this.defaultKey );
 		if ( ! candidates || ! device?.media || ! other || other.media ) return undefined;
 		// Another phone's document can meet the same condition.
