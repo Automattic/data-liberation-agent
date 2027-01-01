@@ -64,6 +64,26 @@ function adjoins( component: Element, copy: Element, key: string ): boolean {
 		: node.type !== 'text' || node.data.trim() === '' );
 }
 
+const CAPTURED_FRAME = 'data-blocks-engine-capture-visual-iframe-src=';
+/** What YouTube's player script adds to its frame's address on each load: a counter, the page's address, flags. */
+const PLAYER_LOAD_PARAMETERS = /(?:&amp;|&|(?<=\?))(?:widgetid|forigin|aoriginsup|vf)=[^&"]*/g;
+
+/**
+ * Drop what a player script wrote on a captured frame for one load. The frame
+ * ships without its id, and the script numbers it on some devices only: paired
+ * by that id, one device's frame reads as a component the other lacks, and the
+ * other's own frame is lost. Its load parameters make one video look like
+ * another on each device.
+ */
+function withoutPlayerLoadState( html: string ): string {
+	if ( ! html.includes( CAPTURED_FRAME ) ) return html;
+	return html.replace( /<iframe\b(?:"[^"]*"|[^">])*>/gi, tag => {
+		if ( ! tag.includes( CAPTURED_FRAME ) ) return tag;
+		const frame = tag.replace( /\sid="[^"]*"/i, '' );
+		return /"https:\/\/www\.youtube(?:-nocookie)?\.com\/embed\//.test( frame ) ? frame.replace( PLAYER_LOAD_PARAMETERS, '' ) : frame;
+	} );
+}
+
 /** How many texts of a component are stored for one device beside the same text for another. */
 function repeatedTexts( $: cheerio.CheerioAPI, component: cheerio.Cheerio< Element > = $( 'body' ) as cheerio.Cheerio< Element > ): number {
 	const stored = new Map< string, number >();
@@ -129,7 +149,7 @@ export function reconcileDeviceDocuments( documents: Record<string, string>, sel
 }
 
 function reconcileDevices( documents: Record<string, string>, selection: DeviceDocumentSelection, readLinkedStylesheet: LinkedStylesheetReader | undefined, separate: Map<string, string>, boxes: DeviceBoxes | undefined ) {
-	documents = shareContactLinks( documents );
+	documents = Object.fromEntries( Object.entries( shareContactLinks( documents ) ).map( ( [ key, html ] ) => [ key, withoutPlayerLoadState( html ) ] ) );
 	documents = shareAnchorMarkers( documents, selection );
 	const base = ownDocument( documents[ selection.defaultDocument ] );
 	base( 'body *' ).each( ( index, node ) => { base( node ).attr( NODE, String( index ) ); } );
