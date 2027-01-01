@@ -400,6 +400,47 @@ describe( 'device component reconciliation', () => {
 		} );
 	} );
 
+	describe( 'a component a phone shows at another place among its siblings', () => {
+		const photo = '<div id="photo"><div id="frame"><img alt="Oven" src="https://cdn.test/oven.png"></div></div>';
+		const text = '<div id="text"><h2 id="title">Visit the bakery</h2><p id="hours">Open from seven until noon</p></div>';
+		const all = { ...selection, documents: [ 'desktop', 'tablet', 'phone' ] };
+		const row = ( ...parts: string[] ) => document( `<section id="row">${ parts.join( '' ) }</section>` );
+		const read = ( body: string, device: string ) => shownOn( body, device )( '#row' ).find( 'img,h2,p' ).toArray().map( node => node.tagName === 'img' ? 'picture' : cheerio.load( node ).text() );
+		const words = [ 'Visit the bakery', 'Open from seven until noon' ];
+
+		it.each( [
+			[ 'the tablet\'s picture is the desktop\'s', photo ],
+			[ 'only the tablet labels the picture', photo.replace( '<div id="photo">', '<div id="photo" class="tablet">' ) ],
+		] )( 'keeps its place on every device when %s', ( _case, tablet ) => {
+			const { body, reconciled } = reconcileDeviceDocuments( { desktop: row( photo, text ), tablet: row( tablet, text ), phone: row( text, photo ) }, all, () => 'p{margin:0}' );
+			expect( [ ...reconciled ] ).toEqual( [ 'tablet', 'phone' ] );
+			expect( [ 'desktop', 'tablet', 'phone' ].map( device => read( body, device ) ) ).toEqual( [ [ 'picture', ...words ], [ 'picture', ...words ], [ ...words, 'picture' ] ] );
+			// The text is stored once, the picture once for each of its two places.
+			expect( [ cheerio.load( body )( 'h2' ).length, cheerio.load( body )( 'img' ).length ] ).toEqual( [ 1, 2 ] );
+		} );
+
+		const labelled = photo.replace( '<div id="photo">', '<div id="photo" class="narrow">' );
+		it.each( [
+			[ 'once beside a comment', '<!-- note -->', '<!-- note -->', 1 ],
+			[ 'once beside an element the phone does not show', '<p id="note">Today only</p>', '', 1 ],
+			[ 'for each place around a hidden element', '<p id="note" style="display:none">Today only</p>', undefined, 2 ],
+			[ 'for each place around an empty element', '<div id="note"></div>', undefined, 2 ],
+			[ 'for each place around an element out of the flow', '<p id="note" style="position:absolute">Today only</p>', undefined, 2 ],
+		] )( 'is stored %s', ( _case, between, phoneBetween, copies ) => {
+			const documents = { desktop: row( photo, between, text ), tablet: row( photo, between, text ), phone: row( phoneBetween ?? between, labelled, text ) };
+			const { body } = reconcileDeviceDocuments( documents, all, () => 'p{margin:0}' );
+			expect( cheerio.load( body )( 'img' ) ).toHaveLength( copies );
+			for ( const [ device, own ] of Object.entries( documents ) ) expect( read( body, device ) ).toEqual( read( own, device ) );
+		} );
+
+		it( 'is shown on every device when the component around it is merged first', () => {
+			const cake = '<div id="cake"><img alt="Cake" src="https://cdn.test/cake.png"></div>', price = '<div id="price"><p>Two euros</p></div>';
+			const documents = { desktop: row( price, cake ), tablet: row( cake, price ), phone: row( cake, ' ' ) };
+			const { body } = reconcileDeviceDocuments( documents, all, () => 'p{margin:0}' );
+			for ( const [ device, own ] of Object.entries( documents ) ) expect( read( body, device ) ).toEqual( read( own, device ) );
+		} );
+	} );
+
 	it.each( [
 		[ 'once when the phone stacks the two columns', {}, 1 ],
 		[ 'per device when the phone\'s first column has a height of its own', { 'min-height': '200px' }, 2 ],
