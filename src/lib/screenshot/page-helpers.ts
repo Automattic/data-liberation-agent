@@ -1045,6 +1045,7 @@ export async function waitForLateLoad( page: Page, finishes: boolean, shown: Rea
       waited ||= state?.justLoaded === true;
       break;
     }
+    if ( ! waited ) reportReadinessPart( page, 'late-load-pending' );
     waited = true;
     if ( clock.expired() ) {
       // A script or picture another load did not show can be a tracker that never answers.

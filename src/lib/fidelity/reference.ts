@@ -975,6 +975,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// A successful response whose body is still arriving is progress,
 						// not failure: large images on slow origins outlast the base window.
 						const streamingImages = new Set<string>();
+						const downloadedImages = new Set<string>();
 						// Requests the source has not answered at all, not even with an error.
 						const unansweredImages = new Set<string>();
 						// A font face fails on its HTTP status alone (Chromium aborts the
@@ -982,7 +983,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// source paints the fallback too, a source limit rather than pending.
 						const brokenFonts = new Map<string, SourceBrokenFont>();
 						const fontResponses = new WeakMap<Request, string>();
-						const imageRequested = ( request: Request ) => { if ( request.resourceType() === 'image' ) { brokenImages.delete( request.url() ); unansweredImages.add( request.url() ); } else if ( request.resourceType() === 'font' ) brokenFonts.delete( request.url() ); };
+						const imageRequested = ( request: Request ) => { if ( request.resourceType() === 'image' ) { brokenImages.delete( request.url() ); downloadedImages.delete( request.url() ); unansweredImages.add( request.url() ); } else if ( request.resourceType() === 'font' ) brokenFonts.delete( request.url() ); };
 						// Stylesheet responses by requested URL: a cross-origin sheet's
 						// font faces are read from its text (sourceFontLimits).
 						const stylesheets = new Map<string, Response>();
@@ -1002,7 +1003,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						const imageFinished = ( request: Request ) => {
 							const font = fontResponses.get( request );
 							if ( font ) servedFonts.add( font );
-							if ( request.resourceType() === 'image' ) streamingImages.delete( request.url() );
+							if ( request.resourceType() === 'image' && streamingImages.delete( request.url() ) ) downloadedImages.add( request.url() );
 							const status = imageStatuses.get( request );
 							if ( status !== undefined && settledClientError( status ) ) brokenImages.set( request.url(), status );
 						};
@@ -1107,6 +1108,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							// the strict check below still rejects failures/timeouts.
 							steps.enter( 'images' );
 							await timedWait( 'swapped-images', SOURCE_DEADLINES.swappedMs, waitForImages( referencePage!, SOURCE_DEADLINES.swappedMs ) );
+							reportReadinessPart( referencePage!, 'after-swapped-images' );
 							steps.enter( 'videos' );
 							const lateVideos = await startAutoplayVideos( referencePage! );
 							if ( lateVideos.length ) {
@@ -1203,7 +1205,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							return [ ...document.images ].filter( image => {
 								const rect = image.getBoundingClientRect();
 								return ! ( ( ( rect.width <= 50 || rect.height <= 50 ) && ! isLost( image ) ) || unreachable( image ) || ( image.complete && ( image.naturalWidth > 0 || broken.some( item => item.url === ( image.currentSrc || image.src ) ) ) ) );
-							} ).map( image => ( { lost: isLost( image ), url: image.currentSrc || image.getAttribute( 'src' )?.trim() || image.getAttribute( 'srcset' )?.trim() || '', alt: image.alt,
+							} ).map( image => ( { complete: image.complete, lost: isLost( image ), url: image.currentSrc || image.getAttribute( 'src' )?.trim() || image.getAttribute( 'srcset' )?.trim() || '', alt: image.alt,
 								// currentSrc stays empty until bytes arrive, so list every URL this image may have requested.
 								requests: image.currentSrc ? [ image.currentSrc ] : [ ...image.getAttribute( 'src' )?.trim() ? [ image.src ] : [],
 									...[ image, ...image.closest( 'picture' )?.querySelectorAll( 'source' ) ?? [] ].flatMap( element => [ ...element.srcset.matchAll( /(?:^|,)\s*([^\s,]\S*[^\s,]|[^\s,])/g ) ].map( match => URL.parse( match[ 1 ], document.baseURI )?.href ?? '' ) ) ],
@@ -1214,14 +1216,25 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						const mediaStart = Date.now();
 						const isStreaming = ( image: { requests: string[] } ) => image.requests.some( request => streamingImages.has( request ) );
 						const isUnanswered = ( image: { requests: string[] } ) => image.requests.some( request => unansweredImages.has( request ) );
-						const streaming = ( images: { url: string; requests: string[] }[] ) => images.some( image => image.url ) && images.every( image => ! image.url || isStreaming( image ) );
+						// Network completion can overtake the renderer's pending snapshot.
+						// Keep the stream window through decode, but not for a broken element.
+						const progressing = ( images: { complete: boolean; url: string; requests: string[] }[] ) => images.some( image => image.url ) && images.every( image => ! image.url || ( ! image.complete && ( isStreaming( image ) || image.requests.some( request => downloadedImages.has( request ) ) ) ) );
 						let unsettled = await unsettledImages();
 						// A lazy image mounted since the last wait has not been requested yet.
 						if ( unsettled.length ) {
 							await timedWait( 'swapped-images', SOURCE_DEADLINES.swappedMs, waitForImages( referencePage, SOURCE_DEADLINES.swappedMs ) );
 							unsettled = await unsettledImages();
 						}
-						while ( unsettled.length && Date.now() < mediaStart + ( streaming( unsettled ) ? SOURCE_DEADLINES.streamMs : SOURCE_DEADLINES.readyMs ) ) {
+						let basePassed = false;
+						while ( unsettled.length ) {
+							const elapsed = Date.now() - mediaStart;
+							if ( elapsed >= SOURCE_DEADLINES.readyMs ) {
+								if ( elapsed >= SOURCE_DEADLINES.streamMs || ! progressing( unsettled ) ) break;
+								if ( ! basePassed ) {
+									basePassed = true;
+									reportReadinessPart( referencePage, 'stream-images' );
+								}
+							}
 							await referencePage.waitForTimeout( 250 );
 							unsettled = await unsettledImages();
 						}
