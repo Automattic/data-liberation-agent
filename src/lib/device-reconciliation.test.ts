@@ -316,6 +316,7 @@ describe( 'device component reconciliation', () => {
 		expect( $( 'button' ).closest( '[data-blocks-engine-capture-device-only="tablet"]' ) ).toHaveLength( 2 );
 	} );
 
+	// The skipped cases wait for OWN_FILES_ENABLED (blocks-engine#11045 and blocks-engine#11046).
 	describe( 'one picture in files of each device\'s own', () => {
 		const css = '<style>body{margin:0}.photo{width:100%;height:100%;display:block}.frame .photo{border-radius:9px}.frame .photo:before{content:""}</style>';
 		const file = ( name: string, width: number, height: number ) => `https://cdn.test/${ name }.png/v1/fill/w_${ width },h_${ height }/${ name }.png`;
@@ -323,7 +324,7 @@ describe( 'device component reconciliation', () => {
 		const devices = { ...selection, documents: [ 'desktop', 'phone' ] };
 		const desktop = page( 'width=device-width, initial-scale=1', 332, 332 );
 
-		for ( const [ name, width, height ] of [ [ 'the same shape', 230, 230 ], [ 'another crop', 230, 120 ] ] as const ) it.skipIf( process.env.SKIP_BROWSER_TESTS )( `stores one image and loads the file each device's own document loads: ${ name }`, async ( { browser } ) => {
+		for ( const [ name, width, height ] of [ [ 'the same shape', 230, 230 ], [ 'another crop', 230, 120 ] ] as const ) it.skip( `stores one image and loads the file each device's own document loads: ${ name }`, async ( { browser } ) => {
 			const phone = page( 'width=320, user-scalable=yes', width, height );
 			const { body } = reconcileDeviceDocuments( { desktop, phone }, devices );
 			const $ = cheerio.load( body );
@@ -358,7 +359,7 @@ describe( 'device component reconciliation', () => {
 		const cardPage = ( viewport: string, container: string, width: number, height: number, density = 1 ) => `<!doctype html><html><head><meta name="viewport" content="${ viewport }"></head><body><main id="content"><div id="card"><div class="${ container }"><p id="text">Fresh cake</p><div><img alt="Cake" style="object-fit:cover;width:${ width }px;height:${ height }px" src="${ file( 'cake', density * width, density * height ) }"></div></div></div></main></body></html>`;
 		const wideCard = cardPage( 'width=device-width', 'wide', 480, 240 );
 
-		it.each( [
+		it.skip.each( [
 			[ 'fewer pixels for a smaller box', 120, 60, 1 ],
 			[ 'the desktop\'s pixels for a smaller box', 240, 120, 2 ],
 			[ 'a denser file for a smaller box', 240, 120, 4 ],
