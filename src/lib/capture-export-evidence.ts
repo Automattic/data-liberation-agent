@@ -26,7 +26,7 @@ import type { ScrollStatesReport } from './screenshot/scroll-state-capture.js';
 import { DESKTOP_DOCUMENT_CLASS, MOBILE_DOCUMENT_CLASS, type ResponsiveVariantEvidence } from './responsive-assembly.js';
 import { pathWithin } from './portable-assets.js';
 import type { RouteDiagnostic } from './capture-export-routes.js';
-import { hasUncapturedProfiles, withExportDroppedRoutes } from './capture-usability.js';
+import { hasUncapturedProfiles, isExportTimeOmission, withExportDroppedRoutes } from './capture-usability.js';
 import { dependencyReferences, type PortableDependency } from './portable-references.js';
 import { exportPublicationBoundary, EXPORT_PUBLICATION_BOUNDARIES, EXPORT_PUBLICATION_OWNED } from './export-publication.js';
 import { SITE_ANALYSIS_FILES } from './screenshot/aggregator.js';
@@ -684,9 +684,15 @@ export function writeCaptureEvidence( input: CaptureEvidenceInput ): string {
 	const omission = ( code: unknown ) => code === ROUTE_OMITTED_BY_BUDGET || code === ROUTE_OMITTED_BY_TEMPLATE_SAMPLING || code === 'linked_page_budget_exhausted';
 	// Under a template sample a frontier refusal of a route that shipped (derived
 	// or HTTP-acquired) or was proven absent is resolved: it is not also omitted.
-	const linkedPageCoverage = rawLinkedPageCoverage && templateSample ? {
+	const exportOmissions = new Set( routeCaptureDiagnostics.filter( isExportTimeOmission ).map( row => scopedRouteKey( row.url, options.routeScope ) ) );
+	const kept = ( url: string ) => ! exportOmissions.has( scopedRouteKey( url, options.routeScope ) );
+	const linkedPageCoverage = rawLinkedPageCoverage && ( templateSample || exportOmissions.size ) ? {
 		...rawLinkedPageCoverage,
-		diagnostics: rawLinkedPageCoverage.diagnostics.filter( row => ! ( omission( row.code ) && resolvedSampleRefusals.has( normalizedUrl( row.url ) ) ) ),
+		...( exportOmissions.size ? {
+			requiredUrls: rawLinkedPageCoverage.requiredUrls.filter( kept ),
+			aliasedTo: rawLinkedPageCoverage.aliasedTo?.filter( row => kept( row.url ) && kept( row.canonicalUrl ) ),
+		} : {} ),
+		diagnostics: rawLinkedPageCoverage.diagnostics.filter( row => kept( row.url ) && ! ( omission( row.code ) && resolvedSampleRefusals.has( normalizedUrl( row.url ) ) ) ),
 	} : rawLinkedPageCoverage;
 	const discoveryDiagnostics = [
 		...( options.discoveryDiagnostics ?? [] ),
