@@ -9,6 +9,8 @@
  */
 import { observeWindowOpens } from './probe-guards.js';
 import { rmSync } from 'node:fs';
+import { relative, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Browser, BrowserContext, BrowserContextOptions, Page } from 'playwright';
 import { createSourceContext, sourceContextOptions } from '../browser-kit/index.js';
 import { attributeSourceDocuments, attributeSourcePhase, forgetSourceDocument } from '../browser-kit/source-traffic.js';
@@ -123,6 +125,22 @@ function startAttempt( run: CaptureRun, route: RouteCapture, state: ProfileState
 
 const attemptFailures = ( state: ProfileState, attempt: ProfileAttempt ): FailureEntry[] => state.failures.slice( attempt.failuresBefore );
 
+const packageRoot = fileURLToPath( new URL( '../../../', import.meta.url ) );
+
+/** Keep the throw site, not the whole stack, in a route's public failure record. */
+export function unexpectedRouteFailureReason( error: unknown ): string {
+	if ( ! ( error instanceof Error ) ) return String( error );
+	const frame = error.stack?.split( '\n' ).find( line => /^\s+at /.test( line ) )?.trim();
+	if ( ! frame ) return error.message;
+	const portable = frame.replace( /(^at (?:async )?|\()(file:\/\/\/.*|\/.*|[a-z]:[\\/].*)(:\d+:\d+\)?)$/i, ( _, prefix: string, path: string, suffix: string ) => {
+		const absolute = path.startsWith( 'file:' ) ? fileURLToPath( path ) : path;
+		return `${ prefix }${ relative( packageRoot, absolute ).split( sep ).join( '/' ) }${ suffix }`;
+	} );
+	// Route summaries keep only the first line; preserve any details after it.
+	const [ reason, ...details ] = error.message.split( '\n' );
+	return [ `${ reason } (${ portable })`, ...details ].join( '\n' );
+}
+
 async function runAttempt( run: CaptureRun, route: RouteCapture, state: ProfileState, attempt: ProfileAttempt ): Promise< void > {
 	const { url } = route.claim;
 	const { viewport } = state;
@@ -143,7 +161,7 @@ async function runAttempt( run: CaptureRun, route: RouteCapture, state: ProfileS
 			url,
 			viewport: viewport.id,
 			stage: 'goto',
-			error: err instanceof Error ? err.message : String( err ),
+			error: unexpectedRouteFailureReason( err ),
 			timestamp: new Date().toISOString(),
 			attempt: 1,
 		} );
