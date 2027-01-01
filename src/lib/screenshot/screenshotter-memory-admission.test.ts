@@ -39,7 +39,12 @@ it.skipIf( skipBrowser )( 'calibrates degraded captures and admits overlapping r
 		expect( failures.map( failure => failure.url ).sort() ).toEqual( [ ...urls ].sort() );
 		expect( failures.every( failure => failure.viewport === 'mobile' && failure.error.includes( '403' ) ) ).toBe( true );
 		const admissions = logs.filter( line => line.startsWith( '[memory-admission] {' ) ).map( line => JSON.parse( line.slice( '[memory-admission] '.length ) ) );
-		expect( admissions[ 0 ] ).toMatchObject( { activeRoutes: 1, calibrated: { reference: false } } );
+		expect( admissions[ 0 ] ).toMatchObject( {
+			activeRoutes: 1, calibrated: { reference: false },
+			heapUsedBytes: expect.any( Number ),
+			heapLimitBytes: expect.any( Number ),
+			externalBytes: expect.any( Number ),
+		} );
 		expect( admissions.some( admission => admission.calibrated.reference && admission.activeRoutes > 1 ) ).toBe( true );
 	} finally {
 		vi.restoreAllMocks();
