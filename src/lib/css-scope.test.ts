@@ -31,6 +31,18 @@ describe('scopeCss — selectors', () => {
     expect(out).toContain(invalid);
   });
 
+  it.each([
+    ['html body .x', ':where(.doc):not(lib-root):not(lib-root) .x'],
+    ['html>body > .x', ':where(.doc):not(lib-root):not(lib-root) > .x'],
+    [':root body .x', ':where(.doc):not(.lib-root):not(lib-root) .x'],
+    ['html.js body.pg .x', ':where(.doc).js:not(lib-root):not(lib-root).pg .x'],
+    ['html body', ':where(.doc):not(lib-root):not(lib-root)'],
+    ['html .x body', ':where(.doc) .x body'],
+    ['html + body .x', ':where(.doc) + body .x'],
+  ])('folds both roots of %s into one scope of the same weight', (selector, scoped) => {
+    expect(scopeCss(`${selector}{color:red}`, { scope: '.doc' })).toBe(`${scoped}{color:red}`);
+  });
+
   it('folds html/body/:root onto the scope instead of nesting under it', () => {
     const out = scopeCss('body { margin: 0 } :root { --x: 1px }', { scope: 'body.lib-carry-site' });
     expect(out).toContain(':where(body.lib-carry-site) {');

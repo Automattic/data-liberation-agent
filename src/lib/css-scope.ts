@@ -128,6 +128,26 @@ export function parseSelectorList(selector: string): selectorParser.Root | undef
   }
 }
 
+/**
+ * Join a leading `html body` (also `html>body`, `:root body`, `html.js body.pg`)
+ * into one root compound. Both elements stand around the scope, so a `body` left
+ * behind it never matches. Authors name both to outweigh other rules, so the
+ * two keep their weight; `lib-root` is a name no element has.
+ */
+function joinRoots(sel: selectorParser.Selector): void {
+  const html = sel.first;
+  const next = sel.nodes.findIndex((node) => node.type === 'combinator');
+  const combinator = sel.at(next);
+  const body = sel.at(next + 1);
+  if (
+    next < 1 || (html.toString() !== 'html' && html.toString() !== ':root') ||
+    !['', '>'].includes(combinator.toString().trim()) ||
+    body?.type !== 'tag' || body.value !== 'body'
+  ) return;
+  combinator.remove();
+  body.replaceWith(selectorParser.string({ value: `:not(${html.type === 'pseudo' ? '.lib-root' : 'lib-root'}):not(lib-root)` }));
+}
+
 function scopeSelector(selector: string, scope: string, rootClasses: ReadonlySet<string>, documentRoots?: ScopeOpts['documentRoots']): string | undefined {
   // Wrap the scope in :where() so it contributes ZERO specificity. The carried
   // source CSS then keeps its ORIGINAL internal cascade exactly — critical because
@@ -149,6 +169,7 @@ function scopeSelector(selector: string, scope: string, rootClasses: ReadonlySet
           if (root) node.replaceWith(selectorParser.string({ value: `:where(${root})` }));
         });
       }
+      if (!documentRoots) joinRoots(sel);
       const first = sel.first;
       if (
         first &&
