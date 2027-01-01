@@ -3,12 +3,14 @@ import { downloadMedia, existingMediaNames } from './media-fetch/media.js';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect } from 'vitest';
+import { imageSize } from 'image-size';
 import { it } from '../../test/browser.js';
 import { captureWebsite } from '../index.js';
 import { defaultAdapter } from '../adapters/default/index.js';
 import { nextjsAdapter } from '../adapters/nextjs/index.js';
 import { captureAssets, collectAssets as collectImageAssets, imageContentType, readAssets, resourceContentType, resolvedImageOriginal, svgDeclaredSize } from './image-assets.js';
 import { AssetAcquisitionQueue, catalogImageHtml } from './asset-acquisition-queue.js';
+import { captureEnrichmentDeadline, captureTimeBudgetWindow } from './capture-time-budget.js';
 import { exportWebsiteCapture } from './capture-export.js';
 import { captureExportLimits, resolvePortableMediaTotalBytes } from './export-total-budget.js';
 import { catalogImageSources } from './product-row.js';
@@ -41,11 +43,14 @@ it.each([
  expect(resourceContentType(bytes, 'document', path)).toBe(expected);
 });
 
+const smallJpeg = '/9j//gAQTGF2YzYyLjExLjEwMAD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABaAAEBAAAAAAAAAAAAAAAAAAAABwEBAQEAAAAAAAAAAAAAAAAAAAIHEAAABwEAAAAAAAAAAAAAAAAAAgQDBbJ0NBEAAQUBAAAAAAAAAAAAAAAABgUDALQ2df/AABEIAAEAAgMBEgACEgADEgD/2gAMAwEAAhEDEQA/AJFId6vQ9cwSHer0PXMNqBMOL8NJpMwCYcX4aTSZkmewI+yp23YM9gR9lTtuz//Z';
+
 it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('preserves capture records for opaque, transparent and corrupt images', async () => {
  // Real 2×1 images. The RGB tRNS PNG marks its red pixel transparent;
  // the two RGBA PNGs differ in whether that pixel is opaque.
  const cases = [
-  ['opaque-jpeg', 'jpeg', false, '/9j//gAQTGF2YzYyLjExLjEwMAD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABaAAEBAAAAAAAAAAAAAAAAAAAABwEBAQEAAAAAAAAAAAAAAAAAAAIHEAAABwEAAAAAAAAAAAAAAAAAAgQDBbJ0NBEAAQUBAAAAAAAAAAAAAAAABgUDALQ2df/AABEIAAEAAgMBEgACEgADEgD/2gAMAwEAAhEDEQA/AJFId6vQ9cwSHer0PXMNqBMOL8NJpMwCYcX4aTSZkmewI+yp23YM9gR9lTtuz//Z'],
+  ['corrupt-jpeg', 'jpeg', null, '/9j/'], // Truncated at the first marker.
+  ['opaque-jpeg', 'jpeg', false, smallJpeg],
   ['rgb-png', 'png', false, 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGP4z8DA8J8BAAf/Af8Bf4mnAAAAAElFTkSuQmCC'],
   ['trns-png', 'png', true, 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAABnRSTlMA/wAAAACkwsAdAAAAD0lEQVR4nGP4z8DA8J8BAAf/Af8Bf4mnAAAAAElFTkSuQmCC'],
   ['opaque-rgba-png', 'png', false, 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8DwHwQBEPgD/U6VwW8AAAAASUVORK5CYII='],
@@ -53,7 +58,6 @@ it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('preserves capture records fo
   ['lossy-webp', 'webp', false, 'UklGRjoAAABXRUJQVlA4IC4AAACwAQCdASoCAAEAAgA0JaACdAEO/gLsAM4+b/zhItX/zYH/t5/4I96RV6u8gAAA'],
   ['transparent-webp', 'webp', true, 'UklGRloAAABXRUJQVlA4WAoAAAAQAAAAAQAAAAAAQUxQSAMAAAAAAP8AVlA4IDAAAAAQAgCdASoCAAEAAgA0JaACdLoB+AH4AAPIAP7mad/7WgODVf5n//vvhRHbr/MUAAA='],
   ['lossless-webp', 'webp', true, 'UklGRh4AAABXRUJQVlA4TBEAAAAvAQAAEA8w/xHzH4wKRPQ/AAA='],
-  ['corrupt-jpeg', 'jpeg', null, '/9j/'], // Truncated at the first marker.
  ] as const;
  const url = 'https://example.com/';
  mkdirSync('.tmp-test', { recursive: true });
@@ -88,6 +92,33 @@ it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('preserves capture records fo
   }));
   expect(records).toEqual(expected);
   expect(readFileSync(join(root, 'image-assets.json'), 'utf8')).toBe(JSON.stringify({ version: 1, images: records }, null, 2) + '\n');
+ } finally { rmSync(root, { recursive: true, force: true }); }
+}, 30000);
+
+it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('stores decoded dimensions when a JPEG header is unreadable and continues acquisition', async () => {
+ const valid = Buffer.from(smallJpeg, 'base64');
+ // An extra marker prefix after SOI shifts image-size's first length read.
+ // Chromium skips that fill byte and still decodes the 2×1 frame.
+ const damaged = Buffer.concat([valid.subarray(0, 2), Buffer.from([0xff]), valid.subarray(2)]);
+ expect(() => imageSize(damaged)).toThrow('Corrupt JPG, exceeded buffer limits');
+ const url = 'https://example.com/';
+ mkdirSync('.tmp-test', { recursive: true });
+ const root = mkdtempSync('.tmp-test/image-damaged-header-');
+ try {
+  mkdirSync(join(root, 'resources'));
+  writeFileSync(join(root, 'resources/damaged.jpg'), damaged);
+  writeFileSync(join(root, 'resources/valid.jpg'), valid);
+  writeFileSync(join(root, 'resources/manifest.json'), JSON.stringify({ resources: {
+   [`${url}damaged.jpg`]: { path: 'resources/damaged.jpg', contentType: 'image/jpeg' },
+   [`${url}valid.jpg`]: { path: 'resources/valid.jpg', contentType: 'image/jpeg' },
+  } }));
+  await captureAssets(root, [{ url, html: '<img src="/damaged.jpg"><img src="/valid.jpg">' }], Date.now() - 1);
+  const [record, next] = readAssets(root);
+  expect(record.error).toBeUndefined();
+  expect(record.original).toMatchObject({ content_type: 'image/jpeg', width: 2, height: 1 });
+  expect(record.original).not.toHaveProperty('orientation');
+  expect(readFileSync(record.local_path!)).toEqual(damaged);
+  expect(next.original).toMatchObject({ source_url: `${url}valid.jpg`, width: 2, height: 1 });
  } finally { rmSync(root, { recursive: true, force: true }); }
 }, 30000);
 
@@ -383,6 +414,86 @@ describe.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('Next.js-shaped public 
    expect(hits.sort()).toEqual(paths);
   } finally {
 
+   rmSync(root, { recursive: true, force: true });
+  }
+ });
+
+ it.for([1_200, undefined])('drains page images before catalog images (per-route reserve: %s)', async (reserve, { serve }) => {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGP4z8DA8J8BAAf/Af8Bf4mnAAAAAElFTkSuQmCC', 'base64');
+  const hits: string[] = [];
+  let slowFinished = false;
+  let slowClosed!: () => void;
+  const closed = new Promise<void>(resolve => { slowClosed = resolve; });
+  let slowStarted!: () => void;
+  const started = new Promise<void>(resolve => { slowStarted = resolve; });
+  const { origin } = await serve((request, response) => {
+   hits.push(request.url!);
+   response.writeHead(200, { 'content-type': 'image/png' });
+   if (request.url !== '/slow.png') { response.end(png); return; }
+   response.write(png.subarray(0, 12));
+   slowStarted();
+   const timer = setTimeout(() => {
+    slowFinished = true;
+    response.end(png.subarray(12));
+   }, 1_000);
+   response.on('close', () => { clearTimeout(timer); slowClosed(); });
+  });
+  const url = `${origin}/`;
+  mkdirSync('.tmp-test', { recursive: true });
+  const root = mkdtempSync(join(process.cwd(), '.tmp-test', 'asset-queue-reserve-'));
+  const html = '<img src="/page.png"><img src="/slow.png">';
+  try {
+   writeFileSync(join(root, 'index.html'), html);
+   writeFileSync(join(root, 'second.html'), '<main>Second page</main>');
+   const governors = new SourceRequestGovernors();
+   await runWithTrustedOrigins([url], () => sourceRequestContext.run(governors, async () => {
+    const budget = captureTimeBudgetWindow(Date.now(), 2_800, reserve);
+    const queue = new AssetAcquisitionQueue(root, budget, undefined, 1);
+    queue.enqueueRoute(url, ['index.html']);
+    queue.enqueueCatalog(url, [`${url}catalog.png`]);
+    await started;
+    // A second page finishes while the slow response is streaming: the old
+    // cutoff is still over a second away, but the new one is not.
+    queue.enqueueRoute(`${url}second`, ['second.html']);
+    await queue.drain();
+    await closed;
+    expect(Date.now()).toBeLessThan(budget.abandonAt);
+    expect(slowFinished).toBe(!reserve);
+    expect(hits).toEqual(reserve ? ['/page.png', '/slow.png'] : ['/page.png', '/slow.png', '/catalog.png']);
+    const records = await captureAssets(root, [{ url, html }], captureEnrichmentDeadline(budget, 2));
+    expect(records[0].original?.width).toBe(2);
+    expect(records[1].resolved_original).toBe(`${url}slow.png`);
+    if (reserve) {
+     expect(records[1].original).toBeNull();
+     expect(records[1].error).toContain('resource acquisition deadline reached');
+    } else expect(records[1].original?.width).toBe(2);
+   }));
+  } finally {
+   rmSync(root, { recursive: true, force: true });
+  }
+ });
+
+ it('gives entry images a short chance when the reserve leaves no time', async ({ serve }) => {
+  const hits: string[] = [];
+  const { origin } = await serve((request, response) => {
+   hits.push(request.url!);
+   response.writeHead(200, { 'content-type': 'image/svg+xml' }).end('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"/>');
+  });
+  const url = `${origin}/`;
+  mkdirSync('.tmp-test', { recursive: true });
+  const root = mkdtempSync(join(process.cwd(), '.tmp-test', 'asset-queue-entry-'));
+  try {
+   writeFileSync(join(root, 'index.html'), '<img src="/page.svg">');
+   await runWithTrustedOrigins([url], async () => {
+    const budget = captureTimeBudgetWindow(Date.now(), 2_000, 2_000);
+    const queue = new AssetAcquisitionQueue(root, budget, undefined, 1, undefined, undefined, undefined, url);
+    queue.enqueueRoute(url, ['index.html']);
+    queue.enqueueCatalog(url, [`${url}catalog.svg`]);
+    await queue.drain();
+    expect(MediaStubStore.load(root).get(`${url}page.svg`)?.status).toBe('success');
+   });
+   expect(hits).toEqual(['/page.svg']);
+  } finally {
    rmSync(root, { recursive: true, force: true });
   }
  });

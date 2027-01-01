@@ -8,7 +8,7 @@ import type { LinkedStylesheetReader } from './responsive-stylesheets.js';
 import { renditionDensity, srcsetCandidates } from './srcset.js';
 import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
 import { inlineDeclarations } from './viewport-correspondence.js';
-import { VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
+import { mergeViewportEntranceStates, VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
 
 /**
  * One tree for a component whose devices render the same content in different
@@ -291,7 +291,11 @@ class ComponentUnion {
 		else if ( picture ) this.files.set( mine, [ ...new Set( [ ...this.files.get( mine ) ?? [], ...picture ] ) ] );
 		else if ( attributesOf( mine ) !== attributesOf( theirs ) && ! this.adopt( mine, theirs ) ) throw new Unmergeable( `<${ mine.tagName }> attributes differ: ${ attributesOf( mine ) } ${ attributesOf( theirs ) }` ); // failure-class: representability:block
 		if ( mine.attribs.id !== theirs.attribs.id && /^(?:input|select|textarea|label|form)$/.test( mine.tagName ) ) throw new Unmergeable( 'field ids differ' ); // failure-class: representability:block
-		if ( mine.attribs[ VIEWPORT_ENTRANCE_ATTRIBUTE ] !== theirs.attribs[ VIEWPORT_ENTRANCE_ATTRIBUTE ] ) throw new Unmergeable( 'entrances differ' ); // failure-class: representability:block
+		if ( mine.attribs[ VIEWPORT_ENTRANCE_ATTRIBUTE ] !== theirs.attribs[ VIEWPORT_ENTRANCE_ATTRIBUTE ] ) {
+			const entrance = mergeViewportEntranceStates( mine.attribs[ VIEWPORT_ENTRANCE_ATTRIBUTE ], theirs.attribs[ VIEWPORT_ENTRANCE_ATTRIBUTE ], { left: this.devices.filter( device => device !== key ), right: [ key ], all: this.devices } );
+			if ( entrance !== undefined ) mine.attribs[ VIEWPORT_ENTRANCE_ATTRIBUTE ] = entrance;
+			else throw new Unmergeable( 'entrances differ' ); // failure-class: representability:block
+		}
 		this.own.get( mine )!.set( key, theirs );
 		const segment = theirs.attribs[ SEGMENT ];
 		if ( segment ) {

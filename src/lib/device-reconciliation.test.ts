@@ -654,6 +654,15 @@ describe( 'device entrance reconciliation', () => {
 		for ( const source of [ desktop, tablet ] ) expect( entrances ).toContainEqual( expect.objectContaining( source ) );
 	} );
 
+	it( 'stores a component once whose entrance the devices start within its first quarter', () => {
+		const at = ( share: number, width: number, height: number ) => ( { ...state( width, height ), threshold: [ share ] } );
+		const merge = ( share: number ) => cheerio.load( reconcileDeviceDocuments( { desktop: documentWithEntrance( at( 0.15, 1440, 900 ) ), tablet: documentWithEntrance( at( share, 980, 1148 ) ) }, selection ).body )( `[${ ENTRANCE }]` ).toArray().map( node => JSON.parse( node.attribs[ ENTRANCE ] ) );
+		const [ shared, ...copies ] = merge( 0.01 );
+		expect( copies ).toHaveLength( 0 );
+		expect( shared ).toMatchObject( { threshold: [ 0.01 ], startupContexts: [ { width: 1440 }, { width: 980 } ] } );
+		expect( merge( 0.4 ) ).toHaveLength( 2 );
+	} );
+
 	it( 'retains a separate device for invalid entrance evidence', () => {
 		const desktop = state( 1440, 900 );
 		const result = reconcileDeviceDocuments( { desktop: documentWithEntrance( desktop ), tablet: documentWithEntrance( null ) }, selection );

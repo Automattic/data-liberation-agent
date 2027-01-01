@@ -23,7 +23,10 @@ import { ROUTE_CAPTURE_SKIPPED_BUDGET, ROUTE_CAPTURE_TIMEOUT, ROUTE_PROFILE_CAPT
  *    abandoned, bounded by `CAPTURE_BUDGET_DRAIN_MS`. The entrypoint is never
  *    abandoned: if it is still running, the capture waits for it (its own
  *    navigation and stage timeouts bound it).
- * 3. Section media downloads stop starting at `abandonAt`.
+ * 3. Work that enriches captured pages stops at `abandonAt` minus the
+ *    per-route reserve for every captured page, including derived pages.
+ *    With a reserve, in-flight downloads are cancelled at that cutoff;
+ *    entrypoint images get a short chance if the reserve leaves them no time.
  *
  * Export, the homepage preview and the fidelity reference then run on what was
  * captured. Every route left uncaptured is a `route_capture_skipped_budget`
@@ -46,7 +49,7 @@ export interface CaptureTimeBudgetWindow {
 	 * Asset downloads that captured routes still owe (the capture's asset
 	 * queue). Under projected admission a route starts only if, once it and
 	 * the routes running now finish, their assets can still be fetched before
-	 * `abandonAt`: a captured page's images come before another page.
+	 * the captured pages' reserve begins: a captured page's images come before another page.
 	 */
 	assetBacklog?: () => { queuedMs: number; perRouteMs: number };
 	/** Epoch ms after which no route other than the entrypoint starts. */
@@ -94,6 +97,11 @@ export function captureTimeBudgetWindow( startedAt: number, timeBudgetMs: number
 		admitUntil: startedAt + timeBudgetMs - grace,
 		abandonAt: startedAt + timeBudgetMs,
 	};
+}
+
+/** The deadline for adding to the pages captured so far, not for finishing running routes. */
+export function captureEnrichmentDeadline( window: CaptureTimeBudgetWindow | undefined, capturedRoutes: number ): number | undefined {
+	return window && window.abandonAt - ( window.routeReserveMs ?? 0 ) * capturedRoutes;
 }
 
 /**
@@ -181,7 +189,7 @@ export class RouteTimeBudget {
 		// first), download while the candidates run; the last one's assets follow it.
 		const assets = this.window.assetBacklog?.();
 		const assetTail = assets ? Math.max( 0, assets.queuedMs + ( this.running.size + routes - 1 ) * assets.perRouteMs - projected ) + assets.perRouteMs : 0;
-		return now + projected <= this.admitDeadline( routes ) && now + projected + assetTail <= this.window.abandonAt;
+		return now + projected <= this.admitDeadline( routes ) && now + projected + assetTail <= captureEnrichmentDeadline( this.window, this.reservedRoutes( routes ) )!;
 	}
 
 	/**
@@ -192,10 +200,13 @@ export class RouteTimeBudget {
 	 * `admitUntil`.
 	 */
 	private admitDeadline( candidates = 1 ): number {
-		const reserve = this.window.routeReserveMs;
+		const admissionWindow = { ...this.window, abandonAt: this.window.admitUntil };
+		return captureEnrichmentDeadline( admissionWindow, this.reservedRoutes( candidates ) )!;
+	}
+
+	private reservedRoutes( candidates: number ): number {
 		// Checkpoint export admission happens after capture, never at the last route.
-		const reused = this.window.checkpoint ? this.reused.size : 0;
-		return reserve === undefined ? this.window.admitUntil : this.window.admitUntil - reserve * ( this.started.size - reused + candidates );
+		return this.started.size - ( this.window.checkpoint ? this.reused.size : 0 ) + candidates;
 	}
 
 	/** Admission has closed and the entrypoint has started: start no more work. */

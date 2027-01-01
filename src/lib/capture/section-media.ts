@@ -18,6 +18,7 @@ import { interactionMediaUrls } from '../screenshot/gallery-capture.js';
 import type { ManifestEntry } from '../screenshot/manifest-queue.js';
 import type { SourceRequestGovernors } from '../source-request-governor.js';
 import { normalizedUrl } from '../url/route-key.js';
+import { capturedPagesDeadline } from './captured-routes.js';
 import type { SectionMediaConfig } from './config.js';
 import type { BrowserPass } from './browser-pass.js';
 import type { EntrySource } from './entry-source.js';
@@ -31,7 +32,8 @@ export async function collectSectionMedia( config: SectionMediaConfig, source: E
 	const mediaStartedAt = Date.now();
 	logCaptureMemory( 'media-start' );
 	const resolveOriginal = pass.imageAcquisition?.resolveOriginal ?? source.adapter.resolveImageOriginal?.bind( source.adapter );
-	const downloadedSectionMedia = governors.forOrigin( source.sourceUrl ).blockedClient ? 0 : await downloadCaptureSectionMedia( config.outputDir, screenshotResult.urls, config.deadline, resolveOriginal, pass.catalogImages, source.adapter.liberation?.canonicalizeHtml?.bind( source.adapter.liberation ), pass.catalogImagesOmitted, pass.imageAcquisition?.preferredUrl, plan.imageViews?.linkImages.bind( plan.imageViews ) );
+	const deadline = capturedPagesDeadline( config );
+	const downloadedSectionMedia = governors.forOrigin( source.sourceUrl ).blockedClient ? 0 : await downloadCaptureSectionMedia( config.outputDir, screenshotResult.urls, deadline, resolveOriginal, pass.catalogImages, source.adapter.liberation?.canonicalizeHtml?.bind( source.adapter.liberation ), pass.catalogImagesOmitted, pass.imageAcquisition?.preferredUrl, plan.imageViews?.linkImages.bind( plan.imageViews ), Boolean( config.timeBudget?.routeReserveMs ) );
 	process.stderr.write(
 		`[timing] section-media ${ Date.now() - mediaStartedAt }ms (${ downloadedSectionMedia } downloaded)\n`
 	);
@@ -56,6 +58,7 @@ export async function downloadCaptureSectionMedia(
 	preferredUrl?: ImageAcquisition['preferredUrl'],
 	/** `ImageViews.linkImages`: the images linked in place of viewer pages are acquired as export will name them. */
 	linkImages: ( html: string, documentUrl: string ) => string = html => html,
+	cancelAtDeadline = false,
 ): Promise< number > {
 	const pageRoutes = new Set(
 		urls.flatMap( ( url ) => {
@@ -69,7 +72,7 @@ export async function downloadCaptureSectionMedia(
 	// Apply the queue's decision only to catalog references, not to pages,
 	// styles, or section and interaction media that may name the same file.
 	const admittedCatalog = catalogImages.filter( url => ! catalogImagesOmitted?.has( url ) );
-	const sectionUrls = [ ...admittedCatalog ];
+	const sectionUrls = cancelAtDeadline ? [] : [ ...admittedCatalog ];
 	for ( const store of [
 		SectionSpecsStore.load( outputDir ),
 		SectionSpecsStore.loadMobile( outputDir ),
@@ -119,13 +122,16 @@ export async function downloadCaptureSectionMedia(
 			}
 		}
 	}
+	if ( cancelAtDeadline ) sectionUrls.push( ...admittedCatalog );
 	function* imageDocuments() {
-		// Catalog references share asset verification, reuse and source governance with page images.
-		if ( admittedCatalog.length ) yield { url: urls[0]!, html: catalogImageHtml( admittedCatalog ) };
+		// When acquisition time is reserved, verify the documents' own assets first.
+		const catalog = admittedCatalog.length ? { url: urls[0]!, html: catalogImageHtml( admittedCatalog ) } : undefined;
+		if ( catalog && ! cancelAtDeadline ) yield catalog;
 		for ( const document of documents ) {
 			const text = readFileSync( document.path, 'utf8' );
 			yield { url: document.url, html: document.css ? `<style>${ text }</style>` : linkImages( canonicalizeHtml ? canonicalizeHtml( text ) : text, document.url ) };
 		}
+		if ( catalog && cancelAtDeadline ) yield catalog;
 	}
 	// Most of this phase is verifying every captured asset, not section downloads.
 	const verificationStartedAt = Date.now();
@@ -144,7 +150,7 @@ export async function downloadCaptureSectionMedia(
 		isAlreadyDone: ( url ) => recordedImageUrls.has( url ) || ! stubs.shouldAttempt( url ),
 		download: async ( url ) => {
 			if ( deadline !== undefined && Date.now() >= deadline ) return null;
-			const result = await downloadMedia( url, mediaDir, seenNames );
+			const result = await downloadMedia( url, mediaDir, seenNames, undefined, { deadline: cancelAtDeadline ? deadline : undefined } );
 			if ( result.error ) stubs.markFailure( url, result.error );
 			return result.localPath;
 		},
