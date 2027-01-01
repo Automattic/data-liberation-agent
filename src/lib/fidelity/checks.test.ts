@@ -37,7 +37,7 @@ const context = ( extra: Partial< FidelityCheckContext > = {} ): FidelityCheckCo
 
 afterEach( () => {
 	for ( const name of fidelityCheckNames() ) {
-		if ( ! [ 'core', 'image-geometry', 'layout-geometry', 'menu-button', 'motion', 'typography' ].includes( name ) ) {
+		if ( ! [ 'core', 'embeds', 'image-geometry', 'layout-geometry', 'menu-button', 'motion', 'typography' ].includes( name ) ) {
 			unregisterFidelityCheck( name );
 		}
 	}
@@ -45,7 +45,7 @@ afterEach( () => {
 
 describe( 'the check registry', () => {
 	it( 'ships the built-in comparison registered through the public API', () => {
-		expect( fidelityCheckNames() ).toEqual( [ 'core', 'image-geometry', 'layout-geometry', 'menu-button', 'motion', 'typography' ] );
+		expect( fidelityCheckNames() ).toEqual( [ 'core', 'embeds', 'image-geometry', 'layout-geometry', 'menu-button', 'motion', 'typography' ] );
 		expect( findFidelityCheck( 'core' ) ).not.toBeNull();
 	} );
 

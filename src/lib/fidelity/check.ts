@@ -544,6 +544,8 @@ export async function observePage(
 			images: observedImages( measured.images, measurement.mergedImageNames ),
 			socialIcons: decisions.socialIcons,
 			menuButtons: decisions.menuButtons,
+			embeds: decisions.embeds,
+			embedStandIns: decisions.embedStandIns,
 			backgrounds: measured.backgrounds,
 			typography: measured.typography,
 			animations: measured.animations,
@@ -1310,7 +1312,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 						: candidateFullPage && candidateFullPage.reduction !== reduction ? `Full-page pixels unmeasured: the candidate could not be rastered at the reference's density (reduced ${ candidateFullPage.reduction }x, reference ${ reduction }x)`
 						: candidateFullPage?.lateVideos.length ? `Full-page pixels unmeasured: video still loading: ${ candidateFullPage.lateVideos.join( ', ' ) }` : undefined;
 					const pixelFailures = candidateFullPage && ! pixelsUnmeasured ? await attributedPixelRegionFailures( page, sourcePng, candidateFullPage.png, regionLabel ) : [];
-					const checked = await runFidelityChecks( { ...attribution, sourceUrl: stage === 'capture' ? `frozen:${ entries[0]!.observation!.path }` : local, candidateUrl: candidate, source, candidate: liberated, evidenceDir } );
+					const checked = await runFidelityChecks( { ...attribution, sourceUrl: stage === 'capture' ? `frozen:${ entries[0]!.observation!.path }` : local, candidateUrl: candidate, source, candidate: liberated, ...( stage === 'materialization' ? { live: frozen.observation } : {} ), evidenceDir } );
 					// The foreign document is outside scope, but authored links to the
 					// requested source route must retain their query/hash meaning in both stages.
 					const boundaryUrls = new Set((receipt.sourceOutcomes ?? []).map(outcome => documentRequestUrl(outcome.requestedUrl)));
