@@ -1314,10 +1314,13 @@ export const capture: LiberationHooks = {
 				// A fixed trigger can already be at its runtime's landing (notably
 				// the first section at y=0). Displace once to distinguish that from
 				// a dead handler, without scrolling an in-flow trigger back into view.
-				const displaced = await page.evaluate( ( initialScroll ) => {
+				const displaced = await page.evaluate( async ( initialScroll ) => {
 					if ( Math.abs( scrollY - initialScroll ) > 1 ) return false;
 					const end = document.documentElement.scrollHeight - innerHeight;
 					window.scrollTo( { top: initialScroll < end / 2 ? end : 0, behavior: 'instant' } );
+					// Chrome that hides on scroll does so from the scroll event, which
+					// the next drawn frame delivers. Look at the trigger after that.
+					await new Promise< void >( ( resolve ) => requestAnimationFrame( () => requestAnimationFrame( () => resolve() ) ) );
 					return Math.abs( scrollY - initialScroll ) > 1;
 				}, initialScroll );
 				if ( displaced ) {
