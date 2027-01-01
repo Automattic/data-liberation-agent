@@ -128,6 +128,46 @@ export function parseSelectorList(selector: string): selectorParser.Root | undef
   }
 }
 
+const isTag = (node: selectorParser.Node | undefined, name: string) => node?.type === 'tag' && node.value.toLowerCase() === name;
+const isRootPseudo = (node: selectorParser.Node) => node.type === 'pseudo' && node.value.toLowerCase() === ':root';
+
+/**
+ * Scope a selector whose first compound is the root element, unless that is the
+ * bare `html` or `:root` scopeSelector() folds itself. Both roots of
+ * `html body .x` stand around the scope, so together they become it. Authors
+ * name both to outweigh other rules, so the two keep their weight; `lib-root`
+ * is a name no element has. What a selector asks of the root element
+ * (`html.js`, `:root:not([lang])`) stays in front: the export keeps that
+ * element and its classes, and the scope has neither.
+ */
+function scopeRoots(sel: selectorParser.Selector, whereScope: string): boolean {
+  const end = sel.nodes.findIndex((node) => node.type === 'combinator');
+  const compound = end < 0 ? [...sel.nodes] : sel.nodes.slice(0, end);
+  if (!isTag(compound[0], 'html') && !(compound[0] && isRootPseudo(compound[0]))) return false;
+  const combinator = end < 0 ? '' : sel.at(end).toString().trim();
+  const body = end > 0 && ['', '>'].includes(combinator) && isTag(sel.at(end + 1), 'body') ? sel.at(end + 1) : undefined;
+  if (compound.length === 1 && !body) return false;
+  // Nothing may follow a pseudo-element (`html::-webkit-scrollbar`), and one
+  // invalid selector costs the whole rule.
+  if (compound.some(selectorParser.isPseudoElement)) return false;
+
+  const text = (value: string) => selectorParser.string({ value });
+  const weight = (node: selectorParser.Node) => `:not(${node.type === 'pseudo' ? '.' : ''}lib-root)`;
+  const asks = compound.some((node) => !isTag(node, 'html') && !isRootPseudo(node));
+  // Without a `body` a child or sibling of the root element is nothing in the
+  // page: the same combinator before the scope keeps the rule without effect.
+  const lead = asks ? (!body && combinator) || ' ' : '';
+  const scope = text(`${lead}${whereScope}${asks ? '' : compound.map(weight).join('')}${body ? weight(body) : ''}`);
+  if (body) {
+    sel.at(end).remove();
+    body.replaceWith(scope);
+  } else {
+    sel.insertAfter(compound[compound.length - 1]!, scope);
+  }
+  if (!asks) for (const node of compound) node.remove();
+  return true;
+}
+
 function scopeSelector(selector: string, scope: string, rootClasses: ReadonlySet<string>, documentRoots?: ScopeOpts['documentRoots']): string | undefined {
   // Wrap the scope in :where() so it contributes ZERO specificity. The carried
   // source CSS then keeps its ORIGINAL internal cascade exactly — critical because
@@ -149,11 +189,12 @@ function scopeSelector(selector: string, scope: string, rootClasses: ReadonlySet
           if (root) node.replaceWith(selectorParser.string({ value: `:where(${root})` }));
         });
       }
+      if (!documentRoots && scopeRoots(sel, whereScope)) return;
       const first = sel.first;
       if (
         first &&
         (first.type === 'tag' || first.type === 'pseudo') &&
-        ROOTISH.has(first.toString())
+        ROOTISH.has(first.toString().toLowerCase())
       ) {
         first.replaceWith(selectorParser.string({ value: whereScope }));
         return;

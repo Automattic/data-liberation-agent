@@ -31,6 +31,28 @@ describe('scopeCss — selectors', () => {
     expect(out).toContain(invalid);
   });
 
+  it.each([
+    ['html body .x', ':where(.doc):not(lib-root):not(lib-root) .x'],
+    ['HTML>body > .x', ':where(.doc):not(lib-root):not(lib-root) > .x'],
+    [':root body.pg .x', ':where(.doc):not(.lib-root):not(lib-root).pg .x'],
+    ['html:root .x', ':where(.doc):not(lib-root):not(.lib-root) .x'],
+    ['html body', ':where(.doc):not(lib-root):not(lib-root)'],
+    // The root element keeps what is asked of it.
+    ['html.js .x', 'html.js :where(.doc) .x'],
+    ['html.js > body.pg .x', 'html.js :where(.doc):not(lib-root).pg .x'],
+    ['html:not([lang]) body .x', 'html:not([lang]) :where(.doc):not(lib-root) .x'],
+    [':root.dark', ':root.dark :where(.doc)'],
+    ['html.js > main .x', 'html.js>:where(.doc) > main .x'],
+    // Nothing may follow a pseudo-element.
+    ['html::-webkit-scrollbar', ':where(.doc)::-webkit-scrollbar'],
+    [':root:before', ':where(.doc):before'],
+    // No page has these, or they say nothing of the page's own body.
+    ['html .x body', ':where(.doc) .x body'],
+    ['html + body .x', ':where(.doc) + body .x'],
+  ])('scopes the roots of %s', (selector, scoped) => {
+    expect(scopeCss(`${selector}{color:red}`, { scope: '.doc' })).toBe(`${scoped}{color:red}`);
+  });
+
   it('folds html/body/:root onto the scope instead of nesting under it', () => {
     const out = scopeCss('body { margin: 0 } :root { --x: 1px }', { scope: 'body.lib-carry-site' });
     expect(out).toContain(':where(body.lib-carry-site) {');
@@ -63,19 +85,6 @@ describe('scopeCss — at-rules', () => {
 });
 
 describe('scopeCss — combined-root + edge selectors', () => {
-  it('folds :root combined with a class onto the scope', () => {
-    const out = scopeCss(':root.dark { color: white }', { scope: 'body.lib-carry-site' });
-    expect(out).toContain(':where(body.lib-carry-site).dark');
-    // .dark must not be orphaned as its own selector: no leading combinator (space, >, ~, +) or
-    // comma directly before it. It is only legal glued onto the scope (…lib-carry-site.dark).
-    expect(out).not.toMatch(/(?:^|[\s,>~+])\.dark\s*\{/);
-  });
-
-  it('folds :root:not(...) onto the scope', () => {
-    const out = scopeCss(':root:not(.x) { color: white }', { scope: 'body.lib-carry-site' });
-    expect(out).toContain(':where(body.lib-carry-site):not(.x)');
-  });
-
   it('preserves a child combinator after body', () => {
     const out = scopeCss('body > .x { color: red }', { scope: 'body.lib-carry-site' });
     expect(out).toContain(':where(body.lib-carry-site) > .x');
