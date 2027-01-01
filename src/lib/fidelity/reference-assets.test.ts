@@ -10,7 +10,7 @@ import { createReferenceCollector, readFrozenObservation, type FidelityReference
 import { waitForFonts } from '../screenshot/page-helpers.js';
 import { squareFont } from './font-fixture.js';
 import { useShortSourceDeadlines } from '../../../test/settle-windows.js';
-import { onReadinessPhase, readinessGate } from '../../../test/readiness-phases.js';
+import { onReadinessMilestone, readinessGate } from '../../../test/readiness-phases.js';
 
 describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'frozen reference images and fonts', () => {
 
@@ -111,9 +111,9 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		let pastBaseWindow = false;
 		const slowWindow = readinessGate();
 		const streamWindow = readinessGate();
-		onReadinessPhase( phase => {
-			if ( phase === 'after-swapped-images' && activeRendition === 'slow' ) slowWindow.release();
-			if ( phase === 'stream-images' ) pastBaseWindow = true;
+		onReadinessMilestone( milestone => {
+			if ( milestone === 'after-swapped-images' && activeRendition === 'slow' ) slowWindow.release();
+			if ( milestone === 'stream-images' ) pastBaseWindow = true;
 		} );
 		const { server: source } = await serve(( request, response ) => {
 			if ( request.url === '/stalled.png' ) {

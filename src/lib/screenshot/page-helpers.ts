@@ -68,6 +68,8 @@ export interface ReadinessSink {
   (wait: string, outcome: SettleOutcome): void;
   /** A named part of the page's current step begins; the previous part ends. */
   part?: (name: string) => void;
+  /** A readiness boundary was reached, without starting a timed part. */
+  milestone?: (name: string) => void;
 }
 
 const readinessSinks = new WeakMap<Page, ReadinessSink>();
@@ -75,6 +77,11 @@ const readinessSinks = new WeakMap<Page, ReadinessSink>();
 /** Tell the page's readiness sink which part of its current step begins here. No-op for a sink without parts. */
 export function reportReadinessPart(page: Page, name: string): void {
   readinessSinks.get(page)?.part?.(name);
+}
+
+/** Notify readiness observers without changing the timing ledger. */
+export function reportReadinessMilestone(page: Page, name: string): void {
+  readinessSinks.get(page)?.milestone?.(name);
 }
 
 /**
@@ -1045,7 +1052,7 @@ export async function waitForLateLoad( page: Page, finishes: boolean, shown: Rea
       waited ||= state?.justLoaded === true;
       break;
     }
-    if ( ! waited ) reportReadinessPart( page, 'late-load-pending' );
+    if ( ! waited ) reportReadinessMilestone( page, 'late-load-pending' );
     waited = true;
     if ( clock.expired() ) {
       // A script or picture another load did not show can be a tracker that never answers.

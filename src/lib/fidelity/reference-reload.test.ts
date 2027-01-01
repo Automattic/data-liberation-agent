@@ -11,7 +11,7 @@ import { checkFidelity } from './check.js';
 import { createReferenceCollector, readFrozenObservation, type FidelityReference } from './reference.js';
 import { reportReadiness, waitForLateLoad } from '../screenshot/page-helpers.js';
 import { useShortSourceDeadlines } from '../../../test/settle-windows.js';
-import { onReadinessPhase, readinessGate } from '../../../test/readiness-phases.js';
+import { onReadinessMilestone, readinessGate } from '../../../test/readiness-phases.js';
 
 const REFERENCE_TIMING_PREFIX = '[timing] reference-views ';
 
@@ -68,6 +68,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		let documents = 0;
 		const { origin } = await serve( ( request, response ) => {
 			if ( request.url === '/logo.png' ) { answerLogo( () => response.setHeader( 'content-type', 'image/png' ).end( logo ) ); return; }
+			if ( request.url !== '/' ) { response.writeHead( 404 ).end(); return; }
 			documents++;
 			response.setHeader( 'content-type', 'text/html' );
 			response.end( `<!doctype html><title>Late</title><style>body{margin:0}#layer{position:absolute;top:80px}</style><header></header><div id="layer" style="transform:translate(67px,0px)">Neutral text</div>
@@ -98,7 +99,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			}
 		};
 		const waitingForLogo = readinessGate();
-		onReadinessPhase( phase => { if ( phase === 'late-load-pending' ) waitingForLogo.release(); } );
+		onReadinessMilestone( milestone => { if ( milestone === 'late-load-pending' ) waitingForLogo.release(); } );
 		const late = await observe( 10_000, send => { void waitingForLogo.promise.then( send ); } );
 		expect( late.entry.readiness.reasons ).toEqual( [] );
 		expect( late.left ).toEqual( [ 30 ] );

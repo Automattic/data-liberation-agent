@@ -18,7 +18,7 @@ import { isRouteDrift, navigationDocumentUrl, matchClientErrorShell } from '../s
 import { readPageWithContentFrames } from '../screenshot/content-frames.js';
 import type { ProfileDiagnostic } from '../screenshot/manifest-queue.js';
 import { applyCaptureRemovals } from '../screenshot/apply-removals.js';
-import { dismissOverlays, installImageReachability, pendingScripts, stalledEmbeds, triggerLazyLoad, waitForLateLoad, reportReadiness, reportReadinessPart, settleDocument, waitForImages, withEvaluateTimeout, type TelemetryRequest } from '../screenshot/page-helpers.js';
+import { dismissOverlays, installImageReachability, pendingScripts, stalledEmbeds, triggerLazyLoad, waitForLateLoad, reportReadiness, reportReadinessMilestone, reportReadinessPart, settleDocument, waitForImages, withEvaluateTimeout, type TelemetryRequest } from '../screenshot/page-helpers.js';
 import { closeOpenedFixedSurfaces, closePassingSurfaceParts, INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialScrollClasses, observeAuthoredClasses, reopenFixedSurfaces } from '../screenshot/initial-document.js';
 import { createPhaseLedger, routePhaseBreakdown, type PhaseLedger } from '../screenshot/phase-ledger.js';
 import { observeViewportWork } from '../screenshot/viewport-work.js';
@@ -1108,7 +1108,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							// the strict check below still rejects failures/timeouts.
 							steps.enter( 'images' );
 							await timedWait( 'swapped-images', SOURCE_DEADLINES.swappedMs, waitForImages( referencePage!, SOURCE_DEADLINES.swappedMs ) );
-							reportReadinessPart( referencePage!, 'after-swapped-images' );
+							reportReadinessMilestone( referencePage!, 'after-swapped-images' );
 							steps.enter( 'videos' );
 							const lateVideos = await startAutoplayVideos( referencePage! );
 							if ( lateVideos.length ) {
@@ -1232,7 +1232,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 								if ( elapsed >= SOURCE_DEADLINES.streamMs || ! progressing( unsettled ) ) break;
 								if ( ! basePassed ) {
 									basePassed = true;
-									reportReadinessPart( referencePage, 'stream-images' );
+									reportReadinessMilestone( referencePage, 'stream-images' );
 								}
 							}
 							await referencePage.waitForTimeout( 250 );
