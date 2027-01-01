@@ -21,6 +21,7 @@ import { orElse } from '../failure-class.js';
 import { loadGeometrySignals, type LoadGeometryDecision, type LoadGeometryMeasurement, type LoadGeometryRules, type SourceRuntime } from './load-geometry.js';
 import { decideResponsiveStrategy } from '../responsive-strategy/decisions.js';
 import { SETTLE_WINDOWS } from './settle-windows.js';
+import { confirmLoadVisibility, loadVisibilityCandidates, readVisibility, type LoadVisibilityRule } from './load-visibility.js';
 
 /** Marks phone-page controls the desktop pass already probes; removed from evidence. */
 const DESKTOP_CONTROL_ATTRIBUTE = 'data-lib-desktop-control';
@@ -428,10 +429,14 @@ async function renderedRouteDeviceMode( args: DeviceComparisonArgs, onSwitchCand
 				: [ desktopRendered, phoneRendered ];
 			onSwitchCandidates( { widths, desktop, phone } );
 		}
+		// A load-time selection may change concealment without changing the tag tree.
+		const loadVisibility = decided.mode === 'reflow-only' && compared.serverHtml === 'identical' &&
+			( compared.desktop.classTokens.join( ' ' ) !== compared.phone.classTokens.join( ' ' ) )
+			? await observeLoadVisibility( args, compared.desktop.page, compared.phone.page ).catch( orElse( [] ) ) : [];
 		// Last use of both pages: a difference resizes the desktop one.
 		if ( args.loadGeometry && onLoadGeometrySignals ) onLoadGeometrySignals( await loadGeometrySignals( compared.desktop.page, compared.phone.page ).catch( orElse( [] ) ) );
 		const identityConfirmed = rechecked && decided.mode === 'dual' && ( bodyClasses.desktopOnly.length > 0 || bodyClasses.phoneOnly.length > 0 );
-		return { ...decided, inlineRuntimeHash: compared.desktop.html === undefined ? undefined : inlineRuntimeHash( compared.desktop.html, compared.url ), serverHtml: compared.serverHtml, externalScripts: compared.desktop.html === undefined ? undefined : externalScriptSources( compared.desktop.html, compared.url ), structure, ...( rechecked ? { rechecked } : {} ), ...( identityConfirmed ? { identityConfirmed } : {} ), checkMs: Date.now() - startedAt, checkTimings };
+		return { ...decided, inlineRuntimeHash: compared.desktop.html === undefined ? undefined : inlineRuntimeHash( compared.desktop.html, compared.url ), serverHtml: compared.serverHtml, externalScripts: compared.desktop.html === undefined ? undefined : externalScriptSources( compared.desktop.html, compared.url ), structure, ...( loadVisibility.length ? { loadVisibility } : {} ), ...( rechecked ? { rechecked } : {} ), ...( identityConfirmed ? { identityConfirmed } : {} ), checkMs: Date.now() - startedAt, checkTimings };
 	} catch ( error ) {
 		// Both identities failed alike (an absent route, an off-site redirect):
 		// there is no phone document to keep, and capture records the outcome once.
@@ -440,6 +445,48 @@ async function renderedRouteDeviceMode( args: DeviceComparisonArgs, onSwitchCand
 	} finally {
 		await Promise.all( contexts.map( context => context.close().catch( orElse( undefined ) ) ) );
 	}
+}
+
+/** Require an observed CSS boundary, not an inferred split between sample widths. */
+async function observeLoadVisibility( args: DeviceComparisonArgs, desktop: Page, phone: Page ): Promise<LoadVisibilityRule[]> {
+	const wide = desktop.viewportSize(), narrow = phone.viewportSize();
+	if ( !wide || !narrow || narrow.width >= wide.width ) return [];
+	const [ before, fresh ] = await Promise.all( [ readVisibility( desktop ), readVisibility( phone ) ] );
+	let candidates = loadVisibilityCandidates( before, fresh );
+	if ( !candidates.length ) return [];
+	const widths = ( await withEvaluateTimeout( stylesheetSwitchBoundaries( desktop ), 10_000 ) )
+		.filter( width => width >= narrow.width && width < wide.width ).sort( ( a, b ) => b - a );
+	if ( !widths.length || widths.length > 4 ) return [];
+	const difference = new Set<string>();
+	try {
+		await desktop.setViewportSize( { ...wide, width: narrow.width } );
+		await new Promise( resolve => setTimeout( resolve, SETTLE_WINDOWS.loadGeometryResizeMs ) );
+		const resized = new Map( ( await readVisibility( desktop ) ).map( fact => [ fact.path, fact ] ) );
+		for ( const rule of candidates ) {
+			const fact = resized.get( rule.path );
+			if ( fact?.id === rule.id && !fact.hidden && !fact.classes.includes( rule.token ) ) difference.add( rule.path );
+		}
+	} finally {
+		await desktop.setViewportSize( wide );
+	}
+	candidates = candidates.filter( rule => difference.has( rule.path ) );
+	if ( !candidates.length ) return [];
+	const sample = async ( width: number ) => {
+		const contexts: BrowserContext[] = [];
+		try {
+			const { page } = await loadForComparison( { ...args, identityHeaders: undefined }, { ...args.desktop, viewport: { ...wide, width } }, 'desktop', 'check', contexts );
+			return await readVisibility( page );
+		} finally {
+			await Promise.all( contexts.map( context => context.close().catch( orElse( undefined ) ) ) );
+		}
+	};
+	for ( const width of widths ) {
+		const below = await sample( width );
+		if ( !confirmLoadVisibility( candidates, below, before, width ).length ) continue;
+		const rules = confirmLoadVisibility( candidates, below, await sample( width + 1 ), width );
+		if ( rules.length ) return rules;
+	}
+	return [];
 }
 
 /**

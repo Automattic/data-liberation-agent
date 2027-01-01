@@ -33,6 +33,7 @@ import { releasableBreakRuns, releaseLineBreaks } from './line-break-decisions.j
 import { collectLineBreakRuns, verifyReleasedBreaks, type LineBreakRunFacts, type ReleasedBreakRun } from './line-break-facts.js';
 import { projectLoadGeometry, type LoadGeometryMeasurement, type LoadGeometryRules } from './load-geometry.js';
 import type { LoadGeometryRule } from './load-geometry-decisions.js';
+import { projectLoadVisibility, type LoadVisibilityRule } from './load-visibility.js';
 import { loadSourceBaseline } from './load-baseline.js';
 import { type FailureEntry, type ManifestEntry, type ProfileDiagnostic } from './manifest-queue.js';
 import { captureNativeViewTimelines } from './native-view-timelines.js';
@@ -87,6 +88,7 @@ export interface CapturePerViewportArgs {
 	reloadLostScripts?: () => boolean;
 	rootClassEvidence: RootClassEvidence;
 	rootClassLoad?: Pick<LoadGeometryMeasurement, 'open' | 'release' | 'stylesheetBoundaries'>;
+	loadVisibility?: readonly LoadVisibilityRule[];
 	/** The route moment shared by every profile's serialization (#2007). */
 	routeMotion?: RouteMotionEvidence;
 	/** The player state another pass over this route showed; waited for before the baseline (`player-swap.ts`). */
@@ -314,7 +316,9 @@ export function baselineSteps(
 			}
 		}
 		const { baseUrl } = documentUrl;
-		const projected = await resourceStore.withProfileStylesheets( page, projectRootClassContracts( releaseLineBreaks( projectInitialDocument( state.initialDocument, learned, linkedStylesheet ), state.releasedBreaks ), state.rootClassWidths, linkedStylesheet ), baseUrl );
+		const initial = releaseLineBreaks( projectInitialDocument( state.initialDocument, learned, linkedStylesheet ), state.releasedBreaks );
+		const visibility = projectLoadVisibility( initial, args.loadVisibility ?? [] );
+		const projected = await resourceStore.withProfileStylesheets( page, projectRootClassContracts( visibility, state.rootClassWidths, linkedStylesheet ), baseUrl );
 		const inlined = contentFrames ? inlineContentFrames( projected, frameWidths.project( contentFrames ) ) : projected;
 		const captured = typeof state.initialTitle === 'string' ? withDocumentTitle( inlined, state.initialTitle ) : inlined;
 		const isAuthoredFrame = args.isEmbeddedDocument && ( ( src: string ) => {
