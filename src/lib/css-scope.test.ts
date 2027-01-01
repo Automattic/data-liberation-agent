@@ -43,6 +43,9 @@ describe('scopeCss — selectors', () => {
     ['html:not([lang]) body .x', 'html:not([lang]) :where(.doc):not(lib-root) .x'],
     [':root.dark', ':root.dark :where(.doc)'],
     ['html.js > main .x', 'html.js>:where(.doc) > main .x'],
+    // Nothing may follow a pseudo-element.
+    ['html::-webkit-scrollbar', ':where(.doc)::-webkit-scrollbar'],
+    [':root:before', ':where(.doc):before'],
     // No page has these, or they say nothing of the page's own body.
     ['html .x body', ':where(.doc) .x body'],
     ['html + body .x', ':where(.doc) + body .x'],

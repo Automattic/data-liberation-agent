@@ -147,6 +147,9 @@ function scopeRoots(sel: selectorParser.Selector, whereScope: string): boolean {
   const combinator = end < 0 ? '' : sel.at(end).toString().trim();
   const body = end > 0 && ['', '>'].includes(combinator) && isTag(sel.at(end + 1), 'body') ? sel.at(end + 1) : undefined;
   if (compound.length === 1 && !body) return false;
+  // Nothing may follow a pseudo-element (`html::-webkit-scrollbar`), and one
+  // invalid selector costs the whole rule.
+  if (compound.some(selectorParser.isPseudoElement)) return false;
 
   const text = (value: string) => selectorParser.string({ value });
   const weight = (node: selectorParser.Node) => `:not(${node.type === 'pseudo' ? '.' : ''}lib-root)`;
