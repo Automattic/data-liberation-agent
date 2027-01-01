@@ -1,9 +1,18 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
-import type { APIResponse, BrowserContext, Page, Response } from 'playwright';
+import type { APIResponse, BrowserContext, Page } from 'playwright';
 import { isInternalAddress, isTrustedSourceOrigin, SsrfBlockedError } from '../source-address.js';
+import { hasSourceProxy, SOURCE_PROXY_DENIAL } from './source-proxy.js';
 
-/** Check Playwright responses before passing them to readers. */
-export async function checkSourceResponse(response: APIResponse): Promise<APIResponse> {
+/** Defense in depth for request helpers used with a caller-owned, direct context. */
+export async function checkSourceResponse(response: APIResponse, context: BrowserContext): Promise<APIResponse> {
+  // Proxied connections have already been checked before dialing. serverAddr()
+  // can report the local proxy, not the address of the origin.
+  if (hasSourceProxy(context)) {
+    const url = new URL(response.url());
+    // HTTPS is opaque to the proxy, so its headers cannot signal proxy denial.
+    if (url.protocol !== 'http:' || response.headers()[SOURCE_PROXY_DENIAL] !== '1') return response;
+    await response.dispose().catch(() => {});
+    throw new SsrfBlockedError(`internal destination not allowed: ${url.host}`); // failure-class: operational
+  }
   const url = new URL(response.url());
   if (isTrustedSourceOrigin(url)) return response;
   const address = await response.serverAddr();
@@ -14,60 +23,6 @@ export async function checkSourceResponse(response: APIResponse): Promise<APIRes
   return response;
 }
 
-const documentChecks = new WeakMap<Response, Promise<SsrfBlockedError | undefined>>();
-const pageRefusals = new WeakMap<Page, SsrfBlockedError>();
-
-export function sourceDocumentRefusal(response: Response) {
-  return documentChecks.get(response);
-}
-
-export function refuseSourcePage(page: Page, error: SsrfBlockedError): void {
-  if (pageRefusals.has(page)) return;
-  pageRefusals.set(page, error);
+export function refuseSourcePage(page: Page): void {
   void page.close().catch(() => {});
-}
-
-/** Check Chromium's document responses, including redirect hops and navigations initiated by the page. */
-export function checkSourceDocumentAddresses(context: BrowserContext): void {
-  const inSourceScope = AsyncLocalStorage.snapshot();
-  const pageChecks = new WeakMap<Page, Set<Promise<SsrfBlockedError | undefined>>>();
-  context.on('response', response => {
-    const request = response.request();
-    if (!request.isNavigationRequest()) return;
-    let page: Page;
-    try {
-      const frame = request.frame();
-      if (frame.parentFrame()) return;
-      page = frame.page();
-    } catch { return; /* A popup's initial request can precede its frame. */ }
-    const url = new URL(response.url());
-    if (inSourceScope(() => isTrustedSourceOrigin(url))) return;
-    const task = response.serverAddr().then(address => {
-      if (!address || !isInternalAddress(address.ipAddress)) return;
-      const error = new SsrfBlockedError(`internal document address not allowed: ${url.host} (${address.ipAddress})`);
-      refuseSourcePage(page, error);
-      return error;
-    }, () => undefined); // Closing the page can cancel the address check.
-    documentChecks.set(response, task);
-    let pending = pageChecks.get(page);
-    if (!pending) pageChecks.set(page, pending = new Set());
-    pending.add(task);
-    const checks = pending;
-    void task.finally(() => checks.delete(task));
-  });
-  context.on('page', page => {
-    async function checked() {
-      const pending = pageChecks.get(page);
-      while (pending?.size) await Promise.all(pending);
-      const blocked = pageRefusals.get(page);
-      if (blocked) throw blocked; // failure-class: operational
-    }
-
-    const goto = page.goto.bind(page);
-    page.goto = async (...args) => {
-      await checked();
-      try { return await goto(...args); }
-      finally { await checked(); }
-    };
-  });
 }

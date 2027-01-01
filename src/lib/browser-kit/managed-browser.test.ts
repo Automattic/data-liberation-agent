@@ -1,9 +1,11 @@
+import { EventEmitter } from 'node:events';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createManagedBrowser } from './managed-browser.js';
 
-const { mockLaunch, mockPwLaunch } = vi.hoisted(() => ({
+const { mockLaunch, mockPwLaunch, mockStartSourceProxy } = vi.hoisted(() => ({
   mockLaunch: vi.fn(),
   mockPwLaunch: vi.fn(),
+  mockStartSourceProxy: vi.fn(),
 }));
 vi.mock('./browser-kit.js', async (importOriginal) => {
   const mod = await importOriginal<typeof import('./browser-kit.js')>();
@@ -12,6 +14,43 @@ vi.mock('./browser-kit.js', async (importOriginal) => {
 vi.mock('playwright', () => ({
   chromium: { launch: mockPwLaunch, connectOverCDP: vi.fn() },
 }));
+
+vi.mock('./source-proxy.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./source-proxy.js')>(),
+  startSourceProxy: mockStartSourceProxy,
+}));
+
+function fakeContext(newPage: () => Promise<unknown>) {
+  const context = new EventEmitter();
+  return Object.assign(context, {
+    newPage: vi.fn(newPage),
+    addInitScript: vi.fn(),
+    pages: () => [],
+    close: vi.fn(async () => { context.emit('close'); }),
+  });
+}
+
+type FakeContext = ReturnType<typeof fakeContext>;
+
+function fakeBrowser(newContext?: () => Promise<FakeContext>) {
+  const browser = new EventEmitter();
+  let context: FakeContext | undefined;
+  return Object.assign(browser, {
+    contexts: () => context ? [context] : [],
+    newContext: vi.fn(async () => {
+      // Playwright rejects pending commands when the browser disconnects.
+      context = await (newContext?.() ?? new Promise<never>((_, reject) => {
+        browser.once('disconnected', () => reject(new Error('browser disconnected')));
+      }));
+      return context;
+    }),
+    close: vi.fn(async () => {
+      await context?.close();
+      browser.emit('disconnected');
+    }),
+    isConnected: () => true,
+  });
+}
 
 function fakeSession() {
   let connected = true;
@@ -284,11 +323,36 @@ describe('createManagedBrowser', () => {
 });
 
 describe('launchBrowser close()', () => {
+  let proxyCloses: Array<ReturnType<typeof vi.fn>>;
+
+  beforeEach(() => {
+    proxyCloses = [];
+    mockStartSourceProxy.mockReset().mockImplementation(async () => {
+      const close = vi.fn();
+      proxyCloses.push(close);
+      return { server: 'http://127.0.0.1:1', bypass: '<-loopback>', close };
+    });
+  });
+
+  function expectProxiesClosed(count: number) {
+    expect(proxyCloses).toHaveLength(count);
+    for (const close of proxyCloses) expect(close).toHaveBeenCalledTimes(1);
+  }
+
+  it('closes the proxy when Chromium launch rejects', async () => {
+    mockPwLaunch.mockRejectedValueOnce(new Error('launch failed'));
+    const { launchBrowser } = await vi.importActual<typeof import('./browser-kit.js')>(
+      './browser-kit.js'
+    );
+    await expect(launchBrowser({})).rejects.toThrow('launch failed');
+    expectProxiesClosed(1);
+  });
+
   it('closes a browser that connects after the deadline', async () => {
     vi.useFakeTimers();
     try {
       let resolveLaunch!: (browser: unknown) => void;
-      const browserClose = vi.fn(async () => {});
+      const browser = fakeBrowser();
       mockPwLaunch.mockReturnValueOnce(new Promise((resolve) => { resolveLaunch = resolve; }));
 
       const { launchBrowser } = await vi.importActual<typeof import('./browser-kit.js')>(
@@ -298,14 +362,10 @@ describe('launchBrowser close()', () => {
       await vi.advanceTimersByTimeAsync(60_000);
       await pendingRejects;
 
-      resolveLaunch({
-        contexts: () => [],
-        newContext: vi.fn(),
-        close: browserClose,
-        isConnected: () => true,
-      });
+      resolveLaunch(browser);
       await vi.advanceTimersByTimeAsync(0);
-      expect(browserClose).toHaveBeenCalledTimes(1);
+      expect(browser.close).toHaveBeenCalledTimes(1);
+      expectProxiesClosed(1);
     } finally {
       vi.useRealTimers();
     }
@@ -315,14 +375,8 @@ describe('launchBrowser close()', () => {
     vi.useFakeTimers();
     try {
       const page = { close: vi.fn(() => new Promise<void>(() => {})) };
-      const ctx = { newPage: vi.fn(async () => page), addInitScript: vi.fn(), on: vi.fn(), pages: () => [] };
-      const browserClose = vi.fn(async () => {});
-      mockPwLaunch.mockResolvedValueOnce({
-        contexts: () => [],
-        newContext: vi.fn(async () => ctx),
-        close: browserClose,
-        isConnected: () => true,
-      });
+      const browser = fakeBrowser(async () => fakeContext(async () => page));
+      mockPwLaunch.mockResolvedValueOnce(browser);
 
       const { launchBrowser } = await vi.importActual<typeof import('./browser-kit.js')>(
         './browser-kit.js'
@@ -333,7 +387,8 @@ describe('launchBrowser close()', () => {
       await closing;
 
       expect(page.close).toHaveBeenCalledTimes(1);
-      expect(browserClose).toHaveBeenCalledTimes(1);
+      expect(browser.close).toHaveBeenCalledTimes(1);
+      expectProxiesClosed(2);
     } finally {
       vi.useRealTimers();
     }
@@ -342,13 +397,8 @@ describe('launchBrowser close()', () => {
   it('rejects within the bound and closes the browser when newContext() hangs', async () => {
     vi.useFakeTimers();
     try {
-      const browserClose = vi.fn(async () => {});
-      mockPwLaunch.mockResolvedValueOnce({
-        contexts: () => [],
-        newContext: vi.fn(() => new Promise(() => {})),
-        close: browserClose,
-        isConnected: () => true,
-      });
+      const browser = fakeBrowser();
+      mockPwLaunch.mockResolvedValueOnce(browser);
 
       const { launchBrowser } = await vi.importActual<typeof import('./browser-kit.js')>(
         './browser-kit.js'
@@ -356,7 +406,8 @@ describe('launchBrowser close()', () => {
       const pendingRejects = expect(launchBrowser({})).rejects.toThrow('timed out');
       await vi.advanceTimersByTimeAsync(30_000);
       await pendingRejects;
-      expect(browserClose).toHaveBeenCalledTimes(1);
+      expect(browser.close).toHaveBeenCalledTimes(1);
+      expectProxiesClosed(2);
     } finally {
       vi.useRealTimers();
     }
@@ -365,14 +416,8 @@ describe('launchBrowser close()', () => {
   it('rejects within the bound and closes the browser when newPage() hangs', async () => {
     vi.useFakeTimers();
     try {
-      const ctx = { newPage: vi.fn(() => new Promise(() => {})), addInitScript: vi.fn(), on: vi.fn(), pages: () => [] };
-      const browserClose = vi.fn(async () => {});
-      mockPwLaunch.mockResolvedValueOnce({
-        contexts: () => [],
-        newContext: vi.fn(async () => ctx),
-        close: browserClose,
-        isConnected: () => true,
-      });
+      const browser = fakeBrowser(async () => fakeContext(() => new Promise(() => {})));
+      mockPwLaunch.mockResolvedValueOnce(browser);
 
       const { launchBrowser } = await vi.importActual<typeof import('./browser-kit.js')>(
         './browser-kit.js'
@@ -380,7 +425,8 @@ describe('launchBrowser close()', () => {
       const pendingRejects = expect(launchBrowser({})).rejects.toThrow('timed out');
       await vi.advanceTimersByTimeAsync(30_000);
       await pendingRejects;
-      expect(browserClose).toHaveBeenCalledTimes(1);
+      expect(browser.close).toHaveBeenCalledTimes(1);
+      expectProxiesClosed(2);
     } finally {
       vi.useRealTimers();
     }
@@ -391,14 +437,9 @@ describe('launchBrowser close()', () => {
     try {
       let resolvePage!: (p: unknown) => void;
       const latePage = { close: vi.fn(async () => {}) };
-      const ctx = { newPage: vi.fn(() => new Promise((r) => { resolvePage = r; })), addInitScript: vi.fn(), on: vi.fn(), pages: () => [] };
-      const browserClose = vi.fn(async () => {});
-      mockPwLaunch.mockResolvedValueOnce({
-        contexts: () => [],
-        newContext: vi.fn(async () => ctx),
-        close: browserClose,
-        isConnected: () => true,
-      } as never);
+      const ctx = fakeContext(() => new Promise((r) => { resolvePage = r; }));
+      const browser = fakeBrowser(async () => ctx);
+      mockPwLaunch.mockResolvedValueOnce(browser);
 
       const { launchBrowser } = await vi.importActual<typeof import('./browser-kit.js')>(
         './browser-kit.js'
@@ -406,7 +447,8 @@ describe('launchBrowser close()', () => {
       const pendingRejects = expect(launchBrowser({})).rejects.toThrow('page create timed out');
       await vi.advanceTimersByTimeAsync(30_000);
       await pendingRejects;
-      expect(browserClose).toHaveBeenCalledTimes(1);
+      expect(browser.close).toHaveBeenCalledTimes(1);
+      expectProxiesClosed(2);
 
       resolvePage(latePage);
       await vi.advanceTimersByTimeAsync(0);
@@ -419,13 +461,8 @@ describe('launchBrowser close()', () => {
   it('a hanging newContext() rejects and closes the browser', async () => {
     vi.useFakeTimers();
     try {
-      const browserClose = vi.fn(async () => {});
-      mockPwLaunch.mockResolvedValueOnce({
-        contexts: () => [],
-        newContext: vi.fn(() => new Promise(() => {})),
-        close: browserClose,
-        isConnected: () => true,
-      } as never);
+      const browser = fakeBrowser();
+      mockPwLaunch.mockResolvedValueOnce(browser);
 
       const { launchBrowser } = await vi.importActual<typeof import('./browser-kit.js')>(
         './browser-kit.js'
@@ -433,7 +470,8 @@ describe('launchBrowser close()', () => {
       const pendingRejects = expect(launchBrowser({})).rejects.toThrow('context create timed out');
       await vi.advanceTimersByTimeAsync(30_000);
       await pendingRejects;
-      expect(browserClose).toHaveBeenCalledTimes(1);
+      expect(browser.close).toHaveBeenCalledTimes(1);
+      expectProxiesClosed(2);
     } finally {
       vi.useRealTimers();
     }
@@ -441,40 +479,33 @@ describe('launchBrowser close()', () => {
 
   it('resolves with a page when context and page creation settle promptly', async () => {
     const page = { close: vi.fn(async () => {}) };
-    const ctx = { newPage: vi.fn(async () => page), addInitScript: vi.fn(), on: vi.fn(), pages: () => [] };
-    const browserClose = vi.fn(async () => {});
-    mockPwLaunch.mockResolvedValueOnce({
-      contexts: () => [],
-      newContext: vi.fn(async () => ctx),
-      close: browserClose,
-      isConnected: () => true,
-    });
+    const browser = fakeBrowser(async () => fakeContext(async () => page));
+    mockPwLaunch.mockResolvedValueOnce(browser);
 
     const { launchBrowser } = await vi.importActual<typeof import('./browser-kit.js')>(
       './browser-kit.js'
     );
     const session = await launchBrowser({});
     expect(session.page).toBe(page);
-    expect(browserClose).not.toHaveBeenCalled();
+    expect(browser.close).not.toHaveBeenCalled();
+    expect(proxyCloses).toHaveLength(2);
+    for (const close of proxyCloses) expect(close).not.toHaveBeenCalled();
     await session.close();
-    expect(browserClose).toHaveBeenCalledTimes(1);
+    expect(browser.close).toHaveBeenCalledTimes(1);
+    expectProxiesClosed(2);
   });
 
   it('closes the browser when page creation fails after launch', async () => {
-    const browserClose = vi.fn(async () => {});
-    mockPwLaunch.mockResolvedValueOnce({
-      contexts: () => [],
-      newContext: vi.fn(async () => {
-        throw new Error('no context');
-      }),
-      close: browserClose,
-      isConnected: () => true,
+    const browser = fakeBrowser(async () => {
+      throw new Error('no context');
     });
+    mockPwLaunch.mockResolvedValueOnce(browser);
 
     const { launchBrowser } = await vi.importActual<typeof import('./browser-kit.js')>(
       './browser-kit.js'
     );
     await expect(launchBrowser({})).rejects.toThrow('no context');
-    expect(browserClose).toHaveBeenCalledTimes(1);
+    expect(browser.close).toHaveBeenCalledTimes(1);
+    expectProxiesClosed(2);
   });
 });

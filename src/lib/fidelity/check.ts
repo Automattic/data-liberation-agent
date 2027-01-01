@@ -3,7 +3,8 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 //
 // Compare a liberated copy against its live source at viewports the capture
 // sweep never sampled. Measuring only at the capture width would certify the
-// freeze we already shipped once.
+// freeze we already shipped once. Caller-supplied candidate origins are added
+// only while binding comparison browser proxies, not during capture or replay setup.
 //
 import { existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -16,6 +17,7 @@ import { declaredRuntimeEmoji, findAdapter } from '../../adapters/index.js';
 import type { RuntimeEmojiHooks } from '../../adapters/page-actions.js';
 import { REFERENCE_WIDTHS, replayBrowserIdentity } from '../screenshot/capture-profiles.js';
 import { createSourcePage, launchChromium, sourceContextOptions } from '../browser-kit/browser-kit.js';
+import { runWithAdditionalTrustedOrigin } from '../source-address.js';
 import { load } from 'cheerio';
 import { documentRequestUrl, normalizedUrl as sourceRouteKey } from '../url/route-key.js';
 import { platformOmittedRoutes } from '../capture-usability.js';
@@ -785,7 +787,10 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 		if ( ( ! candidate && ! portable ) || options.observe ) throw new Error( 'Motion contract requires a live --candidate browser comparison or a portable runtime receipt' );
 		validateMotionContract( motionContract );
 	}
-	const browser = options.observe ? null : await launchChromium();
+	// Only the caller's candidate opts into private access, and only on
+	// comparison proxies. Receipt URLs and redirects cannot add trust.
+	const candidateOrigin = candidate && new URL( candidate ).origin;
+	const browser = options.observe ? null : await runWithAdditionalTrustedOrigin( candidateOrigin, () => launchChromium() );
 	let server: Awaited<ReturnType<typeof startStaticServer>> | null = null;
 	try {
 		server = options.observe || candidate ? null : await startStaticServer( websiteDir );
@@ -876,7 +881,11 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 	try {
 		await mapPool( routes, routeConcurrency, async ( route, index ) => {
 			const { routeScores, routeOverlays, routeMotion, routeCleanup } = perRoute[ index ];
-			const page = browser ? await createSourcePage( browser, await sourceContextOptions( browser, sourceUrl ) ) : null;
+			// Source pages have their own proxy, not the browser's default one.
+			const identity = browser ? await sourceContextOptions( browser, sourceUrl ) : null;
+			const page = browser && identity ? await runWithAdditionalTrustedOrigin( candidateOrigin, () =>
+				createSourcePage( browser, identity )
+			) : null;
 			const observe = observeFor( page, routeCleanup );
 			try {
 			const sourceHref = sources.get( route )!;
@@ -1087,6 +1096,8 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 	const receipt = JSON.parse( readFileSync( receiptPath, 'utf8' ) ) as CaptureReceipt;
 	const sources = routeSourceMap( receipt );
 	const candidateRoutes = candidateRouteMap( options, sources );
+	const candidate = stage === 'materialization' ? candidateBase( options.candidateUrl! ) : null;
+	const candidateOrigin = candidate && new URL( candidate ).origin;
 	// The source adapter names the components pixel regions are attributed to.
 	const regionLabel = findAdapter( receipt.source?.platform ?? '' )?.liberation?.regionLabel;
 	const mergedNames = mergedImageNames( receipt );
@@ -1199,7 +1210,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 	const routeChecks = new InternalRouteChecks();
 	const startResources = () => resources ??= ( async () => {
 		server = await startStaticServer( websiteDir );
-		browser = await launchChromium();
+		browser = await runWithAdditionalTrustedOrigin( candidateOrigin, () => launchChromium() );
 		if ( options.sourceObservations ) observations = await openSourceObservations( options.sourceObservations, { websiteDir, serverUrl: server.url, browserVersion: browser.version(), log: options.log } );
 	} )();
 	// Keep legacy evidence paths, including their last-writer semantics. Duplicate
@@ -1252,7 +1263,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 				const page = await openPage();
 				try {
 					const local = `${ server!.url }${ route }`;
-					const candidate = stage === 'materialization' ? candidateRoutes.get( route ) ?? `${ candidateBase( options.candidateUrl! ) }${ route }` : local;
+					const candidateHref = candidateRoutes.get( route ) ?? ( candidate ? `${ candidate }${ route }` : local );
 					let source = frozen.observation;
 					// An older client could freeze a tall page with tiles missing. Its
 					// pixels prove nothing about the copy; everything else it froze does.
@@ -1295,7 +1306,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 						// pending pose, the copy would be scored against content no visitor sees.
 						if ( source.entranceUnrevealed?.length ) return { entranceLosses: source.entranceUnrevealed };
 					}
-					const liberated = await measure( candidate );
+					const liberated = await measure( candidateHref );
 					if ( ambiguousRenderedImages( imageGeometry( source, liberated ).images, imageGeometry( liberated, source ).images ).length ) throw new Error( 'Repeated image correspondence ambiguous: structural role/state does not uniquely identify occurrences' );
 					const unreadImages = missingOnlyUnread( source, liberated );
 					if ( unreadImages ) throw new Error( `Images unmeasured: ${ unreadImages } image file(s) could not be read in time, so the images without a match cannot be called missing` );
@@ -1312,7 +1323,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 						: candidateFullPage && candidateFullPage.reduction !== reduction ? `Full-page pixels unmeasured: the candidate could not be rastered at the reference's density (reduced ${ candidateFullPage.reduction }x, reference ${ reduction }x)`
 						: candidateFullPage?.lateVideos.length ? `Full-page pixels unmeasured: video still loading: ${ candidateFullPage.lateVideos.join( ', ' ) }` : undefined;
 					const pixelFailures = candidateFullPage && ! pixelsUnmeasured ? await attributedPixelRegionFailures( page, sourcePng, candidateFullPage.png, regionLabel ) : [];
-					const checked = await runFidelityChecks( { ...attribution, sourceUrl: stage === 'capture' ? `frozen:${ entries[0]!.observation!.path }` : local, candidateUrl: candidate, source, candidate: liberated, ...( stage === 'materialization' ? { live: frozen.observation } : {} ), evidenceDir } );
+					const checked = await runFidelityChecks( { ...attribution, sourceUrl: stage === 'capture' ? `frozen:${ entries[0]!.observation!.path }` : local, candidateUrl: candidateHref, source, candidate: liberated, ...( stage === 'materialization' ? { live: frozen.observation } : {} ), evidenceDir } );
 					// The foreign document is outside scope, but authored links to the
 					// requested source route must retain their query/hash meaning in both stages.
 					const boundaryUrls = new Set((receipt.sourceOutcomes ?? []).map(outcome => documentRequestUrl(outcome.requestedUrl)));

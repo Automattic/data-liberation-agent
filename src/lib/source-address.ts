@@ -1,4 +1,5 @@
 // Source URL admission and the lookup shared by source connections.
+// Exact-origin trust is scoped to the caller; comparison proxies may extend it.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { promises as dns, type LookupAddress } from 'node:dns';
 import { BlockList, isIP, type LookupFunction } from 'node:net';
@@ -81,6 +82,11 @@ export function normalizeTrustedOrigins(origins?: readonly string[]): ReadonlySe
 export function runWithTrustedOrigins<T>(origins: readonly string[] | undefined, fn: () => T): T {
   const trusted = normalizeTrustedOrigins(origins);
   return trusted.size ? trustedOrigins.run(trusted, fn) : fn();
+}
+
+/** Add an explicitly authorized origin without dropping the caller's scope. */
+export function runWithAdditionalTrustedOrigin<T>(origin: string | null, fn: () => T): T {
+  return origin === null ? fn() : runWithTrustedOrigins([...(trustedOrigins.getStore() ?? []), origin], fn);
 }
 
 export function isTrustedSourceOrigin(url: URL): boolean {

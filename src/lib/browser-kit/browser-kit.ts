@@ -1,5 +1,6 @@
 import { createSourceContext } from './source-identity.js';
 import { attributeSourceDocuments } from './source-traffic.js';
+import { proxiedBrowsers, startSourceProxy } from './source-proxy.js';
 export { createSourceContext, createSourcePage } from './source-identity.js';
 import { withTimeout } from '../concurrency.js';
 import { trackCaptureBrowser } from '../capture-memory.js';
@@ -39,14 +40,28 @@ type ChromiumLaunchOptions = NonNullable<Parameters<(typeof import('playwright')
  * fingerprinting scripts do this to discover the visitor's real IP. Capture
  * never needs WebRTC, so every launched Chromium refuses non-proxied UDP.
  */
-const CHROMIUM_ARGS = ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'];
+const CHROMIUM_ARGS = [
+  '--webrtc-ip-handling-policy=disable_non_proxied_udp',
+  '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+  '--disable-quic',
+  // Only the proxy resolves source names, including when a document hints DNS prefetch.
+  '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+];
 
 /** Launch Chromium with the capture browser policy. Every launch goes through here. */
 export async function launchChromium(options: ChromiumLaunchOptions = {}): Promise<PwBrowserRaw> {
   const pw = await getPlaywright();
-  const browser = await pw.chromium.launch({ ...options, args: [...(options.args ?? []), ...CHROMIUM_ARGS] });
-  trackCaptureBrowser(browser);
-  return browser;
+  const { close, ...proxy } = await startSourceProxy();
+  try {
+    const browser = await pw.chromium.launch({ ...options, proxy, args: [...(options.args ?? []), ...CHROMIUM_ARGS] });
+    proxiedBrowsers.add(browser);
+    browser.once('disconnected', close);
+    trackCaptureBrowser(browser);
+    return browser;
+  } catch (error) {
+    close();
+    throw error; // failure-class: operational
+  }
 }
 
 export interface ConnectBrowserOpts {

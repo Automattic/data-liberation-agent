@@ -102,7 +102,7 @@ async function stylesheetTexts( page: Page ): Promise< string[] | null > {
 			continue;
 		}
 		if ( ! sheet.href ) return null;
-		const response = await page.request.get( sheet.href ).then( checkSourceResponse ).catch( orElse( null ) );
+		const response = await page.request.get( sheet.href ).then( response => checkSourceResponse( response, page.context() ) ).catch( orElse( null ) );
 		if ( ! response?.ok() ) return null;
 		texts.push( await response.text() );
 	}

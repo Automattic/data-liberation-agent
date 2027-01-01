@@ -157,6 +157,12 @@ route, and the report's `candidateRoutes` lists each compared route that was
 visited at a mapped URL (absent when there were none).
 
 `sampleSize` and injected
+A caller-supplied `candidateUrl` may point to a private or loopback server. Its
+exact scheme, host, and port are allowed alongside any existing trusted origins
+on the comparison's browser proxies only. Candidate pages, redirects, and
+capture receipts cannot add trusted origins. In drift mode, a private source
+still needs its own explicit trust.
+
 `observe`/`motionContract` are live drift options (frozen stages reject observation
 injection and motion contracts). Use explicit `routes` to bound frozen work.
 

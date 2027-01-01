@@ -26,6 +26,19 @@ failures leave the normal capture request to report its verification error.
 Node versions without `getCACertificates` / `setDefaultCACertificates` retain
 normal TLS behavior (these APIs require Node 22.19+ or 24.5+).
 
+Capture Chromium uses a loopback forward proxy to check a destination before
+connecting, including connections that never reach a Playwright request route.
+The proxy uses the same address and exact trusted-origin rules as Node-side
+fetches, including origins registered by the engine's own preview server. It
+passes HTTPS through without terminating TLS, so Chromium still validates the
+origin's certificate and negotiates HTTP/2 with the origin. AIA recovery remains
+on the Node intake path; it does not change Chromium's trust store.
+
+Request diagnostics still count source requests in the governor, not proxy
+connections or CONNECT handshakes. Browser network timings include the local
+proxy hop, and Playwright's reported peer address is not used to decide whether
+a proxied source is allowed.
+
 ## Issue #1218 live verification
 
 Observed in this checkout on Node v24.18.0:
