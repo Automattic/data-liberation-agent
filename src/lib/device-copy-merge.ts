@@ -588,8 +588,10 @@ export function mergeDeviceCopies( base: cheerio.CheerioAPI, id: string, default
 		return source ? [ [ key, source ] as const ] : [];
 	} ) );
 	if ( ! ordered.size ) return merged;
-	// Items in another order can also be other content; one order then stores nothing less.
 	const reordered = merge( key => ordered.get( key ) ?? sources( key ) );
-	const stored = ( copies: MergedCopies ) => cheerio.load( copies.html, null, false )( '*' ).length;
-	return ! merged || ( reordered && reordered.devices.length >= merged.devices.length && stored( reordered ) < stored( merged ) ) ? reordered : merged;
+	if ( ! merged || ! reordered ) return reordered ?? merged;
+	// Items in another order can also be other content; one order then stores nothing less. A device left out keeps a copy of its own.
+	const stored = ( { html, devices: joined }: MergedCopies ) => [ cheerio.load( html, null, false )( '*' ), ...available.filter( key => ! joined.includes( key ) ).map( key => sources( key )!.$( find( sources( key )!.$ )! ).find( '*' ).addBack() ) ]
+		.reduce( ( sum, nodes ) => sum + nodes.length, 0 );
+	return stored( reordered ) < stored( merged ) ? reordered : merged;
 }

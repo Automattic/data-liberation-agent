@@ -7,8 +7,8 @@ import { isElementNode } from './html-nodes.js';
 /**
  * One order for the items of a list that a device reads in another order than
  * the default (a desktop fills one column after the other, a phone shows the
- * same cards row by row). A flex container lays its items out by `order`
- * before their place in the document. So the device's items can stand in the
+ * same cards row by row). A flex container or a grid lays its items out by
+ * `order` before their place in the document. So the device's items can stand in the
  * default's order and each state the place it had: every box, and what is
  * painted over what, stays the same.
  */
@@ -18,8 +18,8 @@ const isText = ( node: AnyNode ): boolean => node.type === 'text' && node.data.t
 const MARK = 'data-item-order';
 
 /**
- * The device's document with the items of `component`'s flex containers in the
- * order the default's component `own` has them; undefined when none stands in
+ * The device's document with the items of `component`'s flex containers and grids in
+ * the order the default's component `own` has them; undefined when none stands in
  * another order, or when a rule reads the order.
  */
 export function inDefaultOrder( own: Element, source: DeviceSource, component: Element ): DeviceSource | undefined {
@@ -31,7 +31,7 @@ export function inDefaultOrder( own: Element, source: DeviceSource, component: E
 	const lists = ( [ component, ...$( component ).find( '*' ).toArray() ] as Element[] ).flatMap( list => {
 		const items = elements( list ).map( item => ( { item, place: placeOf( item ) } ) );
 		if ( items.every( ( { place }, index ) => index === 0 || place! > items[ index - 1 ]!.place! ) || items.some( ( { place } ) => place === undefined ) || list.children.some( isText ) ) return [];
-		if ( ! /^(?:inline-)?flex$/.test( cascadedValue( styles, $, list, 'display' ) ?? '' ) || items.some( ( { item } ) => cascadedValue( styles, $, item, 'order' ) !== undefined ) ) return [];
+		if ( ! /^(?:inline-)?(?:flex|grid)$/.test( cascadedValue( styles, $, list, 'display' ) ?? '' ) || items.some( ( { item } ) => cascadedValue( styles, $, item, 'order' ) !== undefined ) ) return [];
 		return [ { list, items } ];
 	} );
 	if ( ! lists.length ) return undefined;
