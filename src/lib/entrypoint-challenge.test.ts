@@ -5,9 +5,6 @@ import { chromium } from 'playwright';
 import { describe, expect, it, vi } from 'vitest';
 import { captureWebsite } from './capture.js';
 import { captureScreenshots } from './screenshot/screenshotter.js';
-import { ensureCaptureBrowser } from './browser-kit/ensure-capture-browser.js';
-
-vi.mock( './browser-kit/ensure-capture-browser.js', { spy: true } );
 
 vi.mock( './media-fetch/safe-fetch.js', async () => {
 	const actual = await vi.importActual< typeof import( './media-fetch/safe-fetch.js' ) >( './media-fetch/safe-fetch.js' );
@@ -38,9 +35,8 @@ async function entryFixture( handler: RequestListener, run: ( origin: string, ou
 
 const loginForm = '<form><label>Password <input type="password"></label><button>Sign in</button></form>';
 
-it( 'stops at a redirected password gate before discovery or browser setup', async () => {
+it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'stops at a redirected password gate before discovery or route capture', async () => {
 	const requests: string[] = [];
-	vi.mocked( ensureCaptureBrowser ).mockClear();
 	await entryFixture( ( request, response ) => {
 		requests.push( request.url! );
 		if ( request.url === '/' ) return void response.writeHead( 302, { location: '/login' } ).end();
@@ -51,12 +47,37 @@ it( 'stops at a redirected password gate before discovery or browser setup', asy
 		await expect( captureWebsite( { url: sourceUrl, outputDir, trustedOrigins: [ origin ] }, { findAdapter } ) ).rejects.toMatchObject( {
 			code: 'source_login_required', evidence: { sourceUrl, targetUrl: `${ origin }/login` },
 		} );
-		expect( requests ).toEqual( [ '/', '/login' ] );
-		expect( ensureCaptureBrowser ).not.toHaveBeenCalled();
+		expect( requests ).toContain( '/login' );
+		expect( requests ).not.toContain( '/other' );
 		expect( findAdapter ).not.toHaveBeenCalled();
 		expect( existsSync( join( outputDir, 'screenshots' ) ) ).toBe( false );
 	} );
-} );
+}, 60_000 );
+
+it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'captures a public redirect target using the session set by the entry redirect', async () => {
+	const targetCookies: Array< string | undefined > = [];
+	await entryFixture( ( request, response ) => {
+		if ( request.url === '/?share=fixture' ) {
+			return void response.writeHead( 302, { location: '/shared', 'set-cookie': 'shared=fixture; Path=/' } ).end();
+		}
+		if ( request.url !== '/shared' ) return void response.writeHead( 404 ).end();
+		const cookie = request.headers.cookie;
+		targetCookies.push( cookie );
+		response.writeHead( 200, { 'content-type': 'text/html' } ).end( cookie === 'shared=fixture'
+			? '<!doctype html><title>Shared page</title><main><h1>Shared page</h1><p>Published content.</p></main>'
+			: `<!doctype html><title>Sign in</title><main>${ loginForm }</main>` );
+	}, async ( origin, outputDir ) => {
+		const result = await captureWebsite( {
+			url: `${ origin }/?share=fixture`, outputDir, trustedOrigins: [ origin ], learnFluid: false,
+		}, {
+			findAdapter: () => ( { id: 'generic', discover: async () => ( { urls: [], siteMeta: { title: 'Fixture' } } ) } ),
+		} );
+		expect( result.summary ).toMatchObject( { entrypointCaptured: true, routesCaptured: 1 } );
+		// Both the browser's session harvest and the following HTTP entry read
+		// see the shared page. Later discovery probes may be stateless.
+		expect( targetCookies.slice( 0, 2 ) ).toEqual( [ 'shared=fixture', 'shared=fixture' ] );
+	} );
+}, 60_000 );
 
 it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'captures a browser redirect target before queued links, even with a small login form in the chrome', async () => {
 	const links = Array.from( { length: 6 }, ( _, index ) => `/page-${ index }` );

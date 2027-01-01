@@ -42,17 +42,6 @@ function runCli(url: string): Promise<{ code: number | null; stdout: string; std
 }
 
 describe('inspectSource', () => {
-  it('refuses a redirected sign-in screen before discovery', async () => {
-    const paths: string[] = [];
-    const url = await fixture((req, res) => {
-      paths.push(req.url!);
-      if (req.url === '/') { res.writeHead(302, { location: '/login' }).end(); return; }
-      res.writeHead(200, { 'content-type': 'text/html' }).end('<main><form><input type="password"></form></main><a href="/other">Other</a>');
-    });
-    await expect(inspectSource(url)).rejects.toMatchObject({ code: 'source_login_required' });
-    expect(paths).toEqual(['/', '/login']);
-  });
-
   it('still inspects a language-folder redirect and a public page with a small sign-in form', async () => {
     const url = await fixture((req, res) => {
       const { port } = server!.address() as { port: number };

@@ -1,6 +1,6 @@
 # Source inspection
 
-`data-liberation inspect <url>` returns schema `2.0`: bounded HTTP facts and rendered desktop observations. `--http-only` skips Chromium and returns unknown complexity. The public `inspectSource(url, { rendered: false })` option and MCP `inspect.rendered` use the same contract. If the initial HTTP fetch confirms a redirect to a sign-in gate, inspection stops before discovery or rendering. The API rejects with `source_login_required`.
+`data-liberation inspect <url>` returns schema `2.0`: bounded HTTP facts and rendered desktop observations. `--http-only` skips Chromium and returns unknown complexity. The public `inspectSource(url, { rendered: false })` option and MCP `inspect.rendered` use the same contract.
 
 A URL whose extension cannot be an HTML document — an image, a stylesheet, an
 archive, a font — is never a route and never sampled. Fetching one spends a

@@ -93,7 +93,7 @@ export class SourceLoginRequiredError extends Error {
 
 /** Refuse only a confirmed HTTP redirect to a sign-in document. */
 export function refuseRedirectedLogin( sourceUrl: string, response: SafeFetchResult, html: string ): void {
-	if ( response.redirectSetCookie || ! html || response.status < 200 || response.status >= 300 ||
+	if ( ! html || response.status < 200 || response.status >= 300 ||
 		! /^(?:text\/html|application\/xhtml\+xml)(?:\s*;|$)/i.test( response.headers.get( 'content-type' ) ?? '' ) ||
 		documentRequestUrl( sourceUrl ) === documentRequestUrl( response.finalUrl ) ||
 		! isSignInGateRender( html, response.finalUrl, true ) ) return;
