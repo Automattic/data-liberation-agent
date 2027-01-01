@@ -4,7 +4,7 @@ import * as cheerio from 'cheerio';
 import { extname, join } from 'node:path';
 import { documentRequestUrl, normalizedUrl } from './url/route-key.js';
 import { isSecurityServiceRejection } from './screenshot/navigation-rejection.js';
-import { SIGN_IN_GATE_FAILURE } from './screenshot/absent-document.js';
+import { SIGN_IN_GATE_FAILURE } from './access-gate.js';
 import { sourceTransportFailure } from './source-request-governor.js';
 import { sameHttpSite } from './screenshot/same-origin.js';
 import type { CanonicalRouteAlias } from './route-aliases.js';

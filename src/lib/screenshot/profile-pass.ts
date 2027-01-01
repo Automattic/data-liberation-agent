@@ -80,6 +80,7 @@ export async function capturePerViewport( args: CapturePerViewportArgs ): Promis
 		cleanupPolicy: args.cleanupPolicy,
 		resolveClientRedirect: args.resolveClientRedirect,
 		canonicalQueryAlias: args.canonicalQueryAlias,
+		get refuseSignInGate() { return args.refuseSignInGate; },
 		// An external boundary exits during navigation, before the observe-source step.
 		observeSource: observeSource && ( ( page, url, device, errors, browserProfile, profile, boundary ) =>
 			observeSource( page, url, device, errors, browserProfile, profile, boundary,

@@ -21,6 +21,59 @@ import { INTERACTION_STATES_SCHEMA, TEMPLATE_GROUPS_SCHEMA } from '../diagnostic
 import { captureRunConfig } from '../capture/config.js';
 import type { InteractionStatesReport } from '../screenshot/interaction-capture.js';
 import { popupComponents } from '../screenshot/component-states.js';
+import { captureTimeBudgetWindow } from '../capture-time-budget.js';
+import { capturedRouteUrls } from '../capture/captured-routes.js';
+import type { ManifestEntry } from '../screenshot/manifest-queue.js';
+
+it.each( [ { reserve: undefined, handedOff: 1002 }, { reserve: 10_000, handedOff: 300 } ] )( 'applies the page reserve ($reserve) to 1,000 derivable routes', async ( { reserve, handedOff } ) => {
+	const parent = join( process.cwd(), '.tmp-test' );
+	mkdirSync( parent, { recursive: true } );
+	const outputDir = mkdtempSync( join( parent, 'cluster-reserve-' ) );
+	const sourceUrl = 'https://fixture.example/';
+	const urls = Array.from( { length: 1002 }, ( _, i ) => `${ sourceUrl }page-${ String( i ).padStart( 4, '0' ) }/` );
+	const page = ( url: string ) => `<html><head><title>Fixture</title></head><body><main><h1>${ new URL( url ).pathname }</h1><p>Article content.</p></main></body></html>`;
+	const start = 1_000_000;
+	let now = start + 4 * 60_000;
+	const clock = vi.spyOn( Date, 'now' ).mockImplementation( () => now );
+	const held = vi.fn( async ( url: string ) => {
+		// Model fast derivation with a fake clock; leave real I/O and timers intact.
+		if ( url !== urls[ 0 ] && url !== urls[ 1 ] ) now += 1;
+		return { html: page( url ) };
+	} );
+	const lightRender = vi.fn( async ( url: string ) => ( { html: page( url ) } ) );
+	const deferral = { held, document: lightRender, release: () => {} } as unknown as TemplateClusterDeferral;
+	try {
+		mkdirSync( join( outputDir, 'screenshots' ) );
+		const entries = Object.fromEntries< ManifestEntry >( urls.slice( 0, 2 ).map( ( url, i ) => {
+			const html = `screenshots/${ i }.html`;
+			writeFileSync( join( outputDir, html ), page( url ) );
+			return [ url, { slug: `page-${ i }`, html, capturedAt: new Date( now ).toISOString() } ];
+		} ) );
+		// A redirect is not a page, even if a stale entry still has an HTML path.
+		entries[ `${ sourceUrl }alias/` ] = { ...entries[ urls[ 0 ]! ], slug: 'alias', redirectedTo: urls[ 0 ] };
+		writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries } ) );
+		const result = await deriveTemplateClusterMembers( {
+			sourceUrl, outputDir, frontierUrls: [], governors: new SourceRequestGovernors(), deferral,
+			rewriteDerivedMedia: ( { derivedHtml } ) => derivedHtml,
+			timeBudget: captureTimeBudgetWindow( start, 54 * 60_000, reserve ),
+			report: {
+				schema: TEMPLATE_GROUPS_SCHEMA, sourceUrl, fingerprint: { version: 1, maxSkeletonDepth: 8 },
+				limits: { ...TEMPLATE_GROUPING_LIMITS }, throttle: { events: 0 }, unfingerprinted: [],
+				coverage: { routes: urls.length, fingerprinted: urls.length, unfingerprinted: 0, groups: 1, singletons: 0 },
+				groups: [ { id: 't1', ...templateFingerprint( page( urls[ 0 ]! ), urls[ 0 ]! ), representative: urls[ 0 ]!, size: urls.length, members: urls } ],
+			},
+		} );
+		expect( result.summary.derivedUrls ).toEqual( urls.slice( 2, handedOff ) );
+		expect( capturedRouteUrls( outputDir ) ).toEqual( urls.slice( 0, handedOff ) );
+		expect( result.diagnostics.filter( row => row.code === 'route_capture_skipped_budget' ).map( row => row.url ) ).toEqual( urls.slice( handedOff ) );
+		expect( held.mock.calls.filter( ( [ url ] ) => url === urls[ handedOff ] ) ).toEqual( [] );
+		// Verification itself also takes a light render, but it adds no page.
+		expect( lightRender ).toHaveBeenCalledWith( urls[ 1 ], 'rendered' );
+	} finally {
+		clock.mockRestore();
+		rmSync( outputDir, { recursive: true, force: true } );
+	}
+}, 20_000 );
 
 describe( 'failed template cluster HTTP fallback', () => {
 	// One Chromium pass, no full route capture/fluid sweep (~3s).

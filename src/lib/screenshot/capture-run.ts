@@ -164,7 +164,11 @@ export async function openCaptureRun( config: ScreenshotPhaseConfig, profiles: S
 	const routeDeadlineMs = deriveRouteDeadlineMs( config.inventory.routeDeadlineMs, config.inventory.timeBudget?.timeBudgetMs, run.concurrency );
 	const lifecycle = new RouteLifecycle( routeDeadlineMs, inventory.routeBudget, run.server, inventory.entrypoint, source.governors );
 	const artifacts = await openCaptureArtifacts( config, inventory );
-	const browser = await CaptureBrowser.launch( run.server, () => lifecycle.stopping() );
+	const browser = await CaptureBrowser.launch( run.server, () => lifecycle.stopping() ).catch( error => {
+		artifacts.manifest.dispose();
+		// failure-class: operational
+		throw error;
+	} );
 	reserveInPlaceViewRoutes( inventory.urls );
 	return {
 		config, startTime, profiles, inventory, lifecycle, browser, admission, referenceRoutes, artifacts,
@@ -189,9 +193,15 @@ async function openCaptureArtifacts( config: ScreenshotPhaseConfig, inventory: R
 	mkdirSync( join( outputDir, 'screenshots', 'mobile' ), { recursive: true } );
 	mkdirSync( join( outputDir, 'html' ), { recursive: true } );
 	const manifestPath = join( outputDir, 'screenshots', 'manifest.json' );
-	const manifest = new ManifestQueue( manifestPath );
-	await manifest.init();
-	if ( force ) await manifest.resetFailures();
+	const manifest = new ManifestQueue( manifestPath, true );
+	try {
+		await manifest.init();
+		if ( force ) await manifest.resetFailures();
+	} catch ( error ) {
+		manifest.dispose();
+		// failure-class: operational
+		throw error;
+	}
 	return {
 		manifestPath, manifest,
 		responsiveImages: readJson( join( outputDir, 'responsive-images.json' ), {} ),

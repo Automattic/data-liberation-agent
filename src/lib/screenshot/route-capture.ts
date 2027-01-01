@@ -59,6 +59,7 @@ function finishAlias( run: CaptureRun, url: string, target: string ): void {
 	const targetRoute = run.queue.enqueue( target, run.inventory.frontier?.depths.get( url ) ?? 0, 'alias', url );
 	// The alias's reference evidence belongs to the canonical route.
 	if ( targetRoute ) {
+		if ( url === ( run.queue.entryTarget ?? run.inventory.entrypoint ) ) run.queue.entryTarget = targetRoute;
 		if ( referenceRoutes?.has( url ) ) referenceRoutes.add( targetRoute );
 		if ( ! run.documentAliases.notified.has( url ) ) onRouteAlias?.( url, targetRoute );
 	}
@@ -118,7 +119,7 @@ function commitPartialRoute( run: CaptureRun, route: RouteCapture, abandonment: 
 	const { url } = route.claim;
 	const { entry, merged } = route;
 	const { lifecycle, tally } = run;
-	if ( ! merged.size || ! ( entry.html || entry.mobileHtml ) || entry.redirectedTo || entry.sourceOutcomes?.length ) return undefined;
+	if ( lifecycle.loginError || ! merged.size || ! ( entry.html || entry.mobileHtml ) || entry.redirectedTo || entry.sourceOutcomes?.length ) return undefined;
 	if ( run.inventory.routeBudget && ! run.inventory.routeBudget.commit( url ) ) return undefined;
 	const lost = route.profiles.profiles.filter( profile => ! merged.has( profile.id ) && route.profiles.planFor( profile ).needsLoad ).map( profile => profile.id );
 	// A snapshot: the abandoned route keeps unwinding, and nothing it does

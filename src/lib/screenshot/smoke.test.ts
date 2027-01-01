@@ -167,16 +167,12 @@ describe.skipIf(process.env.SKIP_BROWSER_TESTS)('screenshot smoke (real Chromium
     const url = `http://127.0.0.1:${(source.address() as { port: number }).port}/artifact/abc`;
     const outputDir = mkdtempSync(join(TMP_ROOT, 'sign-in-gate-'));
     try {
-      const result = await captureScreenshots({
+      const capture = captureScreenshots({
         urls: [url], outputDir, concurrency: 1,
         viewports: [{ id: 'desktop', width: 1440, height: 900 }],
       });
-      expect(result.captured).toBe(captured);
-      const manifest = JSON.parse(readFileSync(join(outputDir, 'screenshots', 'manifest.json'), 'utf8'));
-      expect(Boolean(manifest.entries[url]?.html)).toBe(captured === 1);
-      const failuresPath = join(outputDir, 'screenshots', 'failures.json');
-      const failures = existsSync(failuresPath) ? JSON.parse(readFileSync(failuresPath, 'utf8')) as Array<{ error: string }> : [];
-      expect(failures.some(({ error }) => error.startsWith('This address shows visitors a sign-in page'))).toBe(captured === 0);
+      if (!captured) await expect(capture).rejects.toMatchObject({ code: 'source_login_required', evidence: { sourceUrl: url, targetUrl: url } });
+      else await expect(capture).resolves.toMatchObject({ captured });
     } finally {
       await new Promise<void>((r) => source.close(() => r()));
       rmSync(outputDir, { recursive: true, force: true });

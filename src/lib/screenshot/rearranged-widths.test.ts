@@ -6,8 +6,45 @@ import * as cheerio from 'cheerio';
 import { chromium } from 'playwright';
 import { expect, it } from 'vitest';
 import { captureWebsite } from '../capture.js';
-import { NODE_ID_ATTRIBUTE, boxTreePath, type BoxTree } from './box-tree.js';
+import { NODE_ID_ATTRIBUTE, boxTreePath, captureBoxTree, writeBoxTree, type BoxTree, type BoxTreeObservation } from './box-tree.js';
+import { capturePageHtml } from './page-serialization.js';
 import { measureRearrangedWidths } from './rearranged-widths.js';
+
+it.skipIf( process.env.SKIP_BROWSER_TESTS )( 'names the extra offline node and keeps the original sidecar', async () => {
+	const browser = await chromium.launch();
+	mkdirSync( '.tmp-test', { recursive: true } );
+	const outputDir = mkdtempSync( resolve( '.tmp-test/rearranged-width-ids-' ) );
+	try {
+		const mobile = { width: 390, height: 844 };
+		const page = await browser.newPage( { viewport: mobile } );
+		await page.setContent( '<!doctype html><title>Choices</title><main><select><option><svg><circle r="5"></circle></svg>Choice</option></select></main>' );
+		let observation: BoxTreeObservation | undefined;
+		const html = await capturePageHtml( page, [], undefined, result => { observation = result; } );
+		expect( observation ).toHaveProperty( 'nodes' );
+		const nodes = observation && 'nodes' in observation ? observation.nodes : {};
+		const tree = await captureBoxTree( page, html, { mobile }, { name: 'mobile', nodes } );
+		expect( tree ).toBeDefined();
+		const id = await page.locator( 'select svg' ).getAttribute( NODE_ID_ATTRIBUTE );
+		expect( id ).toBeTruthy();
+		const path = 'html/index.html';
+		for ( const directory of [ 'html', 'screenshots', 'resources' ] ) mkdirSync( join( outputDir, directory ) );
+		writeFileSync( join( outputDir, path ), html );
+		writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { entries: {
+			'http://example.test/': { mobileHtml: path, profiles: { mobile: { browserProfile: { isMobile: false, hasTouch: false }, deviceScaleFactor: 1 } } },
+		} } ) );
+		writeFileSync( join( outputDir, 'resources/manifest.json' ), JSON.stringify( { resources: {}, failures: [] } ) );
+		writeBoxTree( outputDir, join( outputDir, path ), { ...tree!, rearranged_viewports: { desktop: { width: 1440, height: 900 } } } );
+		const sidecar = boxTreePath( outputDir, path );
+		const before = readFileSync( sidecar, 'utf8' );
+		expect( await measureRearrangedWidths( { outputDir, launch: async () => browser } ) ).toEqual( {
+			measured: [], unmeasured: [ { path, reason: `mobile: extra node ${ id } at html (observed node absent from the saved tree)` } ],
+		} );
+		expect( readFileSync( sidecar, 'utf8' ) ).toBe( before );
+	} finally {
+		await browser.close();
+		rmSync( outputDir, { recursive: true, force: true } );
+	}
+} );
 
 // The script moves the card into the side column below desktop width, so the live page has no
 // tablet or phone boxes for the document that was saved; the saved document does.

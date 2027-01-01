@@ -31,6 +31,14 @@ const { createPhaseBudget } = await import( './phase-budget.js' );
 const { createPostBaselineState, postBaselineSteps, retainPartialPostBaseline } = await import( './post-baseline-steps.js' );
 
 describe( 'post-baseline steps', () => {
+	it( 'keeps only the top package-relative frame in the unexpected route failure reason', async () => {
+		const { unexpectedRouteFailureReason } = await import( './profile-capture.js' );
+		const error = new TypeError( 'Missing box\nAdditional details' );
+		const location = new URL( './box-tree.ts', import.meta.url );
+		error.stack = `${ error }\n    at captureBoxTree (${ location }:395:76)\n    at runSteps (${ location }:402:9)`;
+		expect( unexpectedRouteFailureReason( error ) ).toBe( 'Missing box (at captureBoxTree (src/lib/screenshot/box-tree.ts:395:76))\nAdditional details' );
+	} );
+
 	it( 'retain reused shared chrome when the route\'s own probes exhaust the budget', async () => {
 		const page = { close: async () => {} } as unknown as Page;
 		const promoted: InteractionStatesReport[] = [];

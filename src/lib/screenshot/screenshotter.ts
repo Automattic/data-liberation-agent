@@ -36,12 +36,16 @@ export async function captureScreenshots( opts: ScreenshotOpts ): Promise< Scree
 	const profiles = await resolveSourceProfiles( config.site );
 	const inventory = planRouteInventory( config.inventory, config.source, startTime );
 	const opened = await openCaptureRun( config, profiles, inventory, startTime );
-	const run = { ...opened, site: await probeSite( opened ) };
 	try {
-		await runRoutePool( run );
-		await settleForbiddenRoutes( run );
+		const run = { ...opened, site: await probeSite( opened ) };
+		try {
+			await runRoutePool( run );
+			await settleForbiddenRoutes( run );
+		} finally {
+			await closeCaptureRun( run );
+		}
+		return summarizeCaptureRun( run );
 	} finally {
-		await closeCaptureRun( run );
+		opened.artifacts.manifest.dispose();
 	}
-	return summarizeCaptureRun( run );
 }

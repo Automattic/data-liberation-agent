@@ -5,6 +5,8 @@ import type { HttpAcquisitionProfile } from '../../platform/acquisition.js';
 import type { LiberationHooks } from '../../adapters/page-actions.js';
 import type { CanonicalRouteAlias } from '../route-aliases.js';
 import type { RouteDiagnostic } from '../capture-export-routes.js';
+import type { CaptureTimeBudgetWindow } from '../capture-time-budget.js';
+import { pageAdmissionDeadline, pageReserveSkip } from '../capture/captured-routes.js';
 import { fetchTemplateDocument } from './fetch.js';
 import { pathWithin } from '../portable-assets.js';
 import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING } from '../route-budget.js';
@@ -182,6 +184,8 @@ export async function deriveTemplateClusterMembers( input: {
 	canonicalizeHtml?: ( html: string ) => string;
 	/** Absolute capture deadline, including source throttle waits. */
 	deadline?: number;
+	/** Downstream reserve, checked before starting each new page. */
+	timeBudget?: CaptureTimeBudgetWindow;
 	/** Runtime-render stage budget; defaults to `runtimeRenderBudgetMs( timeBudgetMs )`. */
 	runtimeRenderBudgetMs?: number;
 	frontierUrls: string[];
@@ -284,7 +288,17 @@ export async function deriveTemplateClusterMembers( input: {
 		derivedUrls.push( url );
 	}
 	const isPlatformOmission = ( url: string ) => input.platformOmissions?.has( scopedRouteKey( url, input.routeScope ) );
-	const canDerive = ( url: string ) => ! isPlatformOmission( url ) && ! isCaptured( url ) && ! input.browserSample?.has( normalizedUrl( url ) );
+	const reserveSkipped = new Set< string >();
+	const canDerive = ( url: string ) => ! isPlatformOmission( url ) && ! isCaptured( url ) && ! input.browserSample?.has( normalizedUrl( url ) ) && ! reserveSkipped.has( normalizedUrl( url ) );
+	const reserveClosed = () => Date.now() >= pageAdmissionDeadline( queue, input.timeBudget );
+	const skipForReserve = ( members: readonly string[] ) => {
+		for ( const url of members ) {
+			const identity = normalizedUrl( url );
+			if ( reserveSkipped.has( identity ) ) continue;
+			reserveSkipped.add( identity );
+			diagnostics.push( pageReserveSkip( url, input.timeBudget! ) );
+		}
+	};
 	const { sameOriginPageAnchors } = await import( '../screenshot/unscheduled-anchors.js' );
 	const { stateChangingAction } = await import( '../url/action-url.js' );
 	const { isNonDocumentUrl } = await import( '../extraction/sitemap.js' );
@@ -398,6 +412,11 @@ export async function deriveTemplateClusterMembers( input: {
 				const members = group.members
 					.filter( url => canDerive( url ) && ! attempted.has( url ) )
 					.sort( ( a, b ) => a.localeCompare( b ) );
+				if ( input.timeBudget?.routeReserveMs && ! members.length ) continue;
+				if ( reserveClosed() ) {
+					skipForReserve( members );
+					continue;
+				}
 				const sourceUnavailable = ( url: string, reason: string ) => {
 					const why = `source unavailable: ${ reason }`;
 					for ( const member of members ) record.unavailable.push( { url: member, reason: why } );
@@ -578,6 +597,11 @@ export async function deriveTemplateClusterMembers( input: {
 				};
 				for ( const [ index, url ] of members.entries() ) {
 					if ( derivedInCluster >= maxDerivedMembers( feedEntries.size ) ) break;
+					// Prefetched documents and light renders do not consume a page reserve.
+					if ( reserveClosed() ) {
+						skipForReserve( members.slice( index ) );
+						break;
+					}
 					const memberFeed = feedEntries.get( normalizedUrl( url ) );
 					phaseStart = Date.now();
 					// A prefetched governed request can time out while derivation holds
@@ -787,7 +811,7 @@ export async function deriveTemplateClusterMembers( input: {
 			}
 			const fallback = input.acquireRemaining ? await input.acquireRemaining( escalations, lateSampled, heldAliases ) : await acquireEscalatedMembers( {
 				outputDir: input.outputDir, sourceUrl: input.sourceUrl, routeScope: input.routeScope, profile: input.acquisition,
-				governors: input.governors, members: escalations, queue: fallbackQueue, maxTotalBytes: input.maxTotalBytes,
+				governors: input.governors, members: escalations, queue: fallbackQueue, maxTotalBytes: input.maxTotalBytes, timeBudget: input.timeBudget,
 				runtimeRenderBudgetMs: input.runtimeRenderBudgetMs ?? runtimeRenderBudgetMs( input.timeBudgetMs ),
 				cleanupPolicy: input.cleanupPolicy,
 			} );

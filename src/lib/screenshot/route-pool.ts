@@ -63,10 +63,12 @@ export async function runRoutePool( run: CaptureRun ): Promise< void > {
 	};
 	const timer = run.admission.enabled ? setInterval( run.admission.sample, 100 ) : undefined;
 	try {
-		while ( await poolTurn( run, pool ) );
+		while ( ! run.lifecycle.loginError && await poolTurn( run, pool ) );
+		if ( run.lifecycle.loginError ) throw run.lifecycle.loginError; // failure-class: operational
 	} finally {
 		if ( timer ) clearInterval( timer );
-		await ( inventory.routeBudget ? inventory.routeBudget.drain( pool.running ) : Promise.allSettled( pool.running ) );
+		if ( run.lifecycle.loginError ) await run.browser.current.close().catch( orElse( undefined ) );
+		else await ( inventory.routeBudget ? inventory.routeBudget.drain( pool.running ) : Promise.allSettled( pool.running ) );
 	}
 	// Budget closure still offers completed links to the frontier so rejected
 	// targets retain diagnostics, including routes completed during drain.
@@ -112,9 +114,11 @@ async function poolTurn( run: CaptureRun, pool: RoutePool ): Promise< boolean > 
 	if ( ramped && pool.cursor < urls.length ) progress.add( ramped );
 	if ( pool.waitingForDeferral && pool.cursor < urls.length && ! routeBudget?.closed() && ! deadlines.stalled ) progress.add( pool.waitingForDeferral );
 	if ( ! progress.size ) return retryTimedOutRoute( run, pool );
+	progress.add( run.lifecycle.loginRequired );
 	if ( ! routeBudget ) await Promise.race( progress );
 	else {
 		await routeBudget.wait( progress );
+		if ( run.lifecycle.loginError ) return false;
 		if ( await routeBudget.abandonIfDue( pool.running, () => run.browser.current.close().catch( orElse( undefined ) ) ) ) return false;
 	}
 	return true;
@@ -189,11 +193,16 @@ async function budgetAdmits( run: CaptureRun, pool: RoutePool ): Promise< boolea
 async function admitRoutes( run: CaptureRun, pool: RoutePool ): Promise< void > {
 	const { urls } = run.inventory;
 	const { admission } = run;
-	while ( await budgetAdmits( run, pool ) && pool.running.size < run.config.run.concurrency && admission.admit( admission.kind( urls[ pool.cursor ]! ), pool.runningKinds.values() ) ) {
+	while ( ! run.lifecycle.loginError ) {
+		const target = run.queue.entryTarget;
+		const index = target === undefined ? -1 : urls.indexOf( target, pool.cursor );
+		if ( index > pool.cursor ) urls.splice( pool.cursor, 0, urls.splice( index, 1 )[ 0 ]! );
+		if ( ! await budgetAdmits( run, pool ) || pool.running.size >= run.config.run.concurrency || ! admission.admit( admission.kind( urls[ pool.cursor ]! ), pool.runningKinds.values() ) ) return;
 		// The segment loop established chrome evidence before successor
 		// admission. Keep that guarantee even when this pool never idles.
 		if ( pool.cursor > 0 ) await run.site.sharedChrome.ensure();
-		startRoute( run, pool, urls[ pool.cursor++ ] );
+		if ( target !== run.queue.entryTarget ) continue;
+		if ( ! run.lifecycle.loginError ) startRoute( run, pool, urls[ pool.cursor++ ] );
 	}
 }
 

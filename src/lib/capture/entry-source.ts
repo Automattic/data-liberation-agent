@@ -14,6 +14,7 @@ import type { PlatformAdapter } from '../../types.js';
 import { githubPagesRouteScope } from '../../hosts/github-pages.js';
 import { folderEntryRouteScope } from './folder-entry-scope.js';
 import { establishSourceSession, sourceSessionCookieHeader } from '../browser-kit/browser-kit.js';
+import { refuseRedirectedLogin } from '../access-gate.js';
 import { decodeHtml } from '../decode-html.js';
 import { detect, type DetectionResult } from '../detect-platform/index.js';
 import type { DiagnosticCode } from '../diagnostics/codes.js';
@@ -41,7 +42,8 @@ export async function resolveEntrySource( config: EntrySourceConfig, dependencie
 	const browser = config.acquisition !== 'http';
 	if ( browser ) await ( await import( '../browser-kit/ensure-capture-browser.js' ) ).ensureCaptureBrowser();
 	const scopeDiagnostics: EntrySource['scopeDiagnostics'] = [];
-	const response = await fetchEntryDocument( await resolveEntryUrl( config.url ), governors, { session: browser, diagnostics: scopeDiagnostics } );
+	const entryUrl = await resolveEntryUrl( config.url );
+	const response = await fetchEntryDocument( entryUrl, governors, { session: browser, diagnostics: scopeDiagnostics } );
 	// The governor already waited out Retry-After; a still-throttled entry would
 	// detect from a throttle page. Other statuses keep their browser capture.
 	if ( THROTTLE_STATUSES.has( response.status ) ) {
@@ -51,6 +53,7 @@ export async function resolveEntrySource( config: EntrySourceConfig, dependencie
 	const entryHtml = response.body && response.headers
 		? decodeHtml( new Uint8Array( response.body ), response.headers.get( 'content-type' ) ?? '', { fatal: false } )
 		: '';
+	refuseRedirectedLogin( entryUrl, response, entryHtml );
 	const detection = await detect( sourceUrl, { headers: response.headers, html: entryHtml } );
 	process.stderr.write( `[capture] platform detection ${ JSON.stringify( { status: response.status, ...detection } ) }\n` );
 	const adapter = dependencies.findAdapter( detection.platform );

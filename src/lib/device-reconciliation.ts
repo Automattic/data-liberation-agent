@@ -67,6 +67,56 @@ function withoutPlayerLoadState( html: string ): string {
 	} );
 }
 
+/** How many texts of a component are stored for one device beside the same text for another. */
+function repeatedTexts( $: cheerio.CheerioAPI, component: cheerio.Cheerio< Element > = $( 'body' ) as cheerio.Cheerio< Element > ): number {
+	const stored = new Map< string, number >();
+	component.find( `[${ ONLY }],[${ HIDE }]` ).filter( ( _i, node ) => ! $( node ).parentsUntil( component ).is( `[${ ONLY }],[${ HIDE }]` ) ).find( '*' ).addBack()
+		.not( 'script,style,template,noscript' ).contents().each( ( _i, node ) => {
+			const text = node.type === 'text' ? node.data.replace( /\s+/g, ' ' ).trim() : '';
+			if ( text ) stored.set( text, ( stored.get( text ) ?? 0 ) + 1 );
+		} );
+	return [ ...stored.values() ].reduce( ( sum, count ) => sum + count - 1, 0 );
+}
+
+const ANCHOR_UNRESOLVED = 'data-blocks-engine-capture-anchor-unresolved';
+
+/**
+ * Finding where a jump link lands can fail on one device and succeed on
+ * another. A device that renders the section another device landed in gets that
+ * device's marker and link target, so one marker serves them all. Where a
+ * device saw its own landing, or names another element like the fragment,
+ * nothing changes.
+ */
+function shareAnchorMarkers( documents: Record<string, string>, selection: DeviceDocumentSelection ): Record<string, string> {
+	const keys = [ selection.defaultDocument, ...selection.documents.filter( key => key !== selection.defaultDocument ) ].filter( key => documents[ key ] );
+	const seen = new Map( keys.map( key => [ key, anchorMarkers( readDocument( documents[ key ]! ) ) ] ) );
+	const known = new Map<string, { key: string; node: Element; section: string }>();
+	for ( const key of keys ) for ( const [ fragment, marker ] of seen.get( key )! ) if ( ! known.has( fragment ) ) known.set( fragment, { key, ...marker } );
+	const shared = { ...documents };
+	for ( const key of keys ) {
+		const missing = [ ...known ].filter( ( [ fragment ] ) => ! seen.get( key )!.has( fragment ) );
+		if ( ! missing.length ) continue;
+		const $ = ownDocument( documents[ key ]! );
+		const named = new Map<string, Element[]>();
+		$( '[id],a[name]' ).each( ( _i, node ) => { for ( const name of new Set( [ node.attribs.id, node.tagName === 'a' ? node.attribs.name : undefined ] ) ) if ( name ) named.set( name, [ ...named.get( name ) ?? [], node ] ); } );
+		let changed = false;
+		for ( const [ fragment, marker ] of missing ) {
+			const sections = named.get( marker.section ) ?? [];
+			if ( named.has( fragment ) || sections.length !== 1 ) continue;
+			const source = readDocument( documents[ marker.key ]! );
+			const node = source( marker.node ).clone();
+			node.removeAttr( 'data-blocks-engine-node-id' );
+			$( sections[ 0 ]! ).prepend( source.html( node ) );
+			const links = ( $of: cheerio.CheerioAPI ) => $of( 'a[data-blocks-engine-capture-anchor-fragment]' ).filter( ( _i, link ) => $of( link ).attr( 'data-blocks-engine-capture-anchor-fragment' ) === fragment );
+			const href = links( source ).filter( ( _i, link ) => source( link ).attr( ANCHOR_UNRESOLVED ) === undefined ).first().attr( 'href' );
+			if ( href !== undefined ) links( $ ).filter( ( _i, link ) => $( link ).attr( ANCHOR_UNRESOLVED ) !== undefined ).attr( 'href', href ).removeAttr( ANCHOR_UNRESOLVED );
+			changed = true;
+		}
+		if ( changed ) shared[ key ] = $.html();
+	}
+	return shared;
+}
+
 /** Every pairing starts from the unmodified default, never from another
  * device's union. Absence in one pair must not erase another device's nodes.
  */
@@ -83,6 +133,7 @@ export function reconcileDeviceDocuments( documents: Record<string, string>, sel
 
 function reconcileDevices( documents: Record<string, string>, selection: DeviceDocumentSelection, readLinkedStylesheet: LinkedStylesheetReader | undefined, separate: Map<string, string>, boxes: DeviceBoxes | undefined ) {
 	documents = Object.fromEntries( Object.entries( shareContactLinks( documents ) ).map( ( [ key, html ] ) => [ key, withoutPlayerLoadState( html ) ] ) );
+	documents = shareAnchorMarkers( documents, selection );
 	const base = ownDocument( documents[ selection.defaultDocument ] );
 	base( 'body *' ).each( ( index, node ) => { base( node ).attr( NODE, String( index ) ); } );
 	const original = base.html();
@@ -227,8 +278,8 @@ function reconcileDevices( documents: Record<string, string>, selection: DeviceD
 	const sources = deviceSources( documents, readLinkedStylesheet );
 	for ( const node of merged( `[${ HIDE }][id]` ).toArray() ) {
 		const component = merged( node ), id = node.attribs.id!;
-		// A header or footer has to take the same shape on every route.
-		if ( apart.has( id ) || component.closest( `[${ ONLY }],header,footer` ).length ) continue;
+		// A header or footer has to take the same shape on every route. An image does.
+		if ( apart.has( id ) || component.closest( node.tagName === 'img' ? `[${ ONLY }]` : `[${ ONLY }],header,footer` ).length ) continue;
 		const copies = new Map( [ ...reconciled ].flatMap( key => {
 			const copy = component.siblings( `[${ ONLY }="${ key }"]` ).filter( ( _i, other ) => other.attribs.id === copyId( id, key ) );
 			return copy.length === 1 ? [ [ key, copy ] as const ] : [];
@@ -243,6 +294,22 @@ function reconcileDevices( documents: Record<string, string>, selection: DeviceD
 		for ( const key of union.devices ) {
 			copies.get( key )?.remove();
 			if ( copies.has( key ) ) devices[ key ]!.divergedComponents = ( devices[ key ]!.divergedComponents ?? 1 ) - 1;
+			for ( const [ from, to ] of union.segments.get( key ) ?? [] ) sharedSegments.set( key, ( sharedSegments.get( key ) ?? new Map() ).set( from, to ) );
+		}
+	}
+	// Copies without an id of their own differ inside the component around them.
+	for ( const id of new Set( merged( `[${ HIDE }]:not([id])` ).toArray().flatMap( node => merged( node ).closest( '[id]' ).attr( 'id' ) ?? [] ) ) ) {
+		const component = merged( '[id]' ).filter( ( _i, node ) => node.attribs.id === id );
+		if ( component.length !== 1 || component.attr( NODE ) === undefined || component.closest( `[${ ONLY }],[${ HIDE }],header,footer` ).length ||
+			component.find( `[${ RESPONSIVE_FRAGMENT }]` ).length || component.find( '[id]' ).toArray().some( node => apart.has( node.attribs.id! ) ) ) continue;
+		const stored = repeatedTexts( merged, component );
+		const union = stored && mergeDeviceCopies( base, id, selection.defaultDocument, [ ...reconciled ], reconciled, sources );
+		if ( ! union || repeatedTexts( cheerio.load( union.html ) ) >= stored ) continue;
+		const copies = ( key: string ) => merged( `[${ ONLY }="${ key }"][id$="${ copyId( '', key ) }"]` ).length;
+		const before = new Map( [ ...reconciled ].map( key => [ key, copies( key ) ] ) );
+		component.replaceWith( union.html );
+		for ( const key of reconciled ) {
+			if ( devices[ key ]!.divergedComponents ) devices[ key ]!.divergedComponents! -= before.get( key )! - copies( key );
 			for ( const [ from, to ] of union.segments.get( key ) ?? [] ) sharedSegments.set( key, ( sharedSegments.get( key ) ?? new Map() ).set( from, to ) );
 		}
 	}

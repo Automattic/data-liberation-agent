@@ -14,7 +14,8 @@
  *
  * Escalated members and browser-budget omissions go through the governed HTTP
  * fallback (`template-grouping/fallback.ts`); without template grouping there
- * are still browser-budget omissions to acquire.
+ * are still browser-budget omissions to acquire. Both derivation and HTTP
+ * fallback admit pages against the downstream reserve on documents held so far.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -93,6 +94,7 @@ async function acquireRemaining( { config, source, plan, pass, governors, budget
 			navigationTargets: plan.navigationTargets,
 			clusterMemberUrls: new Set( plan.clusterRankingGroups.filter( group => group.size > 2 ).flatMap( group => group.members.map( normalizedUrl ) ) ),
 			maxTotalBytes: config.maxTotalBytes,
+			timeBudget,
 			runtimeRenderBudgetMs: runtimeRenderBudgetMs( config.requestedTimeBudgetMs ),
 			// The same policy the browser pass installs on every rendered route.
 			cleanupPolicy: cleanupPolicy( adapter.liberation?.cleanupRules ),
@@ -156,7 +158,7 @@ export async function deriveTemplateRoutes( config: DerivationConfig, source: En
 				routeSpellings: plan.spellings,
 				timeBudgetMs: config.requestedTimeBudgetMs,
 				allRoutes: config.allRoutes,
-				// This acquires whole routes; only their optional measurements spend the enrichment window.
+				timeBudget: config.timeBudget,
 				deadline: config.timeBudget?.abandonAt,
 				frontierUrls: screenshotResult.linkedPageCoverage?.requiredUrls ?? [],
 				...( browserSample ? { browserSample } : {} ),
