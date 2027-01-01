@@ -263,6 +263,7 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 		sourceContextOptions: contextOptions,
 		sourceTraffic: { governors: source.governors, sourceUrl: entryUrl, sourceTelemetry: source.sourceTelemetry },
 		rootClassEvidence: evidence.rootClassEvidence,
+		loadVisibility: viewport.id === 'desktop' ? routeDevice?.loadVisibility : undefined,
 		rootClassLoad: viewport.id === 'desktop' && state.plan.captureHtml ? freshLoadMeasurement( {
 			browser: attempt.browser, url, resourceStore: artifacts.resourceStore,
 			publicUrlsOnly: source.publicUrlsOnly, routeScope: source.routeScope, governors: source.governors, sourceTelemetry: source.sourceTelemetry,
