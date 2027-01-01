@@ -36,6 +36,8 @@ export interface RoutePool {
 	// Successors are admitted once the entrypoint's rendered links are expanded,
 	// or when it settles if it never published them.
 	entryLinksExpanded: boolean;
+	/** Routes after the entrypoint wait for its links before admission. */
+	entryFirst: boolean;
 	pendingPrioritized: boolean;
 	startedAt: number;
 }
@@ -55,6 +57,8 @@ export async function runRoutePool( run: CaptureRun ): Promise< void > {
 		runningKinds: new Map(),
 		settled: new Set( tally.reusedRoutes ),
 		entryLinksExpanded: false,
+		entryFirst: Boolean( config.pool.groupLinkedRoutes || ( config.pool.prioritizePendingRoutes
+			&& ! inventory.routeBudget?.fits( inventory.urls.filter( url => ! tally.reusedRoutes.has( url ) ).length, config.run.concurrency ) ) ),
 		pendingPrioritized: ! config.pool.prioritizePendingRoutes,
 		startedAt: Date.now(),
 	};
@@ -71,8 +75,11 @@ export async function runRoutePool( run: CaptureRun ): Promise< void > {
 	if ( pool.deferred.length ) await expandDeferredLinks( run, pool, pool.deferred.splice( 0 ) );
 }
 
+const redirectedEntry = ( run: CaptureRun ): string | undefined =>
+	( run.config.inventory.entryRedirectedFrom || run.queue.entry !== run.queue.initialEntry ) ? run.queue.entry : undefined;
+
 const entryReleased = ( run: CaptureRun, pool: RoutePool ): boolean =>
-	pool.entryLinksExpanded || ! run.queue.entry || pool.settled.has( run.queue.entry );
+	! run.queue.entry || pool.settled.has( run.queue.entry ) || ( ! redirectedEntry( run ) && pool.entryLinksExpanded );
 
 /** One turn of the pool; false once nothing can make progress. */
 async function poolTurn( run: CaptureRun, pool: RoutePool ): Promise< boolean > {
@@ -83,7 +90,7 @@ async function poolTurn( run: CaptureRun, pool: RoutePool ): Promise< boolean > 
 		if ( pool.deferred.length ) await expandDeferredLinks( run, pool, pool.deferred.splice( 0 ) );
 	}
 	const entryDocument = run.entryLinks.document;
-	if ( run.queue.entry === urls[0] && ! entryReleased( run, pool ) && entryDocument ) {
+	if ( pool.entryFirst && ! redirectedEntry( run ) && ! entryReleased( run, pool ) && entryDocument ) {
 		// The same expansion and grouping its serialized documents get at
 		// completion; links only those documents hold are expanded then.
 		if ( frontier ) await expandLinks( run, pool, [], { url: run.queue.entry!, document: entryDocument } );
@@ -102,9 +109,9 @@ async function poolTurn( run: CaptureRun, pool: RoutePool ): Promise< boolean > 
 	await restartIdleBrowser( run, pool );
 	await admitRoutes( run, pool );
 	// A route deferred at admission still links somewhere: expand it next turn.
-	if ( pool.deferred.length ) return true;
+	if ( pool.finished.length || pool.deferred.length ) return true;
 	const progress = new Set( pool.running );
-	if ( run.queue.entry === urls[0] && ! entryReleased( run, pool ) && pool.running.size ) progress.add( run.entryLinks.ready );
+	if ( pool.entryFirst && ! redirectedEntry( run ) && ! entryReleased( run, pool ) && pool.running.size ) progress.add( run.entryLinks.ready );
 	// A route admitted while memory admission ramps waits for the last one to show its memory.
 	const ramped = run.admission.ramped();
 	if ( ramped && pool.cursor < urls.length ) progress.add( ramped );
@@ -166,10 +173,10 @@ async function budgetAdmits( run: CaptureRun, pool: RoutePool ): Promise< boolea
 	const { pool: poolConfig, source, run: runConfig } = run.config;
 	pool.waitingForDeferral = poolConfig.waitForPendingRoute?.();
 	let candidate = -1;
-	if ( ! entryReleased( run, pool ) ) {
-		// An entry alias may already be deep in the queue. Promote it, and
-		// give it the entry's chance to render before deferring other routes.
-		const entry = run.queue.entry!;
+	const entry = redirectedEntry( run );
+	if ( entry && ! entryReleased( run, pool ) ) {
+		// The target may already be pending behind other routes. Give it
+		// priority and wait for its outcome before admitting more work.
 		if ( source.governors?.forOrigin( entry ).blockedClient ) return false;
 		candidate = urls.indexOf( entry, pool.cursor );
 	} else for ( let index = pool.cursor; index < urls.length; index++ ) {
@@ -185,6 +192,7 @@ async function budgetAdmits( run: CaptureRun, pool: RoutePool ): Promise< boolea
 	if ( candidate < 0 ) return false;
 	if ( candidate > pool.cursor ) urls.splice( pool.cursor, 0, urls.splice( candidate, 1 )[ 0 ]! );
 	return pool.cursor < urls.length && ! run.lifecycle.deadlines.stalled
+		&& ( ! pool.entryFirst || pool.cursor === 0 || entryReleased( run, pool ) || urls[ pool.cursor ] === entry )
 		&& ( runConfig.browserRestartEvery <= 0 || run.browser.urlsSinceRestart < runConfig.browserRestartEvery )
 		&& ( ! routeBudget || routeBudget.admits( urls[ pool.cursor ]!, pool.running.size + 1 ) );
 }
@@ -196,6 +204,9 @@ async function admitRoutes( run: CaptureRun, pool: RoutePool ): Promise< void > 
 		// The segment loop established chrome evidence before successor
 		// admission. Keep that guarantee even when this pool never idles.
 		if ( pool.cursor > 0 ) await run.site.sharedChrome.ensure();
+		// The entry can publish a redirect while admission is awaiting a probe.
+		const target = redirectedEntry( run );
+		if ( target && ! entryReleased( run, pool ) && urls[ pool.cursor ] !== target ) return;
 		startRoute( run, pool, urls[ pool.cursor++ ] );
 	}
 }
@@ -218,26 +229,27 @@ function retryTimedOutRoute( run: CaptureRun, pool: RoutePool ): boolean {
 }
 
 function startRoute( run: CaptureRun, pool: RoutePool, url: string ): void {
-	const { urls, routeBudget } = run.inventory;
+	const { routeBudget } = run.inventory;
 	const { admission, lifecycle } = run;
 	const kind = admission.kind( url );
 	run.browser.urlsSinceRestart++;
 	routeBudget?.start( url );
 	if ( admission.enabled ) process.stderr.write( `[memory-admission] ${ JSON.stringify( admission.diagnostic( kind, pool.running.size + 1, url ) ) }\n` );
 	admission.start( kind, url );
-	const pending = captureRoute( run, url );
-	// A deadline frees the slot even while abandoned work unwinds. Subscribe
-	// before cleanup: finishing the deadline must not mask a route rejection.
-	const slot = Promise.race( [ pending, lifecycle.deadlines.start( url ) ] );
-	const finish = () => {
+	const pending = captureRoute( run, url ).finally( () => {
+		if ( url === run.queue.initialEntry && redirectedEntry( run ) !== url ) pool.settled.add( url );
 		lifecycle.partialCommits.delete( url );
 		admission.release( kind, url );
 		routeBudget?.finish( url, run.evidence.probeOverruns.get( url ) );
-		lifecycle.deadlines.finish( url );
+		// Only actual expiry may beat a redirect target's result. Resolving
+		// the deadline during cleanup would mask its login rejection.
+		lifecycle.deadlines.finish( url, redirectedEntry( run ) !== url );
 		logCaptureMemory( 'route-complete', url );
+	} ).then( () => {
 		if ( admission.enabled ) admission.sample();
-	};
-	void pending.then( finish, finish );
+	} );
+	// A deadline frees the slot even while abandoned work unwinds.
+	const slot = Promise.race( [ pending, lifecycle.deadlines.start( url ) ] );
 	pool.running.add( slot );
 	pool.runningKinds.set( slot, kind );
 	// Observe fatal rejection before browser cleanup.

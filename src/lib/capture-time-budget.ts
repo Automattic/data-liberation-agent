@@ -427,8 +427,8 @@ export class RouteDeadlines {
 		return ! this.abandoned.has( url );
 	}
 
-	/** The timer for a route has ended. */
-	finish( url: string ): void {
+	/** End the timer; leave its race to the route result when that result must propagate. */
+	finish( url: string, releaseSlot = true ): void {
 		const timer = this.timers.get( url );
 		if ( timer ) {
 			timer();
@@ -436,7 +436,7 @@ export class RouteDeadlines {
 		}
 		this.current.delete( url );
 		this.profilePhases.delete( url );
-		this.expiryResolvers.get( url )?.();
+		if ( releaseSlot ) this.expiryResolvers.get( url )?.();
 		this.expiryResolvers.delete( url );
 	}
 }

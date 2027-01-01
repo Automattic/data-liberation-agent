@@ -89,16 +89,16 @@ it.skipIf( skipBrowser )( 'starts the entrypoint first and records deadline-admi
 
 it.skipIf( skipBrowser ).each( [
 	// 3 routes x 127s uncalibrated estimate / 2 workers = 190.5s.
-	{ fit: 'fits every route', admitWindowMs: 600_000 },
-	{ fit: 'projects truncation', admitWindowMs: 150_000 },
-] )( 'holds successors behind the entrypoint when the budget $fit', async ( { admitWindowMs } ) => {
+	{ fit: 'fits every route', admitWindowMs: 600_000, entryFirst: false },
+	{ fit: 'projects truncation', admitWindowMs: 150_000, entryFirst: true },
+] )( 'holds successors behind the entrypoint only when the budget $fit', async ( { admitWindowMs, entryFirst } ) => {
 	const requests = new Map< string, number >();
 	const server = createServer( ( request, response ) => {
 		const path = request.url ?? '';
 		if ( ! requests.has( path ) ) requests.set( path, Date.now() );
 		if ( path.includes( 'liberation-absent-' ) ) { response.writeHead( 404 ); response.end(); return; }
 		response.setHeader( 'content-type', 'text/html' );
-		// The entrypoint is slow enough that admitting a successor beside it would show up in request order.
+		// The entrypoint is slow, so a successor admitted beside it starts before it finishes.
 		setTimeout( () => response.end( `<!doctype html><html><head><title>${ path }</title></head><body><h1>${ path }</h1></body></html>` ), path === '/' ? 2_000 : 0 );
 	} );
 	await new Promise< void >( resolve => server.listen( 0, '127.0.0.1', resolve ) );
@@ -124,11 +124,11 @@ it.skipIf( skipBrowser ).each( [
 		} );
 		expect( result ).toMatchObject( { captured: 3, failed: 0 } );
 		const successorStartedAt = Math.min( requests.get( '/a' ) ?? Infinity, requests.get( '/b' ) ?? Infinity );
-		expect( successorStartedAt ).toBeGreaterThanOrEqual( entryObservedAt );
+		expect( successorStartedAt < entryObservedAt ).toBe( ! entryFirst );
 		// Only routes still pending once the entrypoint is released are reordered.
 		expect( prioritized.length ).toBeLessThanOrEqual( 1 );
 		expect( prioritized.flat().filter( url => requestedBeforePriority.has( url ) ) ).toEqual( [] );
-		expect( prioritized ).toEqual( [ [ `${ origin }/a`, `${ origin }/b` ] ] );
+		if ( entryFirst ) expect( prioritized ).toEqual( [ [ `${ origin }/a`, `${ origin }/b` ] ] );
 	} finally {
 		await close( server );
 		rmSync( outputDir, { recursive: true, force: true } );

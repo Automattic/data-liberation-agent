@@ -236,7 +236,7 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 	const { viewport, contextOptions, identity } = state;
 	const routeDevice = route.device.decision;
 	const routeDeadlineMs = run.lifecycle.deadlineMs;
-	const entryTarget = url === run.queue.entry && ( url !== run.inventory.entrypoint || Boolean( run.config.inventory.entryRedirectedFrom ) );
+	const entryTarget = url === run.queue.entry && ( url !== run.queue.initialEntry || Boolean( run.config.inventory.entryRedirectedFrom ) );
 	const linked = ! entryTarget && ! isSourceCaptureUrl( url, primaryUrl ?? urls[ 0 ] );
 	const { phoneProfile } = run.profiles;
 	const { evidence, artifacts } = run;

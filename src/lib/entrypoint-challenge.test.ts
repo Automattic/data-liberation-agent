@@ -91,6 +91,8 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.e
 		const result = await captureScreenshots( {
 			urls: [ `${ origin }/`, ...links.map( link => origin + link ), `${ origin }/en/` ], primaryUrl: `${ origin }/`,
 			outputDir, concurrency: 2, settleMs: 0, learnFluid: false, viewports: [ { id: 'desktop', width: 1440, height: 900 } ],
+			// Use main's entry-first grouping mode; no unrelated route is already in flight.
+			groupLinkedRoutes: async () => [],
 			onRouteCaptured: url => { captured.push( new URL( url ).pathname ); },
 		} );
 		expect( result.captured ).toBe( links.length + 1 );
@@ -98,7 +100,7 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.e
 	} );
 }, 90_000 );
 
-it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'does not admit other browser routes when the entry target renders a sign-in screen', async () => {
+it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'does not admit other browser routes when the adopted entry target renders a sign-in screen', async () => {
 	const requests: string[] = [];
 	await entryFixture( ( request, response ) => {
 		requests.push( request.url! );
@@ -107,7 +109,7 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.e
 		response.writeHead( 200, { 'content-type': 'text/html' } ).end( `<!doctype html><title>Sign in</title><main></main><script>document.querySelector('main').innerHTML = ${ JSON.stringify( loginForm ) }</script>` );
 	}, async ( origin, outputDir ) => {
 		await expect( captureScreenshots( {
-			urls: [ `${ origin }/`, `${ origin }/other` ], primaryUrl: `${ origin }/`,
+			urls: [ `${ origin }/login`, `${ origin }/other` ], primaryUrl: `${ origin }/login`, entryRedirectedFrom: `${ origin }/`,
 			outputDir, concurrency: 2, settleMs: 0, learnFluid: false, viewports: [ { id: 'desktop', width: 1440, height: 900 } ],
 		} ) ).rejects.toMatchObject( { code: 'source_login_required' } );
 		expect( requests ).not.toContain( '/other' );
