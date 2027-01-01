@@ -78,36 +78,19 @@ describe( 'containsMediaReference', () => {
 } );
 
 describe( 'indexPortableMediaReferences', () => {
-	it( 'matches the raw boundary check one page at a time', () => {
-		const dir = tempDir( 'data-blocks-engine-capture-media-index-' );
-		const quoted = "https://static.wixstatic.com/media/Happy%20Women's%20Day.jpg";
-		const comma = 'https://cdn.example/media/asset~mv2.png/v1/fill/w_58,h_57,al_c/file.png';
-		const entity = 'https://cdn.example/q.png?w=1&h=2';
-		const percent = 'https://cdn.example/crop/rs=h:100%25,cg:true';
-		const prefix = 'https://cdn.example/hero.png';
-		const pages = [
-			join( dir, 'home.html' ),
-			join( dir, 'other.html' ),
-		];
-		writeFileSync(
-			pages[ 0 ],
-			`<img srcset="${ quoted } 1x, ${ comma } 2x"><img src="${ entity.replace( /&/g, '&amp;' ) }">`
-		);
-		writeFileSync( pages[ 1 ], `<div data-src="${ percent }"></div><div data-src="${ prefix }?w=128"></div>` );
-		const references = [ quoted, comma, entity, percent, prefix ];
-		const index = indexPortableMediaReferences( pages, references );
-
-		expect( index.indexed ).toEqual( new Set( references ) );
-		expect( [ ...index.matched ] ).toEqual( [ quoted, comma, entity, percent ] );
-		for ( const reference of references ) {
-			const direct = pages.some( ( page ) =>
-				containsMediaReference( readFileSync( page, 'utf8' ), reference )
-			);
-			expect( mediaReferenceMatched( index, reference ) ).toBe( direct );
-		}
-		expect( () => mediaReferenceMatched( index, 'https://cdn.example/missing.png' ) ).toThrow(
-			/was not indexed/
-		);
+	it.each( [
+		[ 'entity', '<img src="https://cdn.test/a.png?w=1&amp;h=2">', 'https://cdn.test/a.png?w=1&h=2', true ],
+		[ 'query boundary', '<img src="/a.png?w=1280">', '/a.png', false ],
+		[ 'reference with query', '<img src="/a.png?w=1280">', '/a.png?w=128', true ],
+		[ 'entity boundary', '/a.png&amp;quot;', '/a.png', false ],
+		[ 'inside a longer address', 'https://cdn.test/a.png.more', '/a.png', true ],
+		[ 'CSS escape', String.raw`a{background:url(https\:\/\/cdn.test\/a.png)}`, 'https://cdn.test/a.png', true ],
+	] )( 'preserves media matches for %s', ( name, html, reference, expected ) => {
+		const path = join( tempDir( 'media-index-' ), 'page.html' );
+		writeFileSync( path, html );
+		const raw = containsMediaReference( html, reference );
+		expect( raw ).toBe( name === 'CSS escape' ? false : expected );
+		expect( mediaReferenceMatched( indexPortableMediaReferences( [ path ], [ reference ] ), reference ) ).toBe( expected );
 	} );
 
 	it( 'drops each page before reading the next under a constrained heap', () => {

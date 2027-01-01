@@ -35,7 +35,7 @@ import { normalizedUrl, documentRequestUrl } from './url/route-key.js';
 import { routeInScope, scopedRouteKey } from './url/route-scope.js';
 import { pathWithin } from './portable-assets.js';
 import { IntegrityError } from './failure-class.js';
-import { localizeMetadataImageReferences, rewriteAroundText } from './portable-references.js';
+import { prepareMetadataImageLocalizer, rewriteAroundText } from './portable-references.js';
 import { projectPortableResourceIntegrity } from './portable-resources.js';
 import { UNCAPTURED_ROUTE_REASON } from './capture-export-evidence.js';
 
@@ -754,7 +754,7 @@ export function renderRoutePages( { retainedEntries, capturedEntries, respell, w
 			tabKeysByRoute.set( routeKey, ( tabKeysByRoute.get( routeKey ) ?? new Set() ).add( key ) );
 		}
 	}
-	const metadataPathsBySource = new Map( [ ...mediaMetadataPathsBySource, ...portablePathsBySource ] );
+	const localizeMetadataImages = prepareMetadataImageLocalizer( new Map( [ ...mediaMetadataPathsBySource, ...portablePathsBySource ] ) );
 	const isLocalAsset = ( path: string ): boolean => {
 		try {
 			const file = join( websiteDir, decodeURIComponent( new URL( path, 'https://portable.invalid/' ).pathname ) );
@@ -779,7 +779,7 @@ export function renderRoutePages( { retainedEntries, capturedEntries, respell, w
 		unresolvedAnchors.push( ...uncapturedRouteAnchors( originalHtml, url, capturedRouteKeys, absentRouteKeys, omittedRouteKeys, resourceInputKeys, routeScope, boundaryRoutes ) );
 		// Rewrite route links once, after wiring dialogs below. A portable path
 		// can also name a source route that was allocated a different filename.
-		const identityHtml = distinguishSharedSrcsets( bindPictureCurrentSources( localizeMetadataImageReferences( originalHtml, url, metadataPathsBySource, content => truthfulSourceTypes( bindSrcsetShapedImageSrc(
+		const identityHtml = distinguishSharedSrcsets( bindPictureCurrentSources( localizeMetadataImages( originalHtml, url, content => truthfulSourceTypes( bindSrcsetShapedImageSrc(
 			rewriteAroundText( content, markup => localizeDataAttributeMedia(
 				replaceResources(
 					rewriteMediaUrls(

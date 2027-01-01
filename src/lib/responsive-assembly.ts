@@ -23,6 +23,7 @@ import { FLUID_RULES_STYLE_ATTRIBUTE } from './screenshot/fluid-capture.js';
 import { documentElementTags } from './screenshot/document-integrity.js';
 import { projectViewportClassRules, VIEWPORT_CLASS_PREFIX, VIEWPORT_CLASS_RULES_ATTRIBUTE, VIEWPORT_CLASS_SOURCE_ATTRIBUTE } from './screenshot/viewport-class-states.js';
 import { ID_REFERENCE_ATTRIBUTES, isElementNode, isYuiRuntimeId } from './html-nodes.js';
+import { indexElements } from './element-index.js';
 import { CONSENT_OVERLAY_DIALOG_SELECTOR, CONSENT_VENDOR_RE, isConsentOverlayRoot } from './consent-overlay.js';
 import {
 	correspondenceMerge,
@@ -731,9 +732,9 @@ function adoptRegeneratedFieldIds(
 ): void {
 	const place = ( $: cheerio.CheerioAPI, node: Element ) => $( node ).parentsUntil( 'form' ).addBack().toArray().filter( isElementNode ).map( step => [ step.tagName, $( step ).index() ] );
 	const fields = ( { $ }: typeof desktop ) => {
-		const labels = $( 'label[for]' ).toArray();
+		const labels = indexElements( $( 'label[for]' ), node => node.attribs.for );
 		return $( 'form' ).find( 'input,select,textarea' ).toArray().filter( node => ! isUnrenderedElement( node ) ).flatMap( input => {
-			const [ label, ...others ] = labels.filter( node => node.attribs.for === input.attribs.id );
+			const [ label, ...others ] = labels.get( input.attribs.id ) ?? [];
 			const caption = label && $( label ).text().trim();
 			return caption && ! others.length ? [ { input, label, control: JSON.stringify( [ input.tagName, input.attribs.name, input.attribs.type, caption ] ) } ] : [];
 		} );
@@ -3796,33 +3797,36 @@ function namespaceVariantDocument(
 ): { body: string; html: string; variables: string[] } {
 	const suffix = `--data-blocks-engine-capture-${ key }`;
 	const variant = cheerio.load( `<body>${ body }</body>` );
+	const variantIds = indexElements( variant( '[id]' ), node => node.attribs.id );
+	const attribute = 'data-blocks-engine-capture-anchor-target';
+	const targets = indexElements( variant( `[${ attribute }]` ), node => node.attribs[ attribute ] );
+	const desktopIds = new Set( desktop( '[id]' ).toArray().map( node => node.attribs.id ) );
 	variant( 'a[data-blocks-engine-capture-anchor-fragment]' ).each( ( _index, element ) => {
 		const fragment = variant( element ).attr( 'data-blocks-engine-capture-anchor-fragment' );
 		const sourceId = fragment ? desktopTargets.get( fragment ) : undefined;
-		if ( ! fragment || variant( `[data-blocks-engine-capture-anchor-target="${ fragment }"]` ).length > 0 ) return;
-		if ( sourceId ) {
-			const counterpart = variant( '[id]' )
-				.filter( ( _i, candidate ) => variant( candidate ).attr( 'id' ) === sourceId )
-				.first();
-			if ( counterpart.length === 1 ) {
-				counterpart.attr( 'data-blocks-engine-capture-anchor-target', fragment );
-				return;
+		if ( ! fragment || ( /["\\]/.test( fragment ) ? variant( `[${ attribute }="${ fragment }"]` ).length > 0 : targets.has( fragment ) ) ) return;
+		const target = ( sourceId ? variantIds.get( sourceId )?.[ 0 ] : undefined ) ?? variantIds.get( fragment )?.[ 0 ];
+		if ( target ) {
+			const previous = target.attribs[ attribute ];
+			target.attribs[ attribute ] = fragment;
+			if ( previous !== undefined ) {
+				const remaining = targets.get( previous )!.filter( node => node !== target );
+				if ( remaining.length ) targets.set( previous, remaining );
+				else targets.delete( previous );
 			}
+			const group = targets.get( fragment );
+			if ( group ) group.push( target );
+			else targets.set( fragment, [ target ] );
 		}
-		const localTarget = variant( '[id]' )
-			.filter( ( _i, candidate ) => variant( candidate ).attr( 'id' ) === fragment )
-			.first();
-		if ( localTarget.length === 1 ) localTarget.attr( 'data-blocks-engine-capture-anchor-target', fragment );
 	} );
 	variant( '[data-blocks-engine-capture-anchor-target]' ).each( ( _index, element ) => {
 		const node = variant( element );
 		const fragment = node.attr( 'data-blocks-engine-capture-anchor-target' );
-		if ( fragment && desktop( '[id]' ).toArray().some( target => desktop( target ).attr( 'id' ) === fragment ) ) node.attr( 'id', `${ fragment }${ suffix }` );
+		if ( fragment && desktopIds.has( fragment ) ) node.attr( 'id', `${ fragment }${ suffix }` );
 	} );
 	// Only SVG resources are private identities; authored HTML ids remain a contract.
 	const svgIds = new Set<string>();
 	for ( const node of variant( '[id]' ).toArray() ) occupied.add( ( node as Element ).attribs.id );
-	const desktopIds = new Set( desktop( '[id]' ).toArray().map( node => desktop( node ).attr( 'id' ) ) );
 	const variables: string[] = [];
 	variant( 'svg [id]' ).filter( ( _index, element ) => [ 'clippath', 'mask', 'filter', 'lineargradient', 'radialgradient', 'pattern', 'marker', 'symbol' ].includes( element.name.toLowerCase() ) ).each( ( _index, element ) => {
 		const node = variant( element );

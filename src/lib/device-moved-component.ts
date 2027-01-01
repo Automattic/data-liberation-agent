@@ -4,6 +4,7 @@ import type { Element } from 'domhandler';
 import { cascadedValue, resetDeviceMatches, restoredCascade } from './device-cascade.js';
 import type { DeviceSources } from './device-copy-merge.js';
 import { isElementNode } from './html-nodes.js';
+import { indexElements } from './element-index.js';
 import { boxTreePath, NODE_ID_ATTRIBUTE, type BoxTree } from './screenshot/box-tree.js';
 
 /**
@@ -33,21 +34,21 @@ const CONTENT = 'img,svg,canvas,video,audio,iframe,embed,object,input,select,tex
 const elements = ( node: Element ): Element[] => node.children.filter( ( child ): child is Element => isElementNode( child ) && ! UNRENDERED.has( child.tagName ) );
 const parentOf = ( node: Element ): Element | undefined => node.parent && isElementNode( node.parent ) ? node.parent : undefined;
 const holdsContent = ( $: cheerio.CheerioAPI, node: Element ): boolean => $( node ).text().trim() !== '' || $( node ).is( CONTENT ) || $( node ).find( CONTENT ).length > 0;
-const byId = ( $: cheerio.CheerioAPI, id: string ): Element | undefined => {
-	const found = $( '[id]' ).toArray().filter( node => node.attribs.id === id );
-	return found.length === 1 ? found[ 0 ] : undefined;
+const byId = ( ids: ReadonlyMap<string, Element[]>, id: string ): Element | undefined => {
+	const found = ids.get( id );
+	return found?.length === 1 ? found[ 0 ] : undefined;
 };
 
 /** The other document's element at the same place below the nearest shared id. */
-function counterpart( node: Element, $other: cheerio.CheerioAPI, moved: string ): Element | undefined {
+function counterpart( node: Element, otherIds: ReadonlyMap<string, Element[]>, moved: string ): Element | undefined {
 	const steps: Array< { tag: string; index: number } > = [];
 	let current: Element | undefined = node;
-	for ( ; current && ! ( current.attribs.id && byId( $other, current.attribs.id ) ); current = parentOf( current ) ) {
+	for ( ; current && ! ( current.attribs.id && byId( otherIds, current.attribs.id ) ); current = parentOf( current ) ) {
 		const parent = parentOf( current );
 		if ( ! parent || current.attribs.id ) return undefined;
 		steps.unshift( { tag: current.tagName, index: elements( parent ).filter( child => child.attribs.id !== moved ).indexOf( current ) } );
 	}
-	let place = current && byId( $other, current.attribs.id! );
+	let place = current && byId( otherIds, current.attribs.id! );
 	for ( const { tag, index } of steps ) {
 		place = place && elements( place ).filter( child => child.attribs.id !== moved )[ index ];
 		if ( place?.tagName !== tag ) return undefined;
@@ -56,14 +57,14 @@ function counterpart( node: Element, $other: cheerio.CheerioAPI, moved: string )
 }
 
 /** The inline declarations `key` adds to elements of the default document, or undefined when its place cannot be expressed. */
-export function placeMovedComponent( base: cheerio.CheerioAPI, id: string, key: string, sources: DeviceSources, boxes: DeviceBoxes | undefined ): Map< Element, string > | undefined {
+export function placeMovedComponent( base: cheerio.CheerioAPI, id: string, key: string, sources: DeviceSources, boxes: DeviceBoxes | undefined, baseIds: ReadonlyMap<string, Element[]> = indexElements( base( '[id]' ), node => node.attribs.id ) ): Map< Element, string > | undefined {
 	const source = sources( key ), tree = boxes?.( key );
 	if ( ! source || ! tree ) return undefined; // no measured boxes
 	const { $, styles } = source;
-	const own = byId( base, id ), theirs = byId( $, id );
+	const own = byId( baseIds, id ), theirs = byId( source.ids, id );
 	const landing = own && parentOf( own ), left = theirs && parentOf( theirs );
 	if ( ! own || ! theirs || ! landing || ! left ) return undefined; // no place
-	const target = counterpart( landing, $, id ), home = counterpart( left, base, id );
+	const target = counterpart( landing, source.ids, id ), home = counterpart( left, baseIds, id );
 	if ( ! target || ! home || target === left ) return undefined; // containers have no counterpart
 	// Next to each other: nothing is read between the two places on the device.
 	const lineage = [ target, ...$( target ).parents().toArray() ] as Element[];
@@ -102,7 +103,7 @@ export function placeMovedComponent( base: cheerio.CheerioAPI, id: string, key: 
 	const result = new Map< Element, string >();
 	for ( const node of elements( target ) ) {
 		if ( ! inFlow( box( node ) ) ) continue;
-		const placed = cells.exec( cascadedValue( styles, $, node, 'grid-area' ) ?? '' ), counter = counterpart( node, base, id );
+		const placed = cells.exec( cascadedValue( styles, $, node, 'grid-area' ) ?? '' ), counter = counterpart( node, baseIds, id );
 		if ( ! placed || ! counter ) return undefined; // grid placement
 		result.set( counter, `grid-area:${ +placed[ 1 ]! + 1 } / ${ placed[ 2 ] } / ${ +placed[ 3 ]! + 1 } / ${ placed[ 4 ] }` );
 	}
@@ -127,7 +128,7 @@ export function placeMovedComponent( base: cheerio.CheerioAPI, id: string, key: 
 	const restored = restoredCascade( styles, $, view, compared );
 	if ( typeof restored === 'string' ) return undefined;
 	for ( const [ index, style ] of restored ) {
-		const counter = all[ index ] === theirs ? own : counterpart( all[ index ]!, base, id );
+		const counter = all[ index ] === theirs ? own : counterpart( all[ index ]!, baseIds, id );
 		if ( ! counter ) return undefined; // restored style has no element
 		result.set( counter, [ style, result.get( counter ) ].filter( Boolean ).join( ';' ) );
 	}

@@ -1,4 +1,6 @@
 import * as cheerio from 'cheerio';
+import { Tokenizer, TokenizerMode, html as htmlNames, serializeOuter } from 'parse5';
+import { adapter } from 'parse5-htmlparser2-tree-adapter';
 import { readDocument, releaseDocument, serializedDocument } from './parsed-documents.js';
 import { mapMetadataImages, metadataImageReferences } from './identity-resources.js';
 import { isInlineUrl, SOURCE_FAILED_CSS_URL } from './self-contain.js';
@@ -125,30 +127,91 @@ export function rewriteAroundText( html: string, rewrite: ( markup: string ) => 
 /** Social images are inert metadata, not visual media: never apply image stubs
  * or substring substitutions to their content. Only verified emitted files win.
  * Source locations keep script text and unrelated markup out of this policy. */
-export function localizeMetadataImageReferences(
-	html: string,
-	documentUrl: string,
-	portablePathsBySource: ReadonlyMap<string, string>,
-	rewriteOther: ( html: string ) => string
-): string {
-	const page = new URL( documentUrl );
-	const key = ( url: URL ): string => {
-		// Scheme equivalence is deliberately limited to the page's own host.
-		if ( /^https?:$/.test( url.protocol ) && url.host === page.host ) url.protocol = page.protocol;
-		return url.href;
-	};
-	const localPaths = new Map<string, string>();
+export function prepareMetadataImageLocalizer( portablePathsBySource: ReadonlyMap<string, string> ) {
+	type Entry = { path: string; order: number };
+	const absolute: Array<[URL, Entry]> = [];
+	const relative: Array<[string, Entry]> = [];
+	let order = 0;
 	for ( const [ source, path ] of portablePathsBySource ) {
-		try { localPaths.set( key( new URL( source, documentUrl ) ), path ); }
-		catch { /* Not a URL identity. */ }
+		const entry = { path, order: order++ };
+		// Only fully qualified HTTP(S) spellings are independent of the base.
+		if ( /^https?:\/\/[^/\\\s]/i.test( source ) ) {
+			try { absolute.push( [ new URL( source ), entry ] ); continue; }
+			catch { /* Resolve with the document as before. */ }
+		}
+		relative.push( [ source, entry ] );
 	}
-	return rewriteAroundMetadataImages( html, rewriteOther, ( value, preserveUnmapped ) => {
-		try {
-			const absolute = new URL( value, documentUrl );
-			const path = localPaths.get( key( new URL( absolute.href ) ) );
-			return path?.startsWith( 'website/' ) ? `/${ path.slice( 'website/'.length ) }` : preserveUnmapped ? value : absolute.href;
-		} catch { return value; } // Invalid authored metadata is not a resource.
+	const byHost = new Map<string, Map<string, Entry>>();
+	return ( html: string, documentUrl: string, rewriteOther: ( html: string ) => string ): string => {
+		const page = new URL( documentUrl );
+		const key = ( url: URL ): string => {
+			// Scheme equivalence is deliberately limited to the page's own host.
+			if ( /^https?:$/.test( url.protocol ) && url.host === page.host ) url.protocol = page.protocol;
+			return url.href;
+		};
+		let localPaths: Map<string, Entry> | undefined;
+		const relativePaths = new Map<string, Entry>();
+		return rewriteAroundMetadataImages( html, rewriteOther, ( value, preserveUnmapped ) => {
+			try {
+				const resolved = new URL( value, page );
+				if ( ! localPaths ) {
+					const scope = `${ page.protocol }//${ page.host }`;
+					localPaths = byHost.get( scope );
+					if ( ! localPaths ) {
+						localPaths = new Map( absolute.map( ( [ url, entry ] ) => [ key( new URL( url.href ) ), entry ] ) );
+						byHost.set( scope, localPaths );
+					}
+					// A relative source key can resolve differently on each route.
+					for ( const [ source, entry ] of relative ) {
+						try { relativePaths.set( key( new URL( source, page ) ), entry ); }
+						catch { /* Not a URL identity. */ }
+					}
+				}
+				const identity = key( new URL( resolved.href ) );
+				const fixed = localPaths.get( identity ), based = relativePaths.get( identity );
+				const path = ( based && ( ! fixed || based.order > fixed.order ) ? based : fixed )?.path;
+				return path?.startsWith( 'website/' ) ? `/${ path.slice( 'website/'.length ) }` : preserveUnmapped ? value : resolved.href;
+			} catch { return value; } // Invalid authored metadata is not a resource.
+		} );
+	};
+}
+
+const METADATA_IMAGE_FIELDS = new Set( [ 'og:image', 'og:image:url', 'og:image:secure_url', 'twitter:image', 'twitter:image:src' ] );
+const LAZY_IMAGE_ATTRIBUTES = [ 'data-src', 'data-lazy-src', 'data-original', 'data-image', 'data-image-src', 'data-srcset' ];
+const JSON_LD = /^application\/ld\+json(?:\s*;|\s*$)/i;
+
+/** Tokenize without building a tree. Ordinary images still delimit the rewrite
+ * and get the same serialization; ambiguous tree contexts use the DOM path. */
+function ordinaryImageSpans( html: string ): Array<{ startOffset: number; endOffset: number; markup: string }> | undefined {
+	const images: Array<{ startOffset: number; endOffset: number; markup: string }> = [];
+	if ( ! /<(?:img|image|meta|script)(?=[\t\n\f\r />])/i.test( html ) ) return images;
+	let complex = false, needsTree = false;
+	const ignore = () => {};
+	const tokenizer = new Tokenizer( { sourceCodeLocationInfo: true }, {
+		onComment: ignore, onDoctype: ignore, onEndTag: ignore, onEof: ignore,
+		onCharacter: ignore, onNullCharacter: ignore, onWhitespaceCharacter: ignore,
+		onParseError: () => { complex = true; },
+		onStartTag( { tagName, attrs, location } ) {
+			if ( /^(?:table|select|frameset|template|svg|math|image)$/.test( tagName ) ) complex = true;
+			if ( tagName === 'script' ) tokenizer.state = TokenizerMode.SCRIPT_DATA;
+			else if ( /^(?:style|xmp|iframe|noembed|noframes|noscript)$/.test( tagName ) ) tokenizer.state = TokenizerMode.RAWTEXT;
+			else if ( tagName === 'title' || tagName === 'textarea' ) tokenizer.state = TokenizerMode.RCDATA;
+			else if ( tagName === 'plaintext' ) tokenizer.state = TokenizerMode.PLAINTEXT;
+			const attr = ( name: string ) => attrs.find( value => value.name === name )?.value;
+			if ( tagName === 'image' || ( tagName === 'meta' && METADATA_IMAGE_FIELDS.has( ( attr( 'property' ) ?? attr( 'name' ) ?? '' ).toLowerCase() ) ) ||
+				( tagName === 'script' && JSON_LD.test( attr( 'type' ) ?? '' ) ) ||
+				( tagName === 'img' && LAZY_IMAGE_ATTRIBUTES.some( name => attr( name ) !== undefined ) ) ) {
+				needsTree = true;
+				tokenizer.pause();
+			} else if ( tagName === 'img' && location ) {
+				images.push( { ...location, markup: serializeOuter( adapter.createElement( 'img', htmlNames.NS.HTML, attrs ), { treeAdapter: adapter } ) } );
+			}
+		},
 	} );
+	tokenizer.write( html, true );
+	// In a complex context the tokenizer can mistake foreign/raw markup for HTML
+	// or miss a tag the tree builder would have seen. Keep the original path.
+	return needsTree || complex ? undefined : images;
 }
 
 function rewriteAroundMetadataImages(
@@ -156,15 +219,23 @@ function rewriteAroundMetadataImages(
 	rewriteOther: ( html: string ) => string,
 	mapUrl: ( url: string, preserveUnmapped?: boolean ) => string = url => url
 ): string {
-	const $ = cheerio.load( html, { sourceCodeLocationInfo: true } );
 	let result = '';
 	let offset = 0;
+	const ordinary = ordinaryImageSpans( html );
+	if ( ordinary ) {
+		for ( const { startOffset, endOffset, markup } of ordinary ) {
+			result += rewriteOther( html.slice( offset, startOffset ) ) + rewriteOther( markup );
+			offset = endOffset;
+		}
+		return result + rewriteOther( html.slice( offset ) );
+	}
+	const $ = cheerio.load( html, { sourceCodeLocationInfo: true } );
 	$( 'meta[property],meta[name],script,img' ).each( ( _, element ) => {
 		const node = $( element );
 		const location = element.sourceCodeLocation;
 		if ( ! location ) return;
 		if ( element.tagName === 'script' ) {
-			if ( ! /^application\/ld\+json(?:\s*;|\s*$)/i.test( node.attr( 'type' ) ?? '' ) ) return;
+			if ( ! JSON_LD.test( node.attr( 'type' ) ?? '' ) ) return;
 			try {
 				const data: unknown = JSON.parse( node.text() );
 				mapMetadataImages( data, mapUrl );
@@ -172,7 +243,7 @@ function rewriteAroundMetadataImages(
 			} catch { return; }
 		} else if ( element.tagName === 'img' ) {
 			let fallback: string | undefined;
-			for ( const attribute of [ 'data-src', 'data-lazy-src', 'data-original', 'data-image', 'data-image-src', 'data-srcset' ] ) {
+			for ( const attribute of LAZY_IMAGE_ATTRIBUTES ) {
 				const value = node.attr( attribute );
 				if ( ! value ) continue;
 				const mapped = attribute === 'data-srcset' ? rewriteSrcset( value, url => mapUrl( url, true ) ) : mapUrl( value, true );
@@ -184,11 +255,11 @@ function rewriteAroundMetadataImages(
 			const onePixel = node.attr( 'width' ) === '1' && node.attr( 'height' ) === '1';
 			if ( fallback && ( ! src || /^data:/i.test( src ) || onePixel || /(?:^|[/_-])(?:1x1|spacer|transparent|blank)\.(?:gif|png)(?:[?#]|$)/i.test( src ) ) ) node.attr( 'src', fallback );
 		} else {
-		const field = ( node.attr( 'property' ) ?? node.attr( 'name' ) ?? '' ).toLowerCase();
-		if ( ! [ 'og:image', 'og:image:url', 'og:image:secure_url', 'twitter:image', 'twitter:image:src' ].includes( field ) ) return;
-		const value = node.attr( 'content' );
-		if ( ! location || ! value ) return;
-		node.attr( 'content', mapUrl( value ) );
+			const field = ( node.attr( 'property' ) ?? node.attr( 'name' ) ?? '' ).toLowerCase();
+			if ( ! METADATA_IMAGE_FIELDS.has( field ) ) return;
+			const value = node.attr( 'content' );
+			if ( ! value ) return;
+			node.attr( 'content', mapUrl( value ) );
 		}
 		// Lazy attributes augment the ordinary image rewrite; only metadata is
 		// protected from visual-media replacements and dangling-image stubs.
