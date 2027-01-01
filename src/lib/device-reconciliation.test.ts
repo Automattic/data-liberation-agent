@@ -3,6 +3,7 @@ import type { Element } from 'domhandler';
 import { devices } from 'playwright';
 import { describe, expect } from 'vitest';
 import { it } from '../../test/browser.js';
+import { safeCapturedPageHtml } from './captured-page-html.js';
 import { reconcileDeviceDocuments } from './device-reconciliation.js';
 import type { DeviceDocumentSelection } from './document-selection.js';
 import { RUNTIME_STATE_CLASSES } from './screenshot/initial-document.js';
@@ -45,6 +46,30 @@ describe( 'device component reconciliation', () => {
 			expect( $( '[data-blocks-engine-capture-device-only],[data-blocks-engine-capture-device-hide]' ).length ).toBe( 0 );
 			expect( $( '#details p' ).toArray().map( node => $( node ).html() ) ).toEqual( [ 'Registration 123456789', 'Phone: 0123456789, weekdays', `Phone: ${ link }, weekdays` ] );
 		}
+	} );
+
+	it( 'shows a frame only on the device that has it', () => {
+		const frame = ( name: string, height: number ) => `<iframe title="${ name }" src="https://maps.example/${ name }" width="100%" height="${ height }" data-blocks-engine-capture-visual-iframe-src="https://maps.example/${ name }" data-blocks-engine-capture-visual-iframe-width="640" data-blocks-engine-capture-visual-iframe-height="${ height }"></iframe>`;
+		const place = ( content: string ) => document( `<section id="place"><p>Find us</p><div id="map"><div id="box">${ content }</div></div></section>` );
+		const { body } = reconcileDeviceDocuments( { desktop: place( '<div role="note">No map here</div>' ), tablet: place( frame( 'narrow', 240 ) ) }, selection, () => '' );
+		const shown = ( device: string ) => {
+			const $ = cheerio.load( safeCapturedPageHtml( `<html><head></head><body>${ body }</body></html>` ).html );
+			$( `[data-blocks-engine-capture-device-hide~="${ device }"],[data-blocks-engine-capture-device-only]:not([data-blocks-engine-capture-device-only="${ device }"])` ).remove();
+			return $( 'iframe' ).toArray().map( node => node.attribs.title );
+		};
+		expect( shown( 'desktop' ) ).toEqual( [] );
+		expect( shown( 'tablet' ) ).toEqual( [ 'narrow' ] );
+	} );
+
+	it( 'ships a player once when its script numbers the frame on each load', () => {
+		const player = ( attributes: string, address: string ) => {
+			const src = `https://www.youtube.com/embed/abcdefghijk?controls=1&amp;${ address }`;
+			return document( `<section id="clip"><p>Our clip</p><div id="player"><div class="frame"><iframe ${ attributes } title="Clip" src="${ src }" width="100%" height="100%" data-blocks-engine-capture-visual-iframe-src="${ src }" data-blocks-engine-capture-visual-iframe-width="320" data-blocks-engine-capture-visual-iframe-height="180"></iframe></div></div></section>` );
+		};
+		const { body } = reconcileDeviceDocuments( { desktop: player( 'id="widget8"', 'widgetid=7&amp;vf=6' ), tablet: player( '', 'widgetid=1&amp;vf=1' ) }, selection, () => '' );
+		const $ = cheerio.load( safeCapturedPageHtml( `<html><head></head><body>${ body }</body></html>` ).html );
+		expect( $( 'iframe' ).toArray().map( node => node.attribs.src ) ).toEqual( [ 'https://www.youtube.com/embed/abcdefghijk?controls=1' ] );
+		expect( $( '[data-blocks-engine-capture-device-only],[data-blocks-engine-capture-device-hide]' ) ).toHaveLength( 0 );
 	} );
 
 	it( 'keeps the grid spacer each device\'s own rules hold open', () => {
