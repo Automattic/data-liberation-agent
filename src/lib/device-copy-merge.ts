@@ -1,7 +1,7 @@
 import * as cheerio from 'cheerio';
 import type { AnyNode, Element } from 'domhandler';
 import { mediaFamily } from './capture-export-collection.js';
-import { cascadedValue, deviceStyles, restoredCascade, type ComparedElement, type DeviceStyles } from './device-cascade.js';
+import { cascadedValue, deviceStyles, resetDeviceMatches, restoredCascade, type ComparedElement, type DeviceStyles } from './device-cascade.js';
 import { isElementNode } from './html-nodes.js';
 import { positionalSelectorPath } from './positional-selector.js';
 import type { LinkedStylesheetReader } from './responsive-stylesheets.js';
@@ -58,6 +58,9 @@ export function deviceSources( documents: Record< string, string >, read: Linked
 			const styles = deviceStyles( $, read );
 			const width = narrowViewport( $ );
 			$( [ ...UNRENDERED ].join() ).remove();
+			// Merge edits the projected trees, not this pruned source (except for
+			// serialization markers, cleared before any cascade reads).
+			resetDeviceMatches( $ );
 			sources.set( key, styles && { $, styles, ...( width ? { media: `(max-width:${ width }px)` } : {} ) } );
 		}
 		return sources.get( key );
@@ -479,9 +482,11 @@ class ComponentUnion {
 		for ( const key of this.devices ) {
 			const source = sources( key )!;
 			const ownRoot = this.own.get( this.root )!.get( key )!;
+			const hadMarker = ownRoot.attribs[ 'data-union-place' ] !== undefined;
 			ownRoot.attribs[ 'data-union-place' ] = '';
 			const view = cheerio.load( source.$.html() );
 			delete ownRoot.attribs[ 'data-union-place' ];
+			if ( hadMarker ) resetDeviceMatches( source.$ );
 			// The device's view of the tree, in the device's own document.
 			nodes.forEach( ( node, index ) => { node.attribs[ 'data-union-node' ] = String( index ); } );
 			const component = view( this.$.html( root ) );

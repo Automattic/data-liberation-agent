@@ -768,7 +768,8 @@ export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failure
 	type RouteSnapshot = { route: CollectedRoute | FailedRouteCollection; frames: Map< string, NonNullable< ReturnType< EmbeddedDocumentLookup['get'] > > > };
 	const responsiveBodyClassProjections: CapturedRoutes['responsiveBodyClassProjections'] = new Map();
 	const collapsedBodyClassProjections: CapturedRoutes['collapsedBodyClassProjections'] = new Map();
-	for ( const [ ordinal, [ url, entry ] ] of Object.entries( entries ).entries() ) {
+	const routesToCollect = Object.entries( entries );
+	for ( const [ ordinal, [ url, entry ] ] of routesToCollect.entries() ) {
 		// The total budget only ever drops a route an earlier build exported, never the entrypoint.
 		const budgetDropped = exclusions.routes.get( url );
 		if ( budgetDropped !== undefined && ! isSourceCaptureUrl( url, sourceUrl ) ) {
@@ -802,6 +803,7 @@ export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failure
 					return value;
 				},
 			};
+			const startedAt = Date.now();
 			try {
 				route = collectCapturedRoute( url, entry, { ...context, embeddedDocumentLookup: lookup }, html => {
 					const path = join( collectionCacheDir, `${ ordinal }.html` );
@@ -811,6 +813,8 @@ export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failure
 			} catch ( error ) {
 				if ( isIntegrityError( error ) ) throw error; // failure-class: integrity
 				route = { failed: { message: ( error as Error ).message, integrity: false } };
+			} finally {
+				process.stderr.write( `[export] route ${ ordinal + 1 }/${ routesToCollect.length } ${ Date.now() - startedAt }ms ${ url }\n` );
 			}
 			// Snapshot before projection mutates the result; V8 preserves its Maps.
 			writeFileSync( snapshotPath, serialize( { route, frames } satisfies RouteSnapshot ) );

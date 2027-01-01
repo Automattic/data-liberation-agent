@@ -4,6 +4,8 @@ import { devices } from 'playwright';
 import { describe, expect } from 'vitest';
 import { it } from '../../test/browser.js';
 import { safeCapturedPageHtml } from './captured-page-html.js';
+import { cascadedValue, deviceStyles, restoredCascade } from './device-cascade.js';
+import { deviceSources, mergeDeviceCopies } from './device-copy-merge.js';
 import { reconcileDeviceDocuments } from './device-reconciliation.js';
 import type { DeviceDocumentSelection } from './document-selection.js';
 import { RUNTIME_STATE_CLASSES } from './screenshot/initial-document.js';
@@ -25,6 +27,48 @@ const documentWithEntrance = ( evidence: unknown ) => {
 	$( '#entrance' ).attr( ENTRANCE, JSON.stringify( evidence ) );
 	return $.html();
 };
+
+describe( 'device cascade compatibility', () => {
+	it.each( [
+		[ 'outside ancestor', '.outside .card', '<main class="outside"><div class="card"></div></main>', '<main><div class="card"></div></main>', [ [ 0, 'width:12px' ] ] ],
+		[ 'sibling', '.lead + .card', '<b class="lead"></b><div class="card"></div>', '<b></b><div class="card"></div>', [ [ 0, 'width:12px' ] ] ],
+		[ 'retagged element', 'article.card', '<article class="card"></article>', '<span class="card"></span>', [ [ 0, 'width:12px;display:block' ] ] ],
+		[ 'id', '#original', '<div id="original" class="card"></div>', '<div class="card"></div>', [ [ 0, 'width:12px' ] ] ],
+		[ 'attribute', '[data-wide]', '<div data-wide class="card"></div>', '<div class="card"></div>', [ [ 0, 'width:12px' ] ] ],
+		[ 'classes inside :is()', 'main :is(.other, .card)', '<main><div class="card"></div></main>', '<aside><div class="card"></div></aside>', [ [ 0, 'width:12px' ] ] ],
+		[ 'quirks class and id', '#name.card[data-wide]', '<div id="NAME" class="CARD" data-wide></div>', '<div id="NAME" class="CARD"></div>', [ [ 0, 'width:12px' ] ] ],
+		[ 'unreadable before filtering', '.card.missing:unrecognized', '<div class="card"></div>', '<div class="card"></div>', 'cannot match .card.missing:unrecognized' ],
+		[ 'conditional loss', '.outside .card:hover', '<main class="outside"><div class="card"></div></main>', '<main><div class="card"></div></main>', 'div.card loses width of .outside .card:hover' ],
+		[ 'gained rule', 'main .card', '<aside><div class="card"></div></aside>', '<main><div class="card"></div></main>', 'div.card gains width of main .card' ],
+		[ 'document scope', ':scope main .card', '<main><div class="card"></div></main>', '<div class="card"></div>', [] ],
+		[ 'relative :has()', '.card:has(+ .lead)', '<div class="card"></div><b class="lead"></b>', '<div class="card"></div><b></b>', [ [ 0, 'width:12px' ] ] ],
+		[ 'positional selector', '.card:first', '<div class="card"></div>', '<div class="card"></div><div class="card" id="last"></div>', [ [ 0, 'width:12px' ] ] ],
+	] )( 'preserves the old cascade for %s', ( name, selector, before, after, expected ) => {
+		const options = { quirksMode: name === 'quirks class and id' };
+		const own = cheerio.load( `<style>${ selector }{width:12px}</style>${ before }`, options );
+		const merged = cheerio.load( after, options );
+		const a = own( '[class~="card" i]' ).last().get( 0 )!, b = merged( '[class~="card" i]' ).last().get( 0 )!;
+		const styles = deviceStyles( own, undefined )!;
+		const restored = restoredCascade( styles, own, merged, [ { own: a, merged: b, style: '' } ] );
+		expect( typeof restored === 'string' ? restored : [ ...restored ] ).toEqual( expected );
+		let value: string | null | undefined;
+		try { value = own( a ).is( selector ) ? '12px' : undefined; } catch { value = null; }
+		if ( name === 'conditional loss' ) value = undefined;
+		expect( cascadedValue( styles, own, a, 'width' ) ).toBe( value );
+	} );
+
+	it( 'merges 60 copies on a long page with 3,000 style rules', () => {
+		const rules = Array.from( { length: 3000 }, ( _, i ) => `.layout .unused-${ i }{width:12px}` ).join( '' );
+		const page = ( tag: string ) => `<style>${ rules }</style><main class="layout">${ Array.from( { length: 60 }, ( _, i ) => `<section id="copy-${ i }"><${ tag }>Copy ${ i }</${ tag }></section>` ).join( '' ) }<article>${ '<p>Long article text</p>'.repeat( 2500 ) }</article></main>`;
+		const desktop = page( 'div' ), tablet = page( 'span' );
+		const base = cheerio.load( desktop ), sources = deviceSources( { desktop, tablet }, undefined );
+		for ( let i = 0; i < 60; i++ ) {
+			const merged = mergeDeviceCopies( base, `copy-${ i }`, 'desktop', [ 'tablet' ], new Set( [ 'tablet' ] ), sources );
+			expect( merged?.devices ).toEqual( [ 'tablet' ] );
+			expect( cheerio.load( merged!.html )( 'div' ).text() ).toBe( `Copy ${ i }` );
+		}
+	} );
+} );
 
 describe( 'device component reconciliation', () => {
 	const document = ( content: string ) => `<!doctype html><html><head><link rel="stylesheet" href="/layout.css"></head><body><main id="content"><p id="intro">Shared content</p>${ content }</main></body></html>`;
