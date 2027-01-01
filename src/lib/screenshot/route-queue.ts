@@ -10,6 +10,8 @@ import type { LinkedFrontier } from './linked-frontier.js';
  */
 export class RouteQueue {
 	private readonly queued: Map< string, string >;
+	/** The latest accepted alias of the browser entry. */
+	entryTarget?: string;
 
 	constructor( readonly urls: string[], private readonly frontier: LinkedFrontier | undefined, private readonly routeScope: SiteRouteScope | undefined, private readonly spellings = new RouteSpellings( routeScope ) ) {
 		this.queued = new Map( urls.map( url => [ normalizedUrl( scopedRouteKey( url, routeScope ) ), url ] ) );

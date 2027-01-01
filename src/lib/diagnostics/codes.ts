@@ -352,7 +352,9 @@ export type RouteOutcomeCode =
 	/** A source identity has no captured document. */
 	| 'device_document_uncaptured'
 	/** The source entrypoint was not captured (error `code`). */
-	| 'entrypoint_not_captured';
+	| 'entrypoint_not_captured'
+	/** The entry redirects to a sign-in gate (error `code`). */
+	| 'source_login_required';
 
 /** Recorded cause of `entrypoint_not_captured`, serialized as `evidence.cause`. */
 export type EntrypointNotCapturedCause =

@@ -5,6 +5,7 @@
  */
 import type { SourceRequestGovernors } from '../source-request-governor.js';
 import type { BrowserContext } from 'playwright';
+import type { SourceLoginRequiredError } from '../access-gate.js';
 import { orElse } from '../failure-class.js';
 import type { RouteDiagnostic } from '../capture-export-routes.js';
 import { RouteDeadlines, RouteTimeBudget, routeProfileTimeoutDiagnostic, routeTimeoutDiagnostic, type RouteDeadlineAbandonment } from '../capture-time-budget.js';
@@ -18,6 +19,16 @@ export class RouteLifecycle {
 	readonly deadlines: RouteDeadlines;
 	/** Capture returned: no route may start, track a context or relaunch the browser. */
 	closing = false;
+	loginError?: SourceLoginRequiredError;
+	private signalLogin!: () => void;
+	readonly loginRequired = new Promise< void >( resolve => { this.signalLogin = resolve; } );
+
+	refuseLogin( error: SourceLoginRequiredError ): void {
+		if ( this.stopping() ) return;
+		this.loginError = error;
+		this.closing = true;
+		this.signalLogin();
+	}
 	// Route-level `route_capture_timeout` rows: routes the deadline abandoned
 	// before any profile completed. They count as failed routes.
 	readonly deadlineRows: RouteDiagnostic[] = [];
@@ -56,7 +67,7 @@ export class RouteLifecycle {
 
 	/** Whether a route may record its outcome: the time budget and its deadline still hold. */
 	commit( url: string ): boolean {
-		if ( this.routeBudget && ! this.routeBudget.commit( url ) ) return false;
+		if ( this.loginError || ( this.routeBudget && ! this.routeBudget.commit( url ) ) ) return false;
 		return this.deadlines.commit( url );
 	}
 

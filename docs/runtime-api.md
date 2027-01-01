@@ -56,7 +56,7 @@ The CLI runs capture, export and the media stage (unless `--defer-media`), then 
 | Exit | stdout | Meaning |
 | --- | --- | --- |
 | `0` | the result object | An importable capture: the entrypoint was captured. `complete` may be `false`. |
-| `1` | empty | No importable capture, or invalid usage. The last stderr line is `{"error": "…", "code": "…", "evidence": {…}}`; `code` and `evidence` are present when the failure has them. A missing entrypoint is `code: "entrypoint_not_captured"` with `evidence.sourceUrl` and `evidence.cause`; a refused source is `source_blocked_client`; a blank source is `source_has_no_content`. |
+| `1` | empty | No importable capture, or invalid usage. The last stderr line is `{"error": "…", "code": "…", "evidence": {…}}`; `code` and `evidence` are present when the failure has them. A missing entrypoint is `code: "entrypoint_not_captured"` with `evidence.sourceUrl` and `evidence.cause`; an entry that redirects to a sign-in gate is `source_login_required` with `evidence.sourceUrl` and `evidence.targetUrl`; a refused source is `source_blocked_client`; a blank source is `source_has_no_content`. |
 
 Unexpected failures, including otherwise unhandled exceptions and rejections, use the same last-line error format. A stack trace, when available for an error without a stable `code`, precedes that line.
 
