@@ -102,6 +102,39 @@ describe('ManifestQueue', () => {
     }
   });
 
+  it('publishes identical bytes after spooled updates, resume and removal', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mq-spool-'));
+    try {
+      const url = 'https://example.test/カード';
+      const removed = 'https://example.test/removed';
+      const normalPath = join(dir, 'normal.json');
+      const spooledPath = join(dir, 'spooled.json');
+      for (const [path, spool] of [[normalPath, false], [spooledPath, true]] as const) {
+        const initial = new ManifestQueue(path, spool);
+        await initial.init();
+        await initial.flush();
+        expect(readFileSync(path, 'utf8')).toBe(JSON.stringify({ version: 1, entries: {} }, null, 2));
+        await initial.updateEntry(url, { slug: 'card', capturedAt: 't', redirectedTo: removed });
+        await initial.updateEntry(removed, { slug: 'removed', capturedAt: 't' });
+        await initial.flush();
+        initial.dispose();
+
+        const resumed = new ManifestQueue(path, spool);
+        await resumed.init();
+        expect(resumed.getEntry(url)?.redirectedTo).toBe(removed);
+        await resumed.updateEntry(url, { slug: 'card', capturedAt: 't', redirectedTo: undefined, html: 'html/card.html' });
+        await resumed.removeEntry(removed);
+        expect(resumed.urls()).toEqual([url]);
+        await resumed.flush();
+        resumed.dispose();
+      }
+      expect(readFileSync(spooledPath)).toEqual(readFileSync(normalPath));
+      expect(JSON.parse(readFileSync(spooledPath, 'utf8')).entries[url]).toEqual({ slug: 'card', capturedAt: 't', html: 'html/card.html' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('round-trips a dismissed[] on a manifest entry', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'mq-dismissed-'));
     try {
