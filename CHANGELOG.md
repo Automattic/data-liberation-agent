@@ -15,6 +15,11 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.68.18] - 2027-01-02
+
+### Fixed
+- keep an opened menu as high as the window
+
 ## [0.68.17] - 2027-01-02
 
 ### Fixed
