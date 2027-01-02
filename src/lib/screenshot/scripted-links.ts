@@ -816,6 +816,60 @@ export async function markInertFooterButtons( page: Page, signatures: readonly s
 	}, { signatures: [ ...signatures ], signatureSource: SIGNATURE_SOURCE, footer: SHARED_FOOTER, recorded: RECORDED_ACTION_SELECTOR, attribute: INERT_CONTROL_ATTRIBUTE } ), timeoutMs );
 }
 
+/** What names a stamped element in any device's document: its markup without the capture's own attributes. */
+function stampedElements( html: string ): Map< string, string | undefined > {
+	const $ = cheerio.load( html );
+	const indexes = new Map< string, string | undefined >();
+	$( `[${ SCRIPTED_LINK_ATTRIBUTE }]` ).each( ( _, node ) => {
+		const index = node.attribs[ SCRIPTED_LINK_ATTRIBUTE ]!, copy = $( node ).clone();
+		for ( const element of [ copy, ...copy.find( '*' ).toArray().map( child => $( child ) ) ] )
+			for ( const name of Object.keys( element.attr() ?? {} ) ) if ( /^data-(?:blocks-engine|lib)-|tabindex/.test( name ) ) element.removeAttr( name );
+		const identity = $.html( copy );
+		indexes.set( identity, indexes.has( identity ) ? undefined : index );
+	} );
+	return indexes;
+}
+
+/**
+ * The evidence of every device, with the destinations a device's own probe did
+ * not get to (a route out of time on a busy host) taken from the others. The
+ * same button leads to the same place on each of them: its markup has to be the
+ * same and single in both documents, and everyone who saw it open has to agree.
+ */
+export function shareScriptedLinks( profiles: Record< string, ScriptedLinkEvidence > | undefined, documents: Readonly< Record< string, string | undefined > > ): Record< string, ScriptedLinkEvidence > | undefined {
+	if ( ! profiles ) return profiles;
+	const unanswered = ( evidence?: ScriptedLinkEvidence ) => ! evidence || Object.keys( evidence.reasons ?? {} ).some( reason => reason !== 'owned' && reason !== 'missing' );
+	const asking = Object.entries( documents ).filter( ( [ key, html ] ) => html?.includes( SCRIPTED_LINK_ATTRIBUTE ) && unanswered( profiles[ key ] ) );
+	const donors = Object.entries( profiles ).filter( ( [ key, { links } ] ) => documents[ key ] && Object.keys( links ).length );
+	if ( ! asking.length || ! donors.length ) return profiles;
+	const elements = new Map< string, Map< string, string | undefined > >();
+	const elementsOf = ( key: string ) => elements.get( key ) ?? elements.set( key, stampedElements( documents[ key ]! ) ).get( key )!;
+	const shared = { ...profiles };
+	for ( const [ key ] of asking ) {
+		const own = profiles[ key ] ?? { candidates: elementsOf( key ).size, resolved: 0, unresolved: elementsOf( key ).size, links: {} };
+		const links = { ...own.links }, newWindows = new Set( own.newWindows ), buttonStyles = { ...own.buttonStyles };
+		for ( const [ identity, index ] of elementsOf( key ) ) {
+			if ( index === undefined || links[ index ] || own.actions?.[ index ] || own.inertControls?.includes( index ) ) continue;
+			const seen = donors.flatMap( ( [ donor, evidence ] ) => {
+				const theirs = donor === key ? undefined : elementsOf( donor ).get( identity );
+				return theirs !== undefined && evidence.links[ theirs ] ? [ { evidence, theirs } ] : [];
+			} );
+			const places = new Set( seen.map( ( { evidence, theirs } ) => `${ evidence.newWindows?.includes( theirs ) ?? false } ${ evidence.links[ theirs ] }` ) );
+			if ( places.size !== 1 ) continue;
+			const { evidence, theirs } = seen[ 0 ]!;
+			links[ index ] = evidence.links[ theirs ]!;
+			if ( evidence.newWindows?.includes( theirs ) ) newWindows.add( index );
+			if ( evidence.buttonStyles?.[ theirs ] ) buttonStyles[ index ] = evidence.buttonStyles[ theirs ]!;
+		}
+		const found = Object.keys( links ).length - Object.keys( own.links ).length;
+		if ( found ) shared[ key ] = {
+			...own, resolved: own.resolved + found, unresolved: Math.max( 0, own.unresolved - found ), links,
+			...( newWindows.size ? { newWindows: [ ...newWindows ] } : {} ), ...( Object.keys( buttonStyles ).length ? { buttonStyles } : {} ),
+		};
+	}
+	return shared;
+}
+
 /**
  * Lower one profile's destinations to native anchors, apply observed button
  * actions in place, and drop stamps not used for anchor styling. The anchor keeps the element's attributes, classes and children
