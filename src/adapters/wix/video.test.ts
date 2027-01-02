@@ -301,6 +301,19 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix background vi
 			expect( attributes ).not.toHaveProperty( 'controls' );
 		}
 	}, 30_000 );
+
+	it( 'reveals a background video that has not started, and no other transparent one', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 1440, height: 900 } } );
+		const video = ( id: string, attributes: string ) => `<wix-video class="bgVideo"><video id="${ id }" class="video" muted playsinline ${ attributes }></video><img alt=""></wix-video>`;
+		await page.setContent( `<!doctype html><style>.video{opacity:0}</style><body>${
+			video( 'waiting', `autoplay src="${ origin }/video/clip/360p/mp4/file.mp4"` ) }${
+			video( 'hidden', `autoplay style="opacity:0" src="${ origin }/video/clip/360p/mp4/file.mp4"` ) }${
+			video( 'on-click', `src="${ origin }/video/clip/360p/mp4/file.mp4"` ) }${
+			video( 'empty', 'autoplay' ) }</body>` );
+		await capture.beforeSerialize!( page, { url: page.url(), viewport: 'tablet' } );
+		expect( await page.locator( 'video' ).evaluateAll( videos => Object.fromEntries( videos.map( node => [ node.id, getComputedStyle( node ).opacity ] ) ) ) )
+			.toEqual( { waiting: '1', hidden: '0', 'on-click': '0', empty: '0' } );
+	}, 30_000 );
 } );
 
 describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix Playable video player at serialization', () => {
