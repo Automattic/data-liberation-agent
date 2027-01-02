@@ -918,7 +918,7 @@ const VIEWPORT_HEIGHT_PROPERTIES = [ 'height', 'max-height', 'min-height' ] as c
 const VIEWPORT_HEIGHT_ATTRIBUTE = 'data-blocks-engine-capture-viewport-height';
 const VIEWPORT_HEIGHT_LIFTED_ATTRIBUTE = 'data-blocks-engine-capture-viewport-height-lifted';
 /** How far the probe moves the viewport height; any distinct height proves the relation. */
-const VIEWPORT_HEIGHT_PROBE_PX = 137;
+export const VIEWPORT_HEIGHT_PROBE_PX = 137;
 
 /**
  * Express runtime height-dependent inline lengths as affine viewport CSS.

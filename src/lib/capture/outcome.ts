@@ -39,7 +39,7 @@ export interface CaptureOutcome {
 	blockedClient: ReturnType< SourceRequestGovernors['forOrigin'] >['blockedClient'];
 }
 
-export function summarizeCapture( { outputDir }: Pick< CompletionConfig, 'outputDir' >, source: EntrySource, plan: RoutePlan, pass: BrowserPass, derivation: TemplateDerivation, governors: SourceRequestGovernors ): CaptureOutcome {
+export function summarizeCapture( { outputDir }: Pick< CompletionConfig, 'outputDir' >, source: EntrySource, plan: RoutePlan, pass: BrowserPass, derivation: TemplateDerivation, governors: SourceRequestGovernors, suppliedUrls?: ReadonlySet< string > ): CaptureOutcome {
 	const { screenshotResult } = pass;
 	const { derived, budgetHttp } = derivation;
 	const failuresPath = join( outputDir, 'screenshots', 'failures.json' );
@@ -62,6 +62,8 @@ export function summarizeCapture( { outputDir }: Pick< CompletionConfig, 'output
 	// derivation's own loss row (`route_template_derived`).
 	const derivedUrls = new Set( [ ...derived?.summary.derivedUrls ?? [], ...derived?.summary.httpAcquiredUrls ?? [], ...budgetHttp.acquired ] );
 	const derivedIdentities = new Set( [ ...derivedUrls ].map( normalizedUrl ) );
+	// Supplied files can fill routes after derivation has reported them omitted.
+	const suppliedIdentities = new Set( suppliedUrls && [ ...suppliedUrls ].map( normalizedUrl ) );
 	// A confirmed canonical alias is held by its canonical route, never omitted. An image view derivation proved is no page to omit.
 	const aliasIdentities = new Set( plan.aliases.map( alias => normalizedUrl( alias.url ) ) );
 	const blockedClient = governors.forOrigin( source.sourceUrl ).blockedClient;
@@ -83,7 +85,7 @@ export function summarizeCapture( { outputDir }: Pick< CompletionConfig, 'output
 		.filter( row => {
 			if ( row.code !== ROUTE_OMITTED_BY_BUDGET && row.code !== ROUTE_OMITTED_BY_TEMPLATE_SAMPLING ) return true;
 			const identity = normalizedUrl( row.url );
-			if ( derivedIdentities.has( identity ) || aliasIdentities.has( identity ) || plan.imageViews?.get( row.url ) || absentSampledRoutes.has( identity ) || budgetRows.has( identity ) ) return false;
+			if ( derivedIdentities.has( identity ) || suppliedIdentities.has( identity ) || aliasIdentities.has( identity ) || plan.imageViews?.get( row.url ) || absentSampledRoutes.has( identity ) || budgetRows.has( identity ) ) return false;
 			budgetRows.add( identity );
 			return true;
 		} );

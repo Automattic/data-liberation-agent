@@ -1,7 +1,7 @@
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import { snapshotCarousels, exploreCarousel, type Slideshow } from './carousel-components.js';
-import { activateTrigger, captureControlledDisclosure, type CapturedDialogInteraction, type InteractionStatesReport } from './interaction-capture.js';
+import { activateTrigger, captureControlledDisclosure, type CapturedDialogInteraction, type InteractionStatesReport, type WindowHeightBudget } from './interaction-capture.js';
 import { disclosureControlCandidates, proveDisclosureControl, type DisclosureControl } from './disclosure-control.js';
 import { cancelUnhandledLinks } from './probe-guards.js';
 import { exploreNeighbourDisclosures } from './neighbour-disclosure.js';
@@ -176,9 +176,9 @@ const controlledPanel = ({ selector, initial, state }: { selector: string; initi
 };
 
 /** Record the open state and its transitions of a closed disclosure driven by `trigger`. `provenTrigger` is its open markup when already observed. */
-async function exploreDisclosure(page: Page, component: CapturedComponent, trigger: string, provenTrigger?: string): Promise<void> {
+async function exploreDisclosure(page: Page, component: CapturedComponent, trigger: string, heights: WindowHeightBudget, provenTrigger?: string): Promise<void> {
 	try {
-		const { evidence, restored, dismissal, openTrigger, closedHtml, panel, clipped } = await captureControlledDisclosure(page, trigger);
+		const { evidence, restored, dismissal, openTrigger, closedHtml, panel, clipped } = await captureControlledDisclosure(page, trigger, heights);
 		if (evidence?.dialog) {
 			if (closedHtml && !provenTrigger) component.states[0] = { id: 'closed', html: closedHtml };
 			if (panel) component.panel = panel;
@@ -196,7 +196,7 @@ async function exploreDisclosure(page: Page, component: CapturedComponent, trigg
  * the panel from the trigger's `aria-controls`, so the control carries the
  * proven relation while it is driven.
  */
-async function exploreDisclosureControl(page: Page, component: CapturedComponent, { control, closed, open }: NonNullable<Awaited<ReturnType<typeof proveDisclosureControl>>>): Promise<void> {
+async function exploreDisclosureControl(page: Page, component: CapturedComponent, { control, closed, open }: NonNullable<Awaited<ReturnType<typeof proveDisclosureControl>>>, heights: WindowHeightBudget): Promise<void> {
 	component.control = control;
 	const relate = (panel: string | null) => page.evaluate(({ selector, panel }) => {
 		const element = document.querySelector(selector);
@@ -211,7 +211,7 @@ async function exploreDisclosureControl(page: Page, component: CapturedComponent
 			return state.innerHTML;
 		}, { html: component.states[0].html, closed });
 		await relate(control.panel);
-		await exploreDisclosure(page, component, control.selector, open);
+		await exploreDisclosure(page, component, control.selector, heights, open);
 	} catch { component.status = 'partial'; component.reason = 'disclosure exploration failed'; }
 	finally { await relate(null).catch(orElse( undefined )); }
 }
@@ -235,14 +235,17 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 	const recorded = options.components ?? [];
 	recorded.splice(0, recorded.length, ...components.map((component, index): CapturedComponent => explorable(component, index) ? { ...structuredClone(component), status: 'partial', reason: EXPLORATION_LIMIT } : component));
 	let slowest = 0;
+	// An optional step: what it takes says nothing about the pace of the next component.
+	const heights: WindowHeightBudget = { remainingMs: () => deadline - Date.now() };
 	const originalViewport = page.viewportSize();
 	const candidates = viewports.length ? viewports : originalViewport ? [originalViewport] : [];
 	try {
 	for (const [index, component] of components.entries()) {
 		if (!explorable(component, index)) continue;
 		const started = Date.now();
+		heights.spentMs = 0;
 		await explore(index, component, started + slowest > deadline);
-		slowest = Math.max(slowest, Date.now() - started);
+		slowest = Math.max(slowest, Date.now() - started - heights.spentMs);
 		recorded[index] = component;
 	}
 	const owned = [skip, options.neighbourSkip, baseline.skip, ...components.map(component => component.selector)].filter(Boolean).join(',');
@@ -310,7 +313,7 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 			const proven = await proveDisclosureControl(page, standIn.controls, deadline).catch(orElse( undefined ));
 			if (proven) {
 				component.viewport = { ...standIn.viewport };
-				await exploreDisclosureControl(page, component, proven);
+				await exploreDisclosureControl(page, component, proven, heights);
 				return;
 			}
 		}
@@ -325,7 +328,7 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 			return;
 		}
 		if (component.kind === 'disclosure' && component.initial === 'closed' && await page.locator(component.selector).getAttribute('aria-controls')) {
-			await exploreDisclosure(page, component, component.selector);
+			await exploreDisclosure(page, component, component.selector, heights);
 			return;
 		}
 		// Legacy caches without slideshow observations retain bounded exploration.

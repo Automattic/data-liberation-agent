@@ -15,6 +15,26 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.68.18] - 2027-01-02
+
+### Fixed
+- keep an opened menu as high as the window
+
+## [0.68.17] - 2027-01-02
+
+### Fixed
+- reuse matching captured chrome on supplied pages
+
+## [0.68.16] - 2027-01-02
+
+### Fixed
+- a share button leads to its page on every device when one device's probe did not run
+
+## [0.68.15] - 2027-01-02
+
+### Changed
+- Allow the quiet window test its clock reading
+
 ## [0.68.14] - 2027-01-02
 
 ### Fixed

@@ -164,7 +164,7 @@ export async function openCaptureRun( config: ScreenshotPhaseConfig, profiles: S
 	const routeDeadlineMs = deriveRouteDeadlineMs( config.inventory.routeDeadlineMs, config.inventory.timeBudget?.timeBudgetMs, run.concurrency );
 	const lifecycle = new RouteLifecycle( routeDeadlineMs, inventory.routeBudget, run.server, inventory.entrypoint, source.governors );
 	const artifacts = await openCaptureArtifacts( config, inventory );
-	const browser = await CaptureBrowser.launch( run.server, () => lifecycle.stopping() ).catch( error => {
+	const browser = await CaptureBrowser.launch( run.server, () => lifecycle.stopping(), config.inventory.timeBudget?.abandonAt ).catch( error => {
 		artifacts.manifest.dispose();
 		// failure-class: operational
 		throw error;
