@@ -13,6 +13,7 @@
  * realm. A controlled menu may contribute one explicit button menu item
  * within the existing probe limit. Only follow it after observing its menu.
  * A landmark constrains the launcher, not the controlled menu's placement.
+ * Menu launchers lead the popup probe within the existing trigger limits.
  */
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { FileChooser, Page, Request, Response } from 'playwright';
@@ -1064,16 +1065,20 @@ export async function captureTriggeredDialogs(
 			if ( name.length === 0 ) return isIconOnlyMenuOpener( element );
 			return name.length <= 30 && /\bmenu\b/i.test( name );
 		} );
+		// Prioritize site menus before applying the existing probe limits.
+		const siteMenu = ( element: Element ) => /\bmenu\b/i.test( element.getAttribute( 'aria-label' ) || element.textContent || '' ) ||
+			( element.closest( chromeSelector ) !== null && element.getAttribute( 'aria-haspopup' )?.toLowerCase() === 'menu' );
+		const priorityMenus = new Set( [ ...candidates.filter( siteMenu ), ...pointerMenus ] );
 		const ordered: Element[] = [];
 		const menuTriggers = new Map< Element, Element >();
-		for ( const candidate of candidates ) {
+		for ( const candidate of [ ...priorityMenus, ...candidates.filter( element => ! priorityMenus.has( element ) ) ] ) {
 			ordered.push( candidate );
 			const item = dialogMenuItem( candidate );
 			if ( ! item || menuTriggers.has( item ) || candidates.includes( item ) ) continue;
 			menuTriggers.set( item, candidate );
 			ordered.push( item );
 		}
-		for ( const element of [ ...pointerMenus, ...navDropdowns, ...plain ] ) {
+		for ( const element of [ ...navDropdowns, ...plain ] ) {
 			if ( ! ordered.includes( element ) ) ordered.push( element );
 		}
 		const panels = new Set< Element >();
@@ -1088,7 +1093,7 @@ export async function captureTriggeredDialogs(
 		// time budget is short those come before every popup but the site menus.
 		const dropdowns = probed.filter( isFormDropdown );
 		const others = probed.filter( element => ! dropdowns.includes( element ) );
-		const chrome = others.findIndex( element => ! element.closest( chromeSelector ) );
+		const chrome = others.findIndex( element => ! priorityMenus.has( element ) && ! element.closest( chromeSelector ) );
 		others.splice( chrome < 0 ? others.length : chrome, 0, ...dropdowns );
 		// Buttons inside `<details>` are probed last, each with its disclosure open,
 		// first those that need no toggle pressed.
