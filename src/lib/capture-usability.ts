@@ -10,12 +10,16 @@ import type { DiagnosticCode } from './diagnostics/codes.js';
 const EXPORT_DROPPED_ROUTE_CODES = [ 'route_export_failed', 'route_path_collision', 'route_path_unsafe', ROUTE_EXCEEDS_TOTAL_BUDGET ] as const satisfies readonly DiagnosticCode[];
 
 /**
- * A route the capture time budget (`timeBudgetMs`) left uncaptured: not started
+ * A route the capture or export time budget left uncaptured: not started
  * before admission closed, or abandoned in flight at the deadline. Unlike the
  * route budget (`route_omitted_by_budget`), the route was in the requested
  * scope, so it counts as failed and missing.
  */
 export const ROUTE_CAPTURE_SKIPPED_BUDGET = 'route_capture_skipped_budget' as const satisfies DiagnosticCode;
+
+export function isExportTimeOmission( row: { code?: unknown; metrics?: Record< string, number > } ): boolean {
+	return row.code === ROUTE_CAPTURE_SKIPPED_BUDGET && row.metrics?.exportTimeBudget === 1;
+}
 
 /**
  * A route the per-route capture deadline left unfinished: it was started but
@@ -111,13 +115,19 @@ export function hasUncapturedProfiles( discoveryDiagnostics: ReadonlyArray< { co
  * keeping captured + skipped + failed <= discovered.
  */
 export function withExportDroppedRoutes< S extends Record< string, unknown > >(
-	summary: S, discoveryDiagnostics: ReadonlyArray< { code?: unknown; url?: unknown; reason?: unknown } > = []
+	summary: S, discoveryDiagnostics: ReadonlyArray< { code?: unknown; url?: unknown; reason?: unknown; metrics?: Record< string, number > } > = []
 ): S {
-	const dropped = missingRoutes( discoveryDiagnostics ).filter( route => ( EXPORT_DROPPED_ROUTE_CODES as readonly string[] ).includes( route.code ) ).length;
+	const exportTimeSkipped = new Set( discoveryDiagnostics.filter( isExportTimeOmission ).flatMap( row => typeof row.url === 'string' ? [ row.url ] : [] ) );
+	const otherDropped = missingRoutes( discoveryDiagnostics ).filter( route => ! exportTimeSkipped.has( route.url ) && ( EXPORT_DROPPED_ROUTE_CODES as readonly string[] ).includes( route.code ) ).length;
+	const dropped = otherDropped + exportTimeSkipped.size;
 	if ( dropped === 0 ) return summary;
+	const captured = Number( summary.routesCaptured ?? 0 );
+	// Resumed pages may have been counted as skipped (reused), not captured.
+	const fromSkipped = Math.min( exportTimeSkipped.size, Math.max( 0, dropped - captured ) );
 	return {
 		...summary,
-		routesCaptured: Math.max( 0, Number( summary.routesCaptured ?? 0 ) - dropped ),
+		routesCaptured: Math.max( 0, captured - dropped ),
+		...( fromSkipped && summary.routesSkipped !== undefined ? { routesSkipped: Math.max( 0, Number( summary.routesSkipped ) - fromSkipped ) } : {} ),
 		routesFailed: Number( summary.routesFailed ?? 0 ) + dropped,
 	};
 }

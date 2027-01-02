@@ -64,6 +64,7 @@ import { extractSharedChrome } from './shared-chrome.js';
 import { writeExportBoxTrees } from './export-box-trees.js';
 import { shownContentDigest } from './painted-box-evidence.js';
 import type { DiagnosticCode } from './diagnostics/codes.js';
+import type { ExportTimeBudget } from './capture-export-time-budget.js';
 
 export interface ExportLimits {
 	/** Overrides the portable media byte budget. */
@@ -90,6 +91,8 @@ interface ExportBuild {
 }
 
 export interface ExportCaptureOptions {
+	/** Shared across worker collection and the synchronous export for one run. */
+	exportTimeBudget?: ExportTimeBudget;
 	/** Adapter structured content (#1701): entry slugs, term archives, content index and redirects. */
 	structuredContent?: { source: import('../platform/types.js').StructuredContentSource; entries: import('../platform/types.js').StructuredContentEntry[]; categories?: import('../platform/types.js').CatalogCategory[]; brands?: import('../platform/types.js').CatalogBrand[] };
 	/** Catalog-only references skipped during byte acquisition. */
@@ -426,7 +429,25 @@ function buildExportCapture(
 			if ( omittedKeys.has( scopedRouteKey( url, options.routeScope ) ) ) delete capture.entries[ url ];
 		}
 	}
-	const { capturedEntries, interactionPages, scrollStatesPages, excludedRoutes, redirectAliases, switchWidths, deviceSelections, widthSelections, fluidReports, responsiveBodyClassProjections, collapsedBodyClassProjections, diagnostics: capturedRouteDiagnostics } = collectCapturedRoutes( { entries: capture.entries, sourceUrl: options.sourceUrl, routeScope: options.routeScope, failures: options.failures, structuredEntries: options.structuredContent?.entries, deviceMode: options.deviceMode, input: options.input, resolveDocumentSelection: options.resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput: Boolean( httpInput ), siteSwitchWidth, phoneSwitchWidth, stagedHtmlDir, resourceManifest, routeFailureReasons, maxFileBytes, budget, exclusions, precollected: options.precollectedRoutes, collectionCacheDir, embeddedDocumentLookup } );
+	const { capturedEntries, interactionPages, scrollStatesPages, excludedRoutes, redirectAliases, switchWidths, deviceSelections, widthSelections, fluidReports, responsiveBodyClassProjections, collapsedBodyClassProjections, diagnostics: capturedRouteDiagnostics } = collectCapturedRoutes( { entries: capture.entries, sourceUrl: options.sourceUrl, routeScope: options.routeScope, failures: options.failures, structuredEntries: options.structuredContent?.entries, deviceMode: options.deviceMode, input: options.input, resolveDocumentSelection: options.resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput: Boolean( httpInput ), siteSwitchWidth, phoneSwitchWidth, stagedHtmlDir, resourceManifest, routeFailureReasons, maxFileBytes, budget, exclusions, precollected: options.precollectedRoutes, collectionCacheDir, embeddedDocumentLookup, exportTimeBudget: options.exportTimeBudget } );
+	options.exportTimeBudget?.seal( Object.keys( capture.entries ).length );
+	const leftOut = capturedRouteDiagnostics.filter( row => options.exportTimeBudget?.finding( row.url ) );
+	const omitted = new Set( leftOut.map( row => scopedRouteKey( row.url, options.routeScope ) ) );
+	const kept = ( url: unknown ) => typeof url !== 'string' || ! URL.canParse( url ) || ! omitted.has( scopedRouteKey( url, options.routeScope ) );
+	if ( leftOut.length ) {
+		for ( const { url } of leftOut ) delete capture.entries[ url ];
+		if ( httpInput ) httpInput.diagnostics = httpInput.diagnostics.filter( row => kept( row.url ) );
+		options = {
+			...options,
+			failures: options.failures.filter( row => kept( row.url ) ),
+			discoveryDiagnostics: options.discoveryDiagnostics?.filter( row => kept( row.url ) ),
+			canonicalAliases: options.canonicalAliases?.filter( row => kept( row.url ) && kept( row.canonicalUrl ) ),
+			structuredContent: options.structuredContent && {
+				...options.structuredContent,
+				entries: options.structuredContent.entries.filter( row => kept( row.permalink ) ),
+			},
+		};
+	}
 	routeCaptureDiagnostics.push( ...capturedRouteDiagnostics );
 
 	const {
@@ -545,7 +566,7 @@ function buildExportCapture(
 	// before rendering and building the portable/identity geometry indexes.
 	for ( const entry of capturedEntries ) entry.evidenceDocuments.length = 0;
 	const catalogImages = catalogImageSources( options.structuredContent?.entries.map( entry => entry.product ) ?? [] );
-	const { mediaFamilies, failedMedia, mixedSrcsetReferences, interactionMediaReferences, retainedMediaFamilies, referencedImageAssets, imageByUrl, diagnostics: mediaCandidateDiagnostics } = collectMediaCandidates( { retainedEntries, outputDir, sourceUrl: options.sourceUrl, mediaStubs, resourceManifest, exclusions, maxFileBytes, catalogImages: catalogImages.sources.filter( url => ! options.catalogImagesOmitted?.has( url ) ) } );
+	const { mediaFamilies, failedMedia, mixedSrcsetReferences, interactionMediaReferences, retainedMediaFamilies, referencedImageAssets, imageByUrl, diagnostics: mediaCandidateDiagnostics } = collectMediaCandidates( { retainedEntries, outputDir, sourceUrl: options.sourceUrl, mediaStubs, resourceManifest, exclusions, maxFileBytes, keepAssetReference: leftOut.length ? kept : undefined, catalogImages: catalogImages.sources.filter( url => ! options.catalogImagesOmitted?.has( url ) ) } );
 	routeCaptureDiagnostics.push( ...mediaCandidateDiagnostics );
 	const portableMediaBudget = portableMediaTotalBytesLimit;
 	const portableMediaPlan = planPortableMediaFamilies(

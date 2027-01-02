@@ -4,6 +4,7 @@ import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, expect, it } from 'vitest';
 import { exportWebsiteCapture } from './capture-export.js';
+import { ExportTimeBudget } from './capture-export-time-budget.js';
 import { MIN_PARALLEL_ROUTES, precollectCapturedRoutes, routeWorkerScript } from './capture-export-parallel.js';
 
 const roots: string[] = [];
@@ -58,10 +59,11 @@ it( 'exports the same site from routes collected in worker threads as from inlin
 	const serial = capture();
 	exportWebsiteCapture( { ...options, outputDir: serial } );
 	const parallel = capture();
-	const precollected = await precollectCapturedRoutes( { ...options, outputDir: parallel } );
+	const exportTimeBudget = new ExportTimeBudget( { startedAt: 0, deadline: 1_000_000, now: () => 0 } );
+	const precollected = await precollectCapturedRoutes( { ...options, outputDir: parallel, exportTimeBudget } );
 	expect( precollected?.routes.size ).toBe( ROUTES );
 	try {
-		exportWebsiteCapture( { ...options, outputDir: parallel, precollectedRoutes: precollected!.routes } );
+		exportWebsiteCapture( { ...options, outputDir: parallel, exportTimeBudget, precollectedRoutes: precollected!.routes } );
 	} finally {
 		precollected!.release();
 	}

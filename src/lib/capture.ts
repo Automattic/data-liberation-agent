@@ -167,6 +167,8 @@ export interface CaptureOptions {
 	 * minus the post-capture headroom (README, "Capture time budget").
 	 */
 	timeBudgetMs?: number;
+	/** Extra milliseconds after the capture deadline to collect and publish routes. */
+	exportBudgetMs?: number;
 	/** Save resumable state without exporting when the time budget leaves missing routes. */
 	checkpoint?: boolean;
 	/**

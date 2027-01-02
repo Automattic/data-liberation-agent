@@ -107,6 +107,7 @@ export interface CompletionConfig {
 	checkpoint?: boolean;
 	deferReference: boolean;
 	timeBudget?: CaptureTimeBudget;
+	exportDeadline?: number;
 	limits: ReturnType< typeof captureExportLimits >;
 }
 
@@ -146,6 +147,7 @@ async function validateCaptureOptions( options: CaptureOptions ): Promise< void 
 	}
 	validateProducerPackage( options.producerPackage );
 	validateTimeBudgetMs( options.timeBudgetMs );
+	validateTimeBudgetMs( options.exportBudgetMs, 'exportBudgetMs' );
 	validateRouteReserveMs( options.routeReserveMs );
 	validateRouteDeadlineMs( options.routeDeadlineMs );
 	if ( options.timeBudgetMs !== undefined && options.acquisition === 'http' ) throw new RangeError( 'timeBudgetMs applies to browser acquisition only' );
@@ -171,6 +173,11 @@ export async function captureRunConfig( options: CaptureOptions ): Promise< Capt
 	const routeLimit = options.routeLimit === 'all' ? undefined : options.routeLimit;
 	const timeBudgetMs = options.timeBudgetMs ?? ( acquisition !== 'http' && options.routeLimit === undefined ? DEFAULT_CAPTURE_TIME_BUDGET_MS : undefined );
 	const timeBudget: CaptureTimeBudget | undefined = timeBudgetMs === undefined ? undefined : { ...captureTimeBudgetWindow( startedAt, timeBudgetMs, options.routeReserveMs ), projectAdmission: options.routeLimit === undefined, checkpoint: options.checkpoint };
+	let exportDeadline: number | undefined;
+	if ( options.exportBudgetMs !== undefined ) {
+		if ( ! timeBudget ) throw new RangeError( 'exportBudgetMs requires a capture time budget' );
+		exportDeadline = timeBudget.abandonAt + options.exportBudgetMs;
+	}
 	const templateClusters = options.templateClusters ?? acquisition !== 'http';
 	const { outputDir } = options;
 	const limits = captureExportLimits( options );
@@ -207,7 +214,7 @@ export async function captureRunConfig( options: CaptureOptions ): Promise< Capt
 		derivation: { outputDir, templateClusters, routeLimit, allRoutes: options.routeLimit === 'all' || options.routeLimit === 'templates', requestedTimeBudgetMs: options.timeBudgetMs, maxTotalBytes: options.maxTotalBytes, timeBudget },
 		completion: {
 			outputDir, entryUrl: options.url, checkpoint: options.checkpoint, deferReference,
-			timeBudget, limits,
+			timeBudget, exportDeadline, limits,
 		},
 	};
 }

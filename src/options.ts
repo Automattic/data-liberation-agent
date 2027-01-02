@@ -50,6 +50,7 @@ export const options: Record<Verb, OptionDescriptor[]> = {
     { key: 'producerPackage', flag: 'producer-package', type: 'string', metavar: 'url', help: 'Release package or asset URL this tool came from; recorded as producer.package in capture-receipt.json.' },
     { key: 'referenceSample', flag: 'reference-sample', type: 'count', min: 1, help: 'Freeze baseline reference evidence during capture for n sampled routes, or all. Default: deferred; compare (or data-liberation reference <dir>) freezes the homepage on demand. Unsampled routes remain uncompared scope.' },
     duration('timeBudgetMs', 'time-budget', 'Stop starting routes and export when this much time passes, e.g. 13m, 780s (bare numbers are ms). Default: 17m unless --route-limit is set. Browser only; leave post-capture headroom.'),
+    duration('exportBudgetMs', 'export-budget', 'Additional time after the capture deadline to export ready routes, e.g. 3m (bare numbers are ms). Requires a capture time budget.'),
     duration('routeDeadlineMs', 'route-deadline', 'Bound each route, e.g. 30s; optional probes get smaller budgets within this deadline.'),
     { ...duration('routeReserveMs', 'route-reserve', 'Hold this much of the time budget per started route for downstream work, e.g. 8s. Default 0. No effect without a time budget. Browser only; excluded routes are route_capture_skipped_budget.'), min: 0 },
     integer('maxFileBytes', 'max-file-bytes', 'Largest exported file (default 52428800, 50 MiB). Larger assets are reported as asset_exceeds_file_limit.'),

@@ -24,7 +24,7 @@ A host runs the `data-liberation` binary (`dist/cli.js`) from the verified [rele
 
 ```sh
 data-liberation <url> --json [--progress=json] --output <dir> \
-  [--time-budget 13m] [--route-reserve 8s]
+  [--time-budget 13m] [--export-budget 3m] [--route-reserve 8s]
 ```
 
 The CLI runs capture, export and the media stage (unless `--defer-media`), then exits. Every liberate option is accepted; `--json` cannot be combined with `--serve` (which never exits) or `--checkpoint` (which exports no site), and those combinations fail before any request.

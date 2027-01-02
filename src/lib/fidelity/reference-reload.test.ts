@@ -11,6 +11,7 @@ import { checkFidelity } from './check.js';
 import { createReferenceCollector, readFrozenObservation, type FidelityReference } from './reference.js';
 import { reportReadiness, waitForLateLoad } from '../screenshot/page-helpers.js';
 import { useShortSourceDeadlines } from '../../../test/settle-windows.js';
+import { onReadinessMilestone, readinessGate } from '../../../test/readiness-phases.js';
 
 const REFERENCE_TIMING_PREFIX = '[timing] reference-views ';
 
@@ -67,11 +68,12 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		let documents = 0;
 		const { origin } = await serve( ( request, response ) => {
 			if ( request.url === '/logo.png' ) { answerLogo( () => response.setHeader( 'content-type', 'image/png' ).end( logo ) ); return; }
+			if ( request.url !== '/' ) { response.writeHead( 404 ).end(); return; }
 			documents++;
 			response.setHeader( 'content-type', 'text/html' );
 			response.end( `<!doctype html><title>Late</title><style>body{margin:0}#layer{position:absolute;top:80px}</style><header></header><div id="layer" style="transform:translate(67px,0px)">Neutral text</div>
 				<script>const logo = new Image(); logo.onload = () => { document.querySelector( 'header' ).append( logo );
-				setTimeout( () => { document.querySelector( '#layer' ).style.transform = \`translate(\${ innerWidth === 768 ? 30 : 67 }px,0px)\`; }, 150 ); }; logo.src = '/logo.png';</script>` );
+				requestAnimationFrame( () => { document.querySelector( '#layer' ).style.transform = \`translate(\${ innerWidth === 768 ? 30 : 67 }px,0px)\`; } ); }; logo.src = '/logo.png';</script>` );
 		} );
 		const url = `${ origin }/`;
 		const observe = async ( lateLoadMs: number, answer: typeof answerLogo ) => {
@@ -96,7 +98,9 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 				rmSync( directory, { recursive: true, force: true } );
 			}
 		};
-		const late = await observe( 10_000, send => { setTimeout( send, 5_000 ); } );
+		const waitingForLogo = readinessGate();
+		onReadinessMilestone( milestone => { if ( milestone === 'late-load-pending' ) waitingForLogo.release(); } );
+		const late = await observe( 10_000, send => { void waitingForLogo.promise.then( send ); } );
 		expect( late.entry.readiness.reasons ).toEqual( [] );
 		expect( late.left ).toEqual( [ 30 ] );
 		expect( late.html!( 'header img' ) ).toHaveLength( 1 );
@@ -393,7 +397,10 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 						new MutationObserver( () => { if ( ! closed && ! top.classList.contains( 'shown' ) ) { closed = true; show(); } } ).observe( top, { attributes: true } );
 						show();
 					} );
-					await page.waitForTimeout( 1000 );
+					await page.evaluate( async () => {
+						const top = document.getElementById( 'top' )!;
+						await Promise.all( top.getAnimations().map( animation => animation.finished ) );
+					} );
 				},
 			} );
 			await collector.observe( await context.newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );

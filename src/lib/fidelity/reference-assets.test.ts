@@ -1,7 +1,7 @@
 import { it } from '../../../test/browser.js';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { chromium, type BrowserContext } from 'playwright';
+import { chromium, type BrowserContext, type Page } from 'playwright';
 import { PNG } from 'pngjs';
 import { describe, expect } from 'vitest';
 import { applySourceCleanup, cleanupPolicy } from '../source-cleanup.js';
@@ -10,6 +10,7 @@ import { createReferenceCollector, readFrozenObservation, type FidelityReference
 import { waitForFonts } from '../screenshot/page-helpers.js';
 import { squareFont } from './font-fixture.js';
 import { useShortSourceDeadlines } from '../../../test/settle-windows.js';
+import { onReadinessMilestone, readinessGate } from '../../../test/readiness-phases.js';
 
 describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'frozen reference images and fonts', () => {
 
@@ -53,7 +54,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		}
 	}, 45_000 );
 	it( 'ignores unreachable lazy marquee images and src-less tiles but rejects and names a visible broken image', async ({ serve, newPage }) => {
-		useShortSourceDeadlines();
+		useShortSourceDeadlines( { loadMs: 300, readyMs: 1_200 } );
 		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
 		const directory = mkdtempSync( join( parent, 'reference-clipped-images-' ) );
 		const image = PNG.sync.write( new PNG( { width: 100, height: 100 } ) );
@@ -97,7 +98,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 	}, 60_000 );
 	// Quick/slow/streaming swaps settle; network, retryable and stalled cells reach the readiness bound.
 	it( 'settles scripted image rendition swaps, including ones slower than the capture wait or still streaming past it, without accepting failed or stalled images', async ({ serve, newContext }) => {
-		useShortSourceDeadlines();
+		useShortSourceDeadlines( { readyMs: 1_500 } );
 		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
 		const directory = mkdtempSync( join( parent, 'reference-image-swap-' ) );
 		const image = PNG.sync.write( new PNG( { width: 100, height: 100 } ) );
@@ -106,22 +107,36 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			<img width="200" height="200" src="${ initial }">
 			<script>window.swapRendition = path => { document.images[0].src = path; };</script>`;
 		const served: string[] = [];
+		let activeRendition: string;
+		let pastBaseWindow = false;
+		const slowWindow = readinessGate();
+		const streamWindow = readinessGate();
+		onReadinessMilestone( milestone => {
+			if ( milestone === 'after-swapped-images' && activeRendition === 'slow' ) slowWindow.release();
+			if ( milestone === 'stream-images' ) pastBaseWindow = true;
+		} );
 		const { server: source } = await serve(( request, response ) => {
-			if ( request.url === '/stalled.png' ) return;
+			if ( request.url === '/stalled.png' ) {
+				// Stall only the element, not the independent pixel-hash probe.
+				if ( request.headers[ 'sec-fetch-dest' ] !== 'image' ) response.writeHead( 404 ).end();
+				return;
+			}
 			if ( request.url === '/failed.png' ) { request.socket.destroy(); return; }
 			if ( request.url === '/retry.png' ) { response.writeHead( 429 ); response.end(); return; }
 			if ( request.url === '/streaming.png' && request.headers[ 'sec-fetch-dest' ] === 'image' ) {
 				// A large image on a slow origin: headers now, body past the base window.
 				response.writeHead( 200, { 'content-type': 'image/png', 'content-length': String( image.length ) } );
 				response.write( image.subarray( 0, 8 ) );
-				setTimeout( () => { served.push( request.url! ); response.end( image.subarray( 8 ) ); }, 7_000 );
+				void streamWindow.promise.then( () => { served.push( request.url! ); response.end( image.subarray( 8 ) ); } );
 				return;
 			}
-			if ( request.url === '/streaming.png' ) { response.writeHead( 200, { 'content-type': 'image/png' } ); response.end( image ); return; }
-			if ( request.url === '/rendition.png' || request.url === '/slow.png' ) {
-				// Observation's independent pixel-hash fetch must not accidentally
-				// settle the element request: only the image rendition is delayed.
-				setTimeout( () => { served.push( request.url! ); response.writeHead( 200, { 'content-type': 'image/png' } ); response.end( image ); }, request.headers[ 'sec-fetch-dest' ] !== 'image' ? 0 : request.url === '/slow.png' ? 2_000 : 300 );
+			if ( [ '/rendition.png', '/slow.png', '/streaming.png' ].includes( request.url! ) ) {
+				const send = () => { response.writeHead( 200, { 'content-type': 'image/png', 'cache-control': 'no-store' } ); response.end( image ); };
+				// The independent pixel-hash fetch must not count as the element request.
+				if ( request.headers[ 'sec-fetch-dest' ] !== 'image' ) { send(); return; }
+				const sendRendition = () => { served.push( request.url! ); send(); };
+				if ( request.url === '/slow.png' ) void slowWindow.promise.then( sendRendition );
+				else sendRendition();
 				return;
 			}
 			response.writeHead( 200, { 'content-type': 'text/html' } ); response.end( html );
@@ -132,18 +147,33 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		const page = await context.newPage();
 		try {
 			for ( const rendition of [ 'rendition', 'slow', 'streaming', 'failed', 'retry', 'stalled' ] ) {
+				activeRendition = rendition;
 				const collector = createReferenceCollector( directory, url, [ url ], {
 					routeScope: { origin: new URL( url ).origin, pathPrefixes: [ '/' ] },
 					prepareCapture: async cell => {
 						expect( await cell.evaluate( () => document.images[ 0 ].complete && document.images[ 0 ].naturalWidth > 0 ) ).toBe( true );
 						await cell.evaluate( path => ( window as unknown as { swapRendition: ( path: string ) => void } ).swapRendition( path ), `/${ rendition }.png` );
+						if ( rendition !== 'streaming' ) return;
+						// Deliver requestfinished after the renderer takes a pending image
+						// sample, but before the collector consumes it past the base bound.
+						const evaluate = cell.evaluate.bind( cell );
+						cell.evaluate = ( async ( ...args: Parameters<Page['evaluate']> ) => {
+							const result = await evaluate( ...args );
+							if ( pastBaseWindow && Array.isArray( result ) && result.some( image => image?.requests?.includes( `${ url }streaming.png` ) ) ) {
+								cell.evaluate = evaluate;
+								const finished = cell.waitForEvent( 'requestfinished', request => request.resourceType() === 'image' && request.url() === `${ url }streaming.png` );
+								streamWindow.release();
+								await finished;
+							}
+							return result;
+						} ) as Page['evaluate'];
 					},
 				} );
 				await collector.observe( page, url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
 				const receipt = join( directory, 'receipt.json' ); writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
 				const entry = ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries[ 0 ];
 				const settles = rendition === 'rendition' || rendition === 'slow' || rendition === 'streaming';
-				expect( entry.readiness.mediaReady ).toBe( settles );
+				expect( entry.readiness.mediaReady, `${ rendition }: ${ JSON.stringify( entry.readiness ) }` ).toBe( settles );
 				if ( settles ) {
 					expect( served ).toContain( `/${ rendition }.png` );
 					expect( () => readFrozenObservation( directory, entry ) ).not.toThrow();
@@ -224,7 +254,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		let requests = 0;
 		{
 			await page.route('http://fixture.invalid/delayed.ttf', async route => {
-				requests++; await new Promise(resolve => setTimeout(resolve, 200));
+				requests++;
 				await route.fulfill({ contentType: 'font/ttf', body: squareFont });
 			});
 			await page.setContent('<style>@font-face{font-family:Delayed;src:url("http://fixture.invalid/delayed.ttf");font-display:swap}h1{font:40px sans-serif,Delayed}</style><h1>MMMM</h1>');
