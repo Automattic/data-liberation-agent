@@ -450,7 +450,7 @@ function reconcileDevices( documents: Record<string, string>, selection: DeviceD
 		if ( ! node || merged( node ).closest( `[${ ONLY }],header,footer` ).length ) continue;
 		const copies = node.attribs[ HIDE ]!.split( ' ' ).flatMap( key => merged( `[${ ONLY }="${ key }"]` ).toArray().filter( other => other.attribs.id === copyId( id, key ) ) );
 		const around = copies.length && merged( node ).parents( `[id][${ NODE }]` ).toArray().find( parent => copies.every( copy => merged.contains( parent, copy ) ) );
-		if ( ! around || around.attribs[ HIDE ] || [ around, ...merged( around ).find( '[id]' ).toArray() ].some( inner => apart.has( inner.attribs.id! ) ) ) continue;
+		if ( ! around || around.attribs[ HIDE ] ) continue;
 		const union = mergeDeviceCopies( base, around.attribs.id!, selection.defaultDocument, [ ...reconciled ], reconciled, sources, baseIds );
 		if ( ! union ) continue;
 		const component = merged( union.html ) as cheerio.Cheerio<Element>;
