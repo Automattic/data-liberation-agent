@@ -441,6 +441,11 @@ export function componentReplayStates(components: CapturedComponent[] = []): Cap
 /** Consume older capture caches, but emit only the component-owned inventory. */
 export function routeComponents(report: InteractionStatesReport): CapturedComponent[] {
 	const result = popupComponents(report.states, structuredClone(report.components ?? []));
+	// The probe proves shared-region behavior independently of the trigger's
+	// authored role. Keep the whole set's evidence for the downstream projector.
+	const observedSets = new Set(report.states.flatMap(state =>
+		state.kind === 'selectable-set' && state.status === 'captured' && state.set && state.dialog?.html
+			? [state.set.selector] : []));
 	for (const evidence of report.states) {
 		if (!evidence.kind || evidence.kind === 'dialog') continue;
 		const selector = evidence.gallery?.inline.selector ?? evidence.set?.selector ?? evidence.choiceGroup?.group.selector ?? evidence.trigger.selector;
@@ -449,7 +454,7 @@ export function routeComponents(report: InteractionStatesReport): CapturedCompon
 			state.evidence?.gallery && state.evidence.gallery.inline.viewport.width !== evidence.gallery!.inline.viewport.width
 		)));
 		if (!component) {
-			const kind = evidence.kind === 'gallery' ? 'carousel' : evidence.kind === 'disclosure' ? 'disclosure' : evidence.kind === 'selectable-set' && evidence.trigger.role === 'tab' ? 'tabs' : evidence.kind === 'typed-search' ? 'filter' : evidence.kind === 'choice-group' ? 'choice-group' : 'unsupported';
+			const kind = evidence.kind === 'gallery' ? 'carousel' : evidence.kind === 'disclosure' ? 'disclosure' : evidence.kind === 'selectable-set' && (evidence.trigger.role === 'tab' || observedSets.has(selector)) ? 'tabs' : evidence.kind === 'typed-search' ? 'filter' : evidence.kind === 'choice-group' ? 'choice-group' : 'unsupported';
 			const initial = evidence.gallery ? `slide-${evidence.gallery.inline.initial}` : 'initial';
 			component = { selector, kind, initial, states: [{ id: initial, html: '' }], transitions: [], status: kind === 'unsupported' ? 'unsupported' : evidence.status === 'captured' ? 'captured' : 'partial' };
 			result.push(component);
