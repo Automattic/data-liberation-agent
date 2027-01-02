@@ -392,6 +392,7 @@ export interface CollectedRoute {
 export interface FailedRouteCollection { failed: { message: string; integrity: boolean } }
 
 export interface RouteCollectionContext {
+	normalizeExportDocument?: ( html: string ) => string;
 	embeddedDocumentLookup?: Pick< EmbeddedDocumentLookup, 'get' | 'has' | 'size' >;
 	sourceUrl: string; routeScope?: SiteRouteScope; failures: Array<{ url: unknown; error: unknown }>; structuredEntries?: StructuredContentEntry[];
 	deviceMode?: DeviceMode; input?: HttpExportInput; resolveDocumentSelection?: ( documents: Readonly<Record<string, string>> ) => DocumentSelection | undefined;
@@ -414,7 +415,7 @@ export function captureCanonicalHost( entries: ScreenshotManifest['entries'], so
  * `stageHtml` stores the assembled page and returns its path.
  */
 export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, context: RouteCollectionContext, stageHtml: ( html: string ) => string ): CollectedRoute {
-	const { sourceUrl, routeScope, failures, structuredEntries, deviceMode: siteDeviceMode, input, resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput, siteSwitchWidth, phoneSwitchWidth, resourceManifest, routeFailureReasons, maxFileBytes, canonicalHost, documentReferences } = context;
+	const { sourceUrl, routeScope, failures, structuredEntries, deviceMode: siteDeviceMode, input, resolveDocumentSelection, normalizeExportDocument, outputDir, embedded, embeddedSources, hasHttpInput, siteSwitchWidth, phoneSwitchWidth, resourceManifest, routeFailureReasons, maxFileBytes, canonicalHost, documentReferences } = context;
 	const result: CollectedRoute = { diagnostics: [], switchWidths: [], deviceSelections: [], widthSelections: [], fluidReports: [] };
 	const markFrames = ( html: string, profile: string ) => {
 		const document = entry.documents?.[ profile ];
@@ -545,6 +546,11 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 		paintedNodes[ key ] = capturedPaintedNodes( outputDir, path );
 		const documentUrl = entry.documents?.[ key ];
 		sourceDocuments[ key ] = withRecordedEntranceStartup( outputDir, url, key, lowerScriptedLinks( withoutPlatformDefaultIcons( resolveDocumentReferences( markFrames( readFileSync( path, 'utf8' ), key ), documentUrl?.url ?? url, documentUrl?.baseUrl, documentReferences ), documentUrl?.url ?? url ), scriptedLinks?.[ key ], scriptedLinks ) );
+	}
+	if ( normalizeExportDocument ) {
+		for ( const [ key, html ] of Object.entries( sourceDocuments ) ) sourceDocuments[ key ] = normalizeExportDocument( html );
+		rawDesktopHtml = sourceDocuments.desktop;
+		rawMobileHtml = sourceDocuments.mobile;
 	}
 	const selection = resolveDocumentSelection?.( sourceDocuments );
 	const defaultDocument = selection?.kind === 'device' ? selection.defaultDocument : 'desktop';
@@ -751,7 +757,7 @@ export function tryCollectCapturedRoute( url: string, entry: CaptureManifestEntr
 	}
 }
 
-export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failures, structuredEntries, deviceMode, input, resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput, siteSwitchWidth, phoneSwitchWidth, stagedHtmlDir, resourceManifest, routeFailureReasons, maxFileBytes, budget, exclusions, precollected, collectionCacheDir, embeddedDocumentLookup, exportTimeBudget }: {
+export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failures, structuredEntries, deviceMode, input, resolveDocumentSelection, normalizeExportDocument, outputDir, embedded, embeddedSources, hasHttpInput, siteSwitchWidth, phoneSwitchWidth, stagedHtmlDir, resourceManifest, routeFailureReasons, maxFileBytes, budget, exclusions, precollected, collectionCacheDir, embeddedDocumentLookup, exportTimeBudget }: {
  exportTimeBudget?: ExportTimeBudget;
  embeddedDocumentLookup?: EmbeddedDocumentLookup;
  entries: ScreenshotManifest['entries']; sourceUrl: string; routeScope?: SiteRouteScope; failures: Array<{ url: unknown; error: unknown }>; structuredEntries?: StructuredContentEntry[];
@@ -760,6 +766,7 @@ export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failure
  stagedHtmlDir: string; resourceManifest: CapturedResourceManifest; routeFailureReasons: Map<string, Array<{ profile: string; reason: string }>>; maxFileBytes: number; budget: ExportTotalBudget; exclusions: ExportBudgetExclusions;
  /** Routes already collected (in parallel, see capture-export-parallel.ts), by manifest URL. */
  precollected?: ReadonlyMap<string, CollectedRoute | FailedRouteCollection>;
+ normalizeExportDocument?: RouteCollectionContext['normalizeExportDocument'];
  /** Private disk snapshots of routes collected inline, with the same collection inputs across builds. */
  collectionCacheDir: string;
 } ): CapturedRoutes {
@@ -773,7 +780,7 @@ export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failure
 	const excludedRoutes: string[] = [];
 	const routeCaptureDiagnostics: RouteDiagnostic[] = [];
 	const redirectAliases: Array< { url: string; target: string } > = [];
-	const context: RouteCollectionContext = { embeddedDocumentLookup, sourceUrl, routeScope, failures, structuredEntries, deviceMode, input, resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput, siteSwitchWidth, phoneSwitchWidth, resourceManifest, routeFailureReasons, maxFileBytes,
+	const context: RouteCollectionContext = { embeddedDocumentLookup, sourceUrl, routeScope, failures, structuredEntries, deviceMode, input, resolveDocumentSelection, normalizeExportDocument, outputDir, embedded, embeddedSources, hasHttpInput, siteSwitchWidth, phoneSwitchWidth, resourceManifest, routeFailureReasons, maxFileBytes,
 		canonicalHost: captureCanonicalHost( entries, sourceUrl, outputDir ), documentReferences: capturedDocumentReferences( entries, outputDir ) };
 	type RouteSnapshot = { route: CollectedRoute | FailedRouteCollection; frames: Map< string, NonNullable< ReturnType< EmbeddedDocumentLookup['get'] > > > };
 	const responsiveBodyClassProjections: CapturedRoutes['responsiveBodyClassProjections'] = new Map();

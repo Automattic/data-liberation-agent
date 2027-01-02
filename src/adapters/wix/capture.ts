@@ -14,6 +14,7 @@ import type { Locator, Page } from 'playwright';
 import type { DroppedDialogRules } from '../../lib/screenshot/interaction-capture.js';
 import { canonicalizeWixCapturedHtml } from './instance-ids.js';
 import { wixDocumentSelection, wixAdditionalProfiles } from './document-selection.js';
+import { withoutWixFalsePhoneLinks } from './detected-phone-links.js';
 import { preserveWixCollections } from './collections.js';
 import { markMemberLoginControls, MEMBER_LOGIN_ATTRIBUTE, MEMBER_LOGIN_CLASS_PREFIX } from '../../lib/member-login.js';
 import { emptyEngagementStats } from '../../lib/engagement-stats.js';
@@ -949,6 +950,7 @@ export const capture: LiberationHooks = {
 		'[data-hook="comments-section-placeholder"]', WIX_COMMENTS_MOUNT,
 	],
 	documentSelection: wixDocumentSelection,
+	normalizeExportDocument: withoutWixFalsePhoneLinks,
 	additionalProfiles: wixAdditionalProfiles,
 	// A desktop window can be any width. No phone shows its document at 1440px,
 	// and no tablet shows its own at 390px.
