@@ -449,7 +449,7 @@ function reconcileDevices( documents: Record<string, string>, selection: DeviceD
 	const deviceContent = ( root: cheerio.Cheerio<Element> ) => root.find( `[${ ONLY }]` ).addBack( `[${ ONLY }]` ).filter( ( _i, island ) => merged( island ).text().trim() !== '' || merged( island ).is( 'img,svg,video' ) || merged( island ).find( 'img,svg,video' ).length > 0 ).length;
 	for ( const id of merged( `[${ HIDE }][id]` ).toArray().map( node => node.attribs.id! ) ) {
 		const node = merged( `[${ HIDE }][id]` ).toArray().find( other => other.attribs.id === id );
-		if ( ! node || merged( node ).closest( `[${ ONLY }],header,footer` ).length ) continue;
+		if ( ! node || merged( node ).closest( `[${ ONLY }],header` ).length ) continue;
 		const copies = node.attribs[ HIDE ]!.split( ' ' ).flatMap( key => merged( `[${ ONLY }="${ key }"]` ).toArray().filter( other => other.attribs.id === copyId( id, key ) ) );
 		const around = copies.length && merged( node ).parents( `[id][${ NODE }]` ).toArray().find( parent => copies.every( copy => merged.contains( parent, copy ) ) );
 		if ( ! around || around.attribs[ HIDE ] || [ around, ...merged( around ).find( '[id]' ).toArray() ].some( inner => apart.has( inner.attribs.id! ) ) ) continue;
