@@ -15,6 +15,31 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.68.5] - 2027-01-02
+
+### Fixed
+- store content once when a phone holds it in other containers or another order
+
+## [0.68.4] - 2027-01-02
+
+### Fixed
+- preserve responsive initial filter state in portable captures
+
+## [0.68.3] - 2027-01-02
+
+### Fixed
+- wait for font sources and faces to settle
+
+## [0.68.2] - 2027-01-02
+
+### Fixed
+- keep responsive images wide enough for their rendered boxes
+
+## [0.68.1] - 2027-01-02
+
+### Fixed
+- keep the reference views of an interrupted capture
+
 ## [0.68.0] - 2027-01-02
 
 ### Added

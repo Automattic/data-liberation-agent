@@ -526,6 +526,42 @@ describe( 'device component reconciliation', () => {
 		} );
 	} );
 
+	describe( 'content a phone holds in other containers', () => {
+		const css = '.stack{display:flex}.column{width:50%}p{margin:0}#area>#pin .outer{fill:#b18637}';
+		const photo = '<div id="photo"><p>Our oven</p></div>';
+		const merge = ( desktop: string, phone: string ) => {
+			const documents = { desktop: document( `<section id="area">${ desktop }</section>` ), tablet: document( `<section id="area">${ phone }</section>` ) };
+			const { body, reconciled } = reconcileDeviceDocuments( documents, selection, () => css );
+			expect( [ ...reconciled ] ).toEqual( [ 'tablet' ] );
+			return body;
+		};
+
+		it( 'is stored once when only the desktop puts a box around it', () => {
+			const title = '<div id="title"><h2>Opening hours</h2></div>', text = '<div id="text"><p>Every day from seven</p></div>';
+			const body = merge( `<div class="column"><div>${ title }${ text }</div></div>${ photo }`, `${ title }${ text }${ photo }` );
+			expect( [ 'h2', 'p:contains("seven")' ].map( found => cheerio.load( body )( found ).length ) ).toEqual( [ 1, 1 ] );
+			expect( cheerio.load( body )( '.column' ).attr( 'data-blocks-engine-capture-device-inline' ) ).toContain( 'display:contents' );
+		} );
+
+		it( 'is stored once in the order of each device', () => {
+			const card = ( name: string ) => `<div id="${ name }"><p>About ${ name }</p></div>`, names = [ 'bread', 'cake', 'pie' ];
+			const body = merge( `<div id="stack" class="stack">${ names.map( card ).join( '' ) }</div>`, `<div id="stack" class="stack">${ [ 'pie', 'bread', 'cake' ].map( card ).join( '' ) }</div>` );
+			const $ = cheerio.load( body );
+			expect( names.map( name => $( `p:contains("About ${ name }")` ).length ) ).toEqual( [ 1, 1, 1 ] );
+			const order = ( name: string ) => Number( /order:(\d+)/.exec( shownOn( body, 'tablet' )( `#${ name }` ).attr( 'style' ) ?? '' )?.[ 1 ] );
+			expect( [ order( 'pie' ), order( 'bread' ), order( 'cake' ) ] ).toEqual( [ 0, 1, 2 ] );
+			expect( $( '#pie' ).attr( 'style' ) ?? '' ).not.toContain( 'order' );
+		} );
+
+		it( 'keeps each part of a drawing its own colour when the drawing holds a stylesheet', () => {
+			// Only the tablet has the pin directly in the area, so its rule needs restating.
+			const pin = '<div id="pin"><svg viewBox="0 0 9 9"><defs><style>.dot{fill:#000}</style></defs><path class="outer" d="M0 0h9v9z"></path><path class="dot" d="M3 3h3v3z"></path></svg></div>', text = '<div id="text"><p>Find us</p></div>';
+			const $ = shownOn( merge( `<div class="column"><div>${ pin }${ text }</div></div>${ photo }`, `${ pin }${ text }${ photo }` ), 'tablet' );
+			expect( $( '.outer' ).attr( 'style' ) ).toContain( '#b18637' );
+			expect( $( '.dot' ).attr( 'style' ) ?? '' ).not.toContain( '#b18637' );
+		} );
+	} );
+
 	describe( 'a component a phone shows at another place among its siblings', () => {
 		const photo = '<div id="photo"><div id="frame"><img alt="Oven" src="https://cdn.test/oven.png"></div></div>';
 		const text = '<div id="text"><h2 id="title">Visit the bakery</h2><p id="hours">Open from seven until noon</p></div>';
@@ -550,7 +586,7 @@ describe( 'device component reconciliation', () => {
 			[ 'once beside a comment', '<!-- note -->', '<!-- note -->', 1 ],
 			[ 'once beside an element the phone does not show', '<p id="note">Today only</p>', '', 1 ],
 			[ 'for each place around a hidden element', '<p id="note" style="display:none">Today only</p>', undefined, 2 ],
-			[ 'for each place around an empty element', '<div id="note"></div>', undefined, 2 ],
+			[ 'once beside an empty element, which each device places', '<div id="note"></div>', undefined, 1 ],
 			[ 'for each place around an element out of the flow', '<p id="note" style="position:absolute">Today only</p>', undefined, 2 ],
 		] )( 'is stored %s', ( _case, between, phoneBetween, copies ) => {
 			const documents = { desktop: row( photo, between, text ), tablet: row( photo, between, text ), phone: row( phoneBetween ?? between, labelled, text ) };
@@ -836,8 +872,8 @@ describe( 'device component reconciliation', () => {
 		[ 'an importing', '@import "more.css";', false ],
 	] )( 're-parented components collapse with %s linked stylesheet only when it cannot select the renamed copy', ( _label, css, collapsed ) => {
 		const result = reconcileDeviceDocuments( {
-			desktop: document( '<div class="left"><section id="card">Card</section></div><div class="right"></div>' ),
-			tablet: document( '<div class="left"></div><div class="right"><section id="card">Card</section></div>' ),
+			desktop: document( '<ul class="left"><li><section id="card">Card</section></li></ul><ol class="right"></ol>' ),
+			tablet: document( '<ul class="left"></ul><ol class="right"><li><section id="card">Card</section></li></ol>' ),
 		}, selection, href => href === '/layout.css' ? css : undefined );
 		expect( result.reconciled.has( 'tablet' ) ).toBe( collapsed );
 		if ( collapsed ) expect( cheerio.load( result.body )( '#card--data-blocks-engine-capture-tablet' ) ).toHaveLength( 1 );

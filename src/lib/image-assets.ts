@@ -8,7 +8,7 @@ import { cssUrlTokens } from './css-url-escapes.js';
 import { srcsetCandidates } from './srcset.js';
 import { metadataImageReferences } from './identity-resources.js';
 import { readDocument, withParsedDocuments } from './parsed-documents.js';
-import { MAX_PORTABLE_MEDIA_BYTES, MAX_PORTABLE_MEDIA_DIMENSION, boundedResponsiveRenditions, portableSrcsetRepresentative } from './portable-media-limits.js';
+import { MAX_PORTABLE_MEDIA_BYTES, MAX_PORTABLE_MEDIA_DIMENSION, MAX_PORTABLE_RESPONSIVE_MEDIA_BYTES, boundedResponsiveRenditions, portableSrcsetRepresentative } from './portable-media-limits.js';
 import { deriveFilenameFromUrl, downloadMedia, existingMediaNames, extensionFromContentType, imageContentType, resolveMediaPath, safeFilename, type DownloadResult } from './media-fetch/media.js';
 import { isIntegrityError } from './failure-class.js';
 import { launchChromium } from './browser-kit/index.js';
@@ -534,6 +534,10 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 	const manifest: Partial<CapturedResourceManifest> = existsSync( manifestPath ) ? JSON.parse( readFileSync( manifestPath, 'utf8' ) ) : {};
 	const resources = manifest.resources ?? {};
 	const drawn = new Set( manifest.selected );
+	const drawnWidths = { ...manifest.selectedWidths };
+	for ( const [ url, width ] of Object.entries( manifest.coverageWidths ?? {} ) ) {
+		drawnWidths[ url ] = Math.max( drawnWidths[ url ] ?? 0, width );
+	}
 	// The hint pass, identity collection and metadata references share one parse per document.
 	const images = withParsedDocuments( () => collectAssets( inventory(), resolve, source => Boolean( resources[ source ] ) ) );
 	logCaptureMemory( 'asset-inventory-complete' );
@@ -637,7 +641,25 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 				// A retired rendition is recorded under the representative's file; it is not one of its own.
 				const representative = resources[ parent.resolved_original ]?.path;
 				const captured = parent.source_urls.filter( url => url !== parent.resolved_original && resources[ url ] && resources[ url ].path !== representative );
-				for ( const url of boundedResponsiveRenditions( captured, parent.rendition_widths, drawn ) ) {
+				const family = [ parent.resolved_original, ...captured ];
+				const files = new Map<string, { width: number; height: number; bytes: number; fits: boolean }>();
+				if ( parent.rendition_widths && family.some( url => drawnWidths[ url ] ) ) {
+					for ( const url of family ) {
+						const resource = resources[ url ];
+						if ( ! resource || resource.contentType === 'image/svg+xml' ) continue;
+						const path = resolvePath( root, resource.path );
+						if ( ! pathWithin( root, path ) || ! existsSync( path ) ) continue;
+						const bytes = statSync( path ).size;
+						const size = readImageHeaderSize( readFileSync( path ) );
+						if ( size ) files.set( url, { ...size, bytes, fits: false } );
+					}
+					const byteCap = [ ...files.values() ].filter( file => Math.max( file.width, file.height ) <= MAX_PORTABLE_MEDIA_DIMENSION ).length > 1
+						? MAX_PORTABLE_RESPONSIVE_MEDIA_BYTES : MAX_PORTABLE_MEDIA_BYTES;
+					for ( const file of files.values() ) file.fits = file.bytes <= byteCap;
+				}
+				for ( const url of boundedResponsiveRenditions( captured, parent.rendition_widths, drawn, undefined, files.size ? {
+					representative: parent.resolved_original, renderedWidths: drawnWidths, files,
+				} : undefined ) ) {
 					jobs.push( { record: {
 						kind: 'image', destination_owner: parent.destination_owner,
 						source_urls: [ url ], references: parent.references.filter( reference => reference.source_url === url ),

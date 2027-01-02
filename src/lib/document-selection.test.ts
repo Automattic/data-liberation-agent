@@ -836,11 +836,13 @@ it( 'reconciles three request identities with rendered text and native cascade p
 		}
 	}
 	expect( assembly.evidence?.outcome ).toBe( 'collapsed-identity-subset' );
-	expect( assembly.evidence?.devices.mobile.divergedComponents ).toBeGreaterThan( 0 );
+	// The article stands in another column on each device, and is stored once.
+	expect( assembly.evidence?.devices.mobile.divergedComponents ).toBe( 0 );
+	expect( cheerio.load( assembly.html )( 'article' ) ).toHaveLength( 1 );
 	// Prior assembly emitted every source element plus one wrapper per device.
 	const before = Object.values( documents ).reduce( ( count, html ) => count + cheerio.load( html )( 'body *' ).length + 1, 0 );
 	const after = cheerio.load( assembly.html )( 'body *' ).length;
-	expect( { before, after } ).toEqual( { before: 45, after: 22 } );
+	expect( { before, after } ).toEqual( { before: 45, after: 21 } );
 	// A third identity that cannot map is not discarded or counted as merged.
 	const mixed = assembleDeviceDocuments( { ...documents, tablet: fixture( 'tablet' ) }, selection );
 	expect( mixed.evidence?.devices.tablet ).toMatchObject( { outcome: 'dual-structural', reason: 'No shared stable element identities' } );

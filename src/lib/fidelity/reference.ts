@@ -93,7 +93,7 @@ const settledClientError = ( status: number ) => status >= 400 && status < 500 &
  * may deliver a request's `responseReceivedExtraInfo` after its `loadingFailed`
  * (routinely under load), so a blocked request waits for its status either way.
  */
-async function watchBlockedResources( page: Page, broken: Map<string, SourceBrokenFont>, images: Map<string, number> ): Promise<() => void> {
+async function watchBlockedResources( page: Page, broken: Map<string, SourceBrokenFont>, images: Map<string, number>, awaitingFontStatus: Map<string, string> ): Promise<() => void> {
 	let session: CDPSession;
 	try {
 		session = await page.context().newCDPSession( page );
@@ -103,11 +103,11 @@ async function watchBlockedResources( page: Page, broken: Map<string, SourceBrok
 	const requests = new Map<string, { url: string; image: boolean }>();
 	const statuses = new Map<string, number>();
 	// Blocked requests whose status has not arrived yet.
-	const failed = new Map<string, { url: string; image: boolean }>();
-	const settle = ( { url, image }: { url: string; image: boolean }, status: number ) => {
+	const failed = new Map<string, { url: string; image: boolean; cors?: boolean }>();
+	const settle = ( { url, image, cors }: { url: string; image: boolean; cors?: boolean }, status: number ) => {
 		if ( image ) { if ( settledClientError( status ) ) images.set( url, status ); }
 		else if ( settledClientError( status ) ) broken.set( url, { url, status } );
-		else if ( status >= 200 && status < 300 ) broken.set( url, { url, status, reason: 'cors' } );
+		else if ( cors && status >= 200 && status < 300 ) broken.set( url, { url, status, reason: 'cors' } );
 	};
 	session.on( 'Network.requestWillBeSent', event => {
 		if ( event.type !== 'Font' && event.type !== 'Image' ) return;
@@ -117,7 +117,7 @@ async function watchBlockedResources( page: Page, broken: Map<string, SourceBrok
 	} );
 	session.on( 'Network.responseReceivedExtraInfo', event => {
 		const request = failed.get( event.requestId );
-		if ( request ) { failed.delete( event.requestId ); settle( request, event.statusCode ); }
+		if ( request ) { failed.delete( event.requestId ); awaitingFontStatus.delete( event.requestId ); settle( request, event.statusCode ); }
 		// May precede the request's own `requestWillBeSent`.
 		else statuses.set( event.requestId, event.statusCode );
 	} );
@@ -125,9 +125,15 @@ async function watchBlockedResources( page: Page, broken: Map<string, SourceBrok
 		const request = requests.get( event.requestId );
 		const status = statuses.get( event.requestId );
 		requests.delete( event.requestId ); statuses.delete( event.requestId );
-		if ( ! request || ! ( request.image ? event.errorText === 'net::ERR_BLOCKED_BY_ORB' : event.corsErrorStatus ) ) return;
-		if ( status === undefined ) failed.set( event.requestId, request );
-		else settle( request, status );
+		if ( ! request ) return;
+		const cors = Boolean( event.corsErrorStatus );
+		// Chromium aborts the body of an HTTP-broken font; Playwright need not
+		// have delivered its response by the time the renderer reports `error`.
+		if ( request.image ? event.errorText !== 'net::ERR_BLOCKED_BY_ORB' : ! cors && event.errorText !== 'net::ERR_ABORTED' && status === undefined ) return;
+		if ( status === undefined ) {
+			failed.set( event.requestId, { ...request, cors } );
+			if ( ! request.image ) awaitingFontStatus.set( event.requestId, request.url );
+		} else settle( { ...request, cors }, status );
 	} );
 	session.on( 'Network.loadingFinished', event => { requests.delete( event.requestId ); statuses.delete( event.requestId ); } );
 	return () => { session.detach().catch( () => {} ); };
@@ -176,7 +182,7 @@ async function frameFontsFinishLoading( page: Page, timeoutMs: number ): Promise
 }
 
 /** A painted face that did not load. `key` names its declaration (stylesheet and descriptors), whatever file it points at. */
-interface FailedFace { key?: string; label: string; urls: string[]; broken: boolean }
+interface FailedFace { key?: string; label: string; urls: string[]; broken: boolean; loading: boolean }
 interface FontLimits { settled: boolean; broken: SourceBrokenFont[]; failed: FailedFace[]; loaded: string[]; unattributed: boolean; unreadable: string[] }
 
 /**
@@ -238,7 +244,7 @@ function sourceFontLimits( { families, broken, sheets }: { families: string[]; b
 			const rule = limit ?? rulesOf( face )[ 0 ];
 			if ( limit ) for ( const url of limit.urls ) used.set( url, statuses.get( url )! );
 			else settled = false;
-			failed.set( face, { key: rule?.key, label: `${ unquote( face.family ) } ${ face.weight } ${ face.style }`, urls: rule?.urls ?? [], broken: Boolean( limit ) } );
+			failed.set( face, { key: rule?.key, label: `${ unquote( face.family ) } ${ face.weight } ${ face.style }`, urls: rule?.urls ?? [], broken: Boolean( limit ), loading: face.status === 'loading' } );
 		}
 	}
 	// Two declarations can share descriptors: a face proves its own only when no twin failed.
@@ -1014,12 +1020,14 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// source paints the fallback too, a source limit rather than pending.
 						const brokenFonts = new Map<string, SourceBrokenFont>();
 						const fontResponses = new WeakMap<Request, string>();
-						const imageRequested = ( request: Request ) => { if ( request.resourceType() === 'image' ) { brokenImages.delete( request.url() ); downloadedImages.delete( request.url() ); unansweredImages.add( request.url() ); } else if ( request.resourceType() === 'font' ) brokenFonts.delete( request.url() ); };
+						const unansweredFonts = new Set<Request>();
+						const imageRequested = ( request: Request ) => { if ( request.resourceType() === 'image' ) { brokenImages.delete( request.url() ); downloadedImages.delete( request.url() ); unansweredImages.add( request.url() ); } else if ( request.resourceType() === 'font' ) { brokenFonts.delete( request.url() ); unansweredFonts.add( request ); } };
 						// Stylesheet responses by requested URL: a cross-origin sheet's
 						// font faces are read from its text (sourceFontLimits).
 						const stylesheets = new Map<string, Response>();
 						const imageResponse = ( response: Response ) => {
 							const status = response.status();
+							unansweredFonts.delete( response.request() );
 							if ( response.request().resourceType() === 'stylesheet' ) {
 								let request: Request | null = response.request();
 								while ( request ) { stylesheets.set( request.url(), response ); request = request.redirectedFrom(); }
@@ -1038,14 +1046,15 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							const status = imageStatuses.get( request );
 							if ( status !== undefined && settledClientError( status ) ) brokenImages.set( request.url(), status );
 						};
-						const imageFailed = ( request: Request ) => { if ( request.resourceType() === 'image' ) { streamingImages.delete( request.url() ); unansweredImages.delete( request.url() ); } };
+						const imageFailed = ( request: Request ) => { unansweredFonts.delete( request ); if ( request.resourceType() === 'image' ) { streamingImages.delete( request.url() ); unansweredImages.delete( request.url() ); } };
 						referencePage.on( 'request', imageRequested );
 						referencePage.on( 'response', imageResponse );
 						referencePage.on( 'requestfinished', imageFinished );
 						referencePage.on( 'requestfailed', imageFailed );
 						const corsBlockedFonts = new Map<string, SourceBrokenFont>();
 						const orbBlockedImages = new Map<string, number>();
-						const stopBlockedResources = await watchBlockedResources( referencePage, corsBlockedFonts, orbBlockedImages );
+						const awaitingFontStatus = new Map<string, string>();
+						const stopBlockedResources = await watchBlockedResources( referencePage, corsBlockedFonts, orbBlockedImages, awaitingFontStatus );
 						stopImageRequests = () => {
 							stopBlockedResources();
 							referencePage!.off( 'request', imageRequested );
@@ -1118,6 +1127,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						const pinnedPoses = new Set<string>();
 						const capturedStills = recordedSourceMotion( page )?.stills ?? [];
 						const unfinished = new Set<string>();
+						let fontDeadline = 0;
 						const observation = await observePage( referencePage, url, viewport, 0, null, referencePolicy, async () => {
 							steps.enter( 'late-content' );
 							const absentBefore = absentText.get( cell );
@@ -1153,6 +1163,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							// Stability bounds its font wait tightly; a face still in
 							// flight for painted text gets longer before it is measured.
 							steps.enter( 'fonts' );
+							fontDeadline = Date.now() + FONT_READY_TIMEOUT_MS;
 							await timedWait( 'fonts', FONT_READY_TIMEOUT_MS, fontsFinishLoading( referencePage! ) );
 							const frameFont = await timedWait( 'frame-fonts', SOURCE_DEADLINES.frameFontMs, frameFontsFinishLoading( referencePage!, SOURCE_DEADLINES.frameFontMs ) );
 							if ( frameFont && referencePage !== page ) throw new Error( `${ SOURCE_PAGE_UNFINISHED }: font ${ frameFont } of an embedded frame` );
@@ -1290,16 +1301,31 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						if ( sourceBrokenImages.length ) entry.readiness.sourceBrokenImages = sourceBrokenImages;
 						steps.enter( 'fonts' );
 						const unloadedFamilies = [ ...new Set( observation.typography?.filter( text => ! text.loaded ).map( text => text.fontFamily ) ) ];
-						const brokenSources = [ ...brokenFonts.values(), ...corsBlockedFonts.values() ];
-						let fontLimits = await referencePage.evaluate( sourceFontLimits, { families: unloadedFamilies, broken: brokenSources, sheets: {} } );
+						const sheets: Record<string, { text: string; base: string }> = {};
+						let unanswered: Set<string>;
+						let awaitingStatus: Set<string>;
+						const readFontLimits = () => {
+							unanswered = new Set( [ ...unansweredFonts ].map( request => request.url() ) );
+							awaitingStatus = new Set( awaitingFontStatus.values() );
+							const broken = [ ...brokenFonts.values(), ...corsBlockedFonts.values() ].filter( font => ! unanswered.has( font.url ) );
+							return referencePage!.evaluate( sourceFontLimits, { families: unloadedFamilies, broken, sheets } );
+						};
+						let fontLimits = await readFontLimits();
 						if ( ( ! fontLimits.settled || fontLimits.unattributed ) && fontLimits.unreadable.length ) {
-							const sheets: Record<string, { text: string; base: string }> = {};
 							for ( const href of fontLimits.unreadable ) {
 								const response = stylesheets.get( href );
 								const text = response?.ok() ? await response.text().catch( () => undefined ) : undefined;
 								if ( text !== undefined ) sheets[ href ] = { text, base: response!.url() };
 							}
-							if ( Object.keys( sheets ).length ) fontLimits = await referencePage.evaluate( sourceFontLimits, { families: unloadedFamilies, broken: brokenSources, sheets } );
+							if ( Object.keys( sheets ).length ) fontLimits = await readFontLimits();
+						}
+						// A renderer sample and its HTTP evidence can cross in transit. Use the
+						// same font deadline, and refresh both until the face and its sources settle.
+						while ( ! fontLimits.settled && Date.now() < fontDeadline && fontLimits.failed.some( face => ! face.broken && ( face.loading || face.urls.some( url => unanswered.has( url ) || awaitingStatus.has( url ) ) ) ) ) {
+							await referencePage.waitForTimeout( Math.min( 50, Math.max( 0, fontDeadline - Date.now() ) ) );
+							const next = await withEvaluateTimeout( readFontLimits(), Math.max( 1, fontDeadline - Date.now() ) ).catch( orElse( undefined ) );
+							if ( ! next ) break;
+							fontLimits = next;
 						}
 						for ( const key of fontLimits.loaded ) loadedFaces.add( key );
 						failedFaces.set( entry, fontLimits.failed );

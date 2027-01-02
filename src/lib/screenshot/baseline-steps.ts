@@ -31,6 +31,7 @@ import { GlyphColorCache, recordGlyphColors } from './glyph-color.js';
 import { markInitialDocument, projectInitialDocument, releaseCopiedInitialMarks } from './initial-document.js';
 import { releasableBreakRuns, releaseLineBreaks } from './line-break-decisions.js';
 import { collectLineBreakRuns, verifyReleasedBreaks, type LineBreakRunFacts, type ReleasedBreakRun } from './line-break-facts.js';
+import { observeLoadControlState, projectLoadControlState } from './load-control-state.js';
 import { projectLoadGeometry, type LoadGeometryMeasurement, type LoadGeometryRules } from './load-geometry.js';
 import type { LoadGeometryRule } from './load-geometry-decisions.js';
 import { loadSourceBaseline } from './load-baseline.js';
@@ -290,6 +291,7 @@ export function baselineSteps(
 		const resource = resourceStore.getReplayableResponse( absolute, 'stylesheet' );
 		return resource ? { css: readFileSync( resource.path, 'utf8' ), url: absolute } : undefined;
 	};
+	let loadControlState: Awaited<ReturnType<typeof observeLoadControlState>>;
 	const serializeDocument = async ( frozen: boolean ): Promise<{ html: string; documentUrl: { url: string; baseUrl: string } }> => {
 		// The live page has been probed. Use it only for capture-owned evidence;
 		// projectInitialDocument keeps the pre-probe content and visibility.
@@ -315,7 +317,18 @@ export function baselineSteps(
 		}
 		const { baseUrl } = documentUrl;
 		const projected = await resourceStore.withProfileStylesheets( page, projectRootClassContracts( releaseLineBreaks( projectInitialDocument( state.initialDocument, learned, linkedStylesheet ), state.releasedBreaks ), state.rootClassWidths, linkedStylesheet ), baseUrl );
-		const inlined = contentFrames ? inlineContentFrames( projected, frameWidths.project( contentFrames ) ) : projected;
+		let responsive = projected;
+		if ( loadControlState ) {
+			const $ = load( projected );
+			const stylesheets = new Map( await Promise.all( $( 'link[rel~="stylesheet"][href]' ).toArray().map( async link => {
+				const href = $( link ).attr( 'href' )!;
+				const url = new URL( href, baseUrl ).href;
+				const css = await resourceStore.readPageStylesheet( page, url );
+				return [ href, css === undefined ? undefined : { css, url } ] as const;
+			} ) ) );
+			responsive = projectLoadControlState( projected, loadControlState, href => stylesheets.get( href ) );
+		}
+		const inlined = contentFrames ? inlineContentFrames( responsive, frameWidths.project( contentFrames ) ) : responsive;
 		const captured = typeof state.initialTitle === 'string' ? withDocumentTitle( inlined, state.initialTitle ) : inlined;
 		const isAuthoredFrame = args.isEmbeddedDocument && ( ( src: string ) => {
 			let url: URL;
@@ -555,6 +568,19 @@ export function baselineSteps(
 					: { contracts: rootClassContracts( await ladder() ?? [] ), inheritedFrom: undefined };
 				state.rootClassWidths = result.contracts;
 				process.stderr.write( `[timing] root-class ${JSON.stringify( { url, durationMs: Date.now() - startedAt, inheritedFrom: result.inheritedFrom } )}\n` );
+			}
+		},
+		{
+			id: 'load-control-state', when: () => isDesktop && plan.captureHtml && Boolean( args.reflowPhoneViewport && args.rootClassLoad && args.sourceContextOptions ) && ! sourceLoad.externalNavigation && ! entry.accessGate,
+			onFailure: 'best-effort', run: async () => {
+				const probe = args.rootClassLoad!;
+				loadControlState = await observeLoadControlState( state.initialDocument, args.reflowPhoneViewport!.width, viewport.width,
+					await probe.stylesheetBoundaries( page ), async width => {
+						try {
+							const fresh = await probe.open( { ...args.sourceContextOptions, viewport: { width, height: viewport.height } }, 'desktop' );
+							return await fresh.content();
+						} finally { await probe.release(); }
+					} );
 			}
 		},
 		{
