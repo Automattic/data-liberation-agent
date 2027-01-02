@@ -562,6 +562,48 @@ describe( 'device component reconciliation', () => {
 		} );
 	} );
 
+	describe( 'a card that shows its author above the title and stores him below it', () => {
+		const title = '<a href="/bread/"><h2>Fresh bread</h2></a>', author = '<div class="author"><span>Anna</span></div>', text = 'Out of the oven at seven';
+		const reset = 'div{margin:0;padding:0}p{margin:0;padding:0}', turned = '.turned{display:flex;flex-direction:column-reverse}';
+		const merge = ( css: string, tag = 'p' ) => reconcileDeviceDocuments( {
+			desktop: document( `<div id="card"><div class="turned"><div id="words" class="words">${ title }<div class="text">${ text }</div></div>${ author }</div></div>` ),
+			tablet: document( `<div id="card">${ author }<div id="words" class="narrow">${ title }<div><${ tag } class="excerpt">${ text }</${ tag }></div></div></div>` ),
+		}, selection, () => css ).body;
+		const copies = ( body: string ) => [ 'h2', '.author', `#card *:contains("${ text }")` ].map( found => cheerio.load( body )( found ).filter( ( _i, node ) => ! cheerio.load( node )( node ).children( 'div,p' ).length ).length );
+
+		it( 'is stored once, in the order both devices show', () => {
+			const body = merge( reset + turned ), $ = cheerio.load( body );
+			expect( copies( body ) ).toEqual( [ 1, 1, 1 ] );
+			expect( $( '#card' ).text() ).toMatch( /^Anna.*Fresh bread.*Out of the oven/s );
+			// The desktop still lays its children out from the bottom, title first.
+			const order = ( device: string, found: string ) => /order:(\d+)/.exec( shownOn( body, device )( found ).attr( 'style' ) ?? '' )?.[ 1 ];
+			expect( [ order( 'desktop', '.words' ), order( 'desktop', '.author' ) ] ).toEqual( [ '0', '1' ] );
+			expect( [ order( 'tablet', '.narrow' ), order( 'tablet', '.author' ) ] ).toEqual( [ undefined, undefined ] );
+		} );
+
+		it.each( [
+			[ 'shows them in the stored order', reset ],
+			[ 'already orders them', `${ reset }${ turned }.author{order:-1}` ],
+		] )( 'is stored per device when the desktop %s', ( _case, css ) => {
+			expect( copies( merge( css ) )[ 0 ] ).toBe( 2 );
+		} );
+
+		it.each( [
+			[ 'nothing when every tag has the same reset', reset, undefined ],
+			[ 'the margins of a paragraph when no rule sets any', '', 'margin-top:1em;margin-bottom:1em' ],
+			[ 'the rule only paragraphs have', 'p{margin:3px}', 'margin:3px' ],
+		] )( 'gives the text a phone writes in a paragraph %s', ( _case, css, style ) => {
+			const body = merge( css + turned );
+			expect( copies( body ) ).toEqual( [ 1, 1, 1 ] );
+			expect( shownOn( body, 'tablet' )( '.excerpt' ).attr( 'style' ) ).toBe( style );
+			expect( shownOn( body, 'desktop' )( '.text' ).attr( 'style' ) ).toBeUndefined();
+		} );
+
+		it( 'keeps the text per device when a width decides its margin', () => {
+			expect( copies( merge( `@media (min-width:900px){.excerpt{margin:9px}}${ turned }` ) )[ 2 ] ).toBe( 2 );
+		} );
+	} );
+
 	describe( 'a component a phone shows at another place among its siblings', () => {
 		const photo = '<div id="photo"><div id="frame"><img alt="Oven" src="https://cdn.test/oven.png"></div></div>';
 		const text = '<div id="text"><h2 id="title">Visit the bakery</h2><p id="hours">Open from seven until noon</p></div>';
