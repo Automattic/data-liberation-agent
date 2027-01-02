@@ -139,7 +139,7 @@ export function assembleDeviceDocuments( documents: Record<string, string>, sele
 	const sheets: Array<{ identity?: string; keys: string[]; copy: ReturnType<typeof $>; css?: string; rootClasses: string[]; rootProjection?: string }> = [];
 	for ( const key of selection.documents ) {
 		if ( documents[ key ] === undefined ) continue;
-		const source = readDocument( reconciliation.cleanedDocuments[ key ] );
+		const source = readDocument( documents[ key ] );
 		// This is a page-level runtime dependency, not a selected-device flag.
 		// Keep it when any captured document declares an emoji runtime; the
 		// adapter that restored the emoji owns the declared value.

@@ -3,6 +3,7 @@ import type { Element } from 'domhandler';
 import { devices } from 'playwright';
 import { describe, expect } from 'vitest';
 import { it } from '../../test/browser.js';
+import { capture as wixCapture } from '../adapters/wix/capture.js';
 import { safeCapturedPageHtml } from './captured-page-html.js';
 import { cascadedValue, deviceStyles, restoredCascade } from './device-cascade.js';
 import { deviceSources, mergeDeviceCopies } from './device-copy-merge.js';
@@ -103,31 +104,34 @@ describe( 'device component reconciliation', () => {
 	} );
 
 	it.each( [
-		[ 'school year', '2026-2027', '', false, false ],
-		[ 'date', '12-7-2023', '', false, false ],
-		[ 'price', '19.99', '', false, false ],
-		[ 'phone-only real number', '202-555-0100', '', false, true ],
-		[ 'number linked on both', '202-555-0100', '', true, true ],
-		[ 'date linked on both', '12-7-2023', '', true, true ],
-		[ 'link with author attributes', '2026-2027', ' class="call"', false, true ],
-	] as const )( 'exports a %s with its original words', ( _name, words, attributes, desktopLink, phoneLink ) => {
-		const href = `tel:${ words }`;
-		const link = `<a href="${ href }"${ attributes }>${ words }</a>`;
-		const page = ( text: string ) => document( `<p id="details">Before <span>${ text }</span> after</p>` );
-		const { body, reconciled } = reconcileDeviceDocuments( { desktop: page( desktopLink ? link : words ), phone: page( link ) }, { ...selection, documents: [ 'desktop', 'phone' ] }, () => '' );
+		[ 'school year', '2026-2027', '2026-2027', true, false, false ],
+		[ 'date', '12-7-2023', '12-7-2023', true, false, false ],
+		[ 'price', '$19.99', '19.99', true, false, false ],
+		[ 'company register number', '123456789', '123456789', true, false, false ],
+		[ 'real number detected on phone only', '202-555-0100', '202-555-0100', true, false, true ],
+		[ 'international number', '+1 202-555-0100', '+12025550100', true, false, true ],
+		[ 'owner number on both', '202-555-0100', '202-555-0100', false, true, true ],
+		[ 'owner date on both', '12-7-2023', '12-7-2023', false, true, true ],
+		[ 'owner year on phone only', '2026-2027', '2026-2027', false, false, true ],
+	] as const )( 'merges a Wix %s without changing its words', ( _name, words, dial, detected, desktopLink, keep ) => {
+		const href = `tel:${ dial }`;
+		const link = `<a${ detected ? ' data-auto-recognition="true"' : '' } href="${ href }" class="wixui-rich-text__text">${ words }</a>`;
+		const page = ( text: string ) => document( `<p id="details">Before <span class="wixui-rich-text__text">${ text }</span> after</p>` );
+		const phone = wixCapture.normalizeExportDocument!( page( link ) );
+		if ( keep ) expect( phone ).toBe( page( link ) );
+		const { body, reconciled } = reconcileDeviceDocuments( { desktop: page( desktopLink ? link : words ), phone }, { ...selection, documents: [ 'desktop', 'phone' ] }, () => '' );
 		expect( reconciled.has( 'phone' ) ).toBe( true );
-		for ( const [ key, linked ] of [ [ 'desktop', desktopLink ], [ 'phone', phoneLink ] ] as const ) {
-			const $ = cheerio.load( body );
-			$( `[data-blocks-engine-capture-device-hide~="${ key }"],[data-blocks-engine-capture-device-only]:not([data-blocks-engine-capture-device-only="${ key }"])` ).remove();
-			expect( $( 'p[id^="details"]' ).text() ).toBe( `Before ${ words } after` );
-			expect( $( 'p[id^="details"] a' ).attr( 'href' ) ).toBe( linked ? href : undefined );
-		}
+		const $ = cheerio.load( body );
+		expect( $( '[data-blocks-engine-capture-device-only],[data-blocks-engine-capture-device-hide]' ) ).toHaveLength( 0 );
+		expect( $( 'p[id^="details"]' ) ).toHaveLength( 1 );
+		expect( $( '#details' ).text() ).toBe( `Before ${ words } after` );
+		expect( $( '#details a' ).attr( 'href' ) ).toBe( keep ? href : undefined );
 	} );
 
 	it( 'unwraps a detector link even when the phone document ships separately', () => {
 		const page = ( text: string, frame = '' ) => `<head><meta name="viewport" content="width=device-width"></head><body><p id="term">Term ${ text } begins soon</p>${ frame }</body>`;
 		const desktop = page( '2026-2027' );
-		const mobile = page( '<a href="tel:2026-2027"><strong>2026-2027</strong></a>', '<iframe data-blocks-engine-capture-embedded-document src="/frame.html"></iframe>' );
+		const mobile = wixCapture.normalizeExportDocument!( page( '<a data-auto-recognition="true" href="tel:2026-2027" class="wixui-rich-text__text"><strong>2026-2027</strong></a>', '<iframe data-blocks-engine-capture-embedded-document src="/frame.html"></iframe>' ) );
 		const { html, evidence } = assembleDeviceDocuments( { desktop, mobile }, { ...selection, documents: [ 'desktop', 'mobile' ], rules: [] } );
 		expect( evidence?.devices.mobile.outcome ).toBe( 'dual-structural' );
 		const $ = cheerio.load( html );

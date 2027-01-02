@@ -119,6 +119,8 @@ export interface LiberationHooks {
    * page's raw `document`, and must take the names the document gets.
    */
   canonicalizeHtml?(html: string, document?: string): string;
+  /** Normalize a frozen route document before responsive assembly compares it with other devices. */
+  normalizeExportDocument?(html: string): string;
   /** Resolve derived runtime media from the member's memoized light render.
    * Undefined declines the member; capture verification remains unchanged. */
   rewriteDerivedMedia?(input: {

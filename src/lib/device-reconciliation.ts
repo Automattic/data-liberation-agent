@@ -1,6 +1,6 @@
 import * as cheerio from 'cheerio';
 import { ownDocument, readDocument, releaseDocument } from './parsed-documents.js';
-import { shareContactLinks, withoutDetectedPhoneLinks } from './shared-contact-links.js';
+import { shareContactLinks } from './shared-contact-links.js';
 import type { Element } from 'domhandler';
 import { indexElements } from './element-index.js';
 import { mergeViewportEntranceStates, VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
@@ -188,15 +188,14 @@ function shareAnchorMarkers( documents: Record<string, string>, selection: Devic
 /** Every pairing starts from the unmodified default, never from another
  * device's union. Absence in one pair must not erase another device's nodes.
  */
-export function reconcileDeviceDocuments( documents: Record<string, string>, selection: DeviceDocumentSelection, readLinkedStylesheet?: LinkedStylesheetReader, boxes?: DeviceBoxes ) {
+export function reconcileDeviceDocuments( documents: Record<string, string>, selection: DeviceDocumentSelection, readLinkedStylesheet?: LinkedStylesheetReader, boxes?: DeviceBoxes ): ReturnType< typeof reconcileDevices > {
 	// A device whose copies name ids a linked stylesheet selects ships its own
 	// document, unless merging the copies leaves none of those ids renamed.
 	const separate = new Map<string, string>();
-	const cleanedDocuments = withoutDetectedPhoneLinks( documents );
 	for ( ;; ) {
 		const known = separate.size;
-		const result = reconcileDevices( cleanedDocuments, selection, readLinkedStylesheet, separate, boxes );
-		if ( separate.size === known ) return { ...result, cleanedDocuments };
+		const result = reconcileDevices( documents, selection, readLinkedStylesheet, separate, boxes );
+		if ( separate.size === known ) return result;
 	}
 }
 

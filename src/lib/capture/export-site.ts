@@ -54,6 +54,7 @@ async function writeWebsite( config: CompletionConfig, source: EntrySource, plan
 		linkImages: plan.imageViews?.linkImages.bind( plan.imageViews ),
 		routeScope: source.routeScope,
 		resolveDocumentSelection: adapter.liberation?.documentSelection,
+		normalizeExportDocument: adapter.liberation?.normalizeExportDocument,
 		...( screenshotResult.deviceMode ? { deviceMode: screenshotResult.deviceMode.mode } : {} ),
 		title: plan.title,
 		summary: outcome.summary,

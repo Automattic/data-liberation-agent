@@ -101,6 +101,7 @@ export interface ExportCaptureOptions {
 	/** Adapter-declared non-content attributes for route alias proofs only. */
 	nonContentAttributes?: readonly string[];
 	resolveDocumentSelection?: ( documents: Readonly<Record<string, string>> ) => DocumentSelection | undefined;
+	normalizeExportDocument?: ( html: string ) => string;
 	input?: HttpExportInput;
 	embeddedDocuments?: boolean;
 	/** Site-authored frame documents acquired before synchronous export. */
@@ -134,7 +135,7 @@ export interface ExportCaptureOptions {
 }
 
 /** Options a route collection reads; all plain data except the adapter's document selection. */
-export type RouteCollectionOptions = Pick< ExportCaptureOptions, 'outputDir' | 'sourceUrl' | 'routeScope' | 'failures' | 'structuredContent' | 'deviceMode' | 'resolveDocumentSelection' | 'limits' >;
+export type RouteCollectionOptions = Pick< ExportCaptureOptions, 'outputDir' | 'sourceUrl' | 'routeScope' | 'failures' | 'structuredContent' | 'deviceMode' | 'resolveDocumentSelection' | 'normalizeExportDocument' | 'limits' >;
 
 /**
  * The manifest and shared context a browser capture's routes are collected
@@ -145,7 +146,7 @@ export function browserRouteCollectionContext( options: RouteCollectionOptions )
 	const { entries } = JSON.parse( readFileSync( join( outputDir, 'screenshots', 'manifest.json' ), 'utf8' ) ) as ScreenshotManifest;
 	return { entries, context: {
 		sourceUrl: options.sourceUrl, routeScope: options.routeScope, failures: options.failures, structuredEntries: options.structuredContent?.entries,
-		deviceMode: options.deviceMode, resolveDocumentSelection: options.resolveDocumentSelection, outputDir, embedded: undefined, embeddedSources: new Set(), hasHttpInput: false,
+		deviceMode: options.deviceMode, resolveDocumentSelection: options.resolveDocumentSelection, normalizeExportDocument: options.normalizeExportDocument, outputDir, embedded: undefined, embeddedSources: new Set(), hasHttpInput: false,
 		siteSwitchWidth: fallbackResponsiveSwitchWidth( outputDir ), phoneSwitchWidth: fallbackResponsiveSwitchWidth( outputDir, COARSE_SWEEP_WIDTHS[ 2 ] ),
 		resourceManifest: capturedResources( outputDir ), routeFailureReasons: groupFailureReasonsByUrl( options.failures ),
 		maxFileBytes: options.limits?.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES, canonicalHost: captureCanonicalHost( entries, options.sourceUrl, outputDir ), documentReferences: capturedDocumentReferences( entries, outputDir ),
@@ -429,7 +430,7 @@ function buildExportCapture(
 			if ( omittedKeys.has( scopedRouteKey( url, options.routeScope ) ) ) delete capture.entries[ url ];
 		}
 	}
-	const { capturedEntries, interactionPages, scrollStatesPages, excludedRoutes, redirectAliases, switchWidths, deviceSelections, widthSelections, fluidReports, responsiveBodyClassProjections, collapsedBodyClassProjections, diagnostics: capturedRouteDiagnostics } = collectCapturedRoutes( { entries: capture.entries, sourceUrl: options.sourceUrl, routeScope: options.routeScope, failures: options.failures, structuredEntries: options.structuredContent?.entries, deviceMode: options.deviceMode, input: options.input, resolveDocumentSelection: options.resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput: Boolean( httpInput ), siteSwitchWidth, phoneSwitchWidth, stagedHtmlDir, resourceManifest, routeFailureReasons, maxFileBytes, budget, exclusions, precollected: options.precollectedRoutes, collectionCacheDir, embeddedDocumentLookup, exportTimeBudget: options.exportTimeBudget } );
+	const { capturedEntries, interactionPages, scrollStatesPages, excludedRoutes, redirectAliases, switchWidths, deviceSelections, widthSelections, fluidReports, responsiveBodyClassProjections, collapsedBodyClassProjections, diagnostics: capturedRouteDiagnostics } = collectCapturedRoutes( { entries: capture.entries, sourceUrl: options.sourceUrl, routeScope: options.routeScope, failures: options.failures, structuredEntries: options.structuredContent?.entries, deviceMode: options.deviceMode, input: options.input, resolveDocumentSelection: options.resolveDocumentSelection, normalizeExportDocument: options.normalizeExportDocument, outputDir, embedded, embeddedSources, hasHttpInput: Boolean( httpInput ), siteSwitchWidth, phoneSwitchWidth, stagedHtmlDir, resourceManifest, routeFailureReasons, maxFileBytes, budget, exclusions, precollected: options.precollectedRoutes, collectionCacheDir, embeddedDocumentLookup, exportTimeBudget: options.exportTimeBudget } );
 	options.exportTimeBudget?.seal( Object.keys( capture.entries ).length );
 	const leftOut = capturedRouteDiagnostics.filter( row => options.exportTimeBudget?.finding( row.url ) );
 	const omitted = new Set( leftOut.map( row => scopedRouteKey( row.url, options.routeScope ) ) );

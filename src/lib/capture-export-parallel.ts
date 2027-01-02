@@ -48,8 +48,9 @@ export function routeWorkerScript( moduleUrl: string, runningFile: string ): { u
 export async function precollectCapturedRoutes( options: ExportCaptureOptions ): Promise< PrecollectedRoutes | undefined > {
 	// HTTP input and embedded documents carry state the worker does not rebuild.
 	if ( options.input || options.embeddedDocuments || options.embeddedDocumentAssets ) return undefined;
-	const selection = findAdapter( options.platform )?.liberation?.documentSelection;
-	if ( options.resolveDocumentSelection && options.resolveDocumentSelection !== selection ) return undefined;
+	const hooks = findAdapter( options.platform )?.liberation;
+	if ( options.resolveDocumentSelection && options.resolveDocumentSelection !== hooks?.documentSelection ) return undefined;
+	if ( options.normalizeExportDocument && options.normalizeExportDocument !== hooks?.normalizeExportDocument ) return undefined;
 	const manifestPath = join( options.outputDir, 'screenshots', 'manifest.json' );
 	if ( ! existsSync( manifestPath ) ) return undefined;
 	const entries = Object.entries( ( JSON.parse( readFileSync( manifestPath, 'utf8' ) ) as ScreenshotManifest ).entries );
@@ -69,7 +70,7 @@ export async function precollectCapturedRoutes( options: ExportCaptureOptions ):
 	const routes = new Map< string, CollectedRoute | FailedRouteCollection >();
 	const startedAt = Date.now();
 	const { structuredContent, routeScope, failures, deviceMode, limits, outputDir, sourceUrl } = options;
-	const workerData = { options: { structuredContent, routeScope, failures, deviceMode, limits, outputDir, sourceUrl }, platform: options.platform, dir };
+	const workerData = { options: { structuredContent, routeScope, failures, deviceMode, limits, outputDir, sourceUrl }, platform: options.platform, dir, normalize: Boolean( options.normalizeExportDocument ) };
 	try {
 		structuredClone( workerData );
 	} catch {

@@ -7,8 +7,9 @@ import { browserRouteCollectionContext, type RouteCollectionOptions } from './ca
 import { withParsedDocuments } from './parsed-documents.js';
 
 /** Collects the routes it is sent; see capture-export-parallel.ts. */
-const { options, platform, dir } = workerData as { options: Omit<RouteCollectionOptions, 'resolveDocumentSelection'>; platform: string; dir: string };
-const { entries, context } = browserRouteCollectionContext( { ...options, resolveDocumentSelection: findAdapter( platform )?.liberation?.documentSelection } );
+const { options, platform, dir, normalize } = workerData as { options: Omit<RouteCollectionOptions, 'resolveDocumentSelection' | 'normalizeExportDocument'>; platform: string; dir: string; normalize: boolean };
+const hooks = findAdapter( platform )?.liberation;
+const { entries, context } = browserRouteCollectionContext( { ...options, resolveDocumentSelection: hooks?.documentSelection, normalizeExportDocument: normalize ? hooks?.normalizeExportDocument : undefined } );
 parentPort!.on( 'message', ( { url, ordinal }: { url: string; ordinal: number } ) => {
 	const startedAt = Date.now();
 	const route = withParsedDocuments( () => tryCollectCapturedRoute( url, entries[ url ], context, html => {
