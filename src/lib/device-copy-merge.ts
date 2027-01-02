@@ -176,15 +176,22 @@ function unitsOf( root: AnyNode, children = ( node: AnyNode ) => contentNodes( c
  * their content, where the device has another (cards a desktop stacks in
  * columns and a phone lists row by row).
  */
-function siblingOrder( mine: readonly Unit[], component: Element, { $, styles }: DeviceSource, boxes = plain ): Map< Element, Element[] > {
+function siblingOrder( mine: readonly Unit[], component: Element, { $, styles }: DeviceSource, boxes = plain, samePicture: ( mine: AnyNode, theirs: AnyNode ) => boolean = () => false ): Map< Element, Element[] > {
 	const ranks = new Map< AnyNode, number >(), orders = new Map< Element, Element[] >();
 	const once = ( units: readonly Unit[] ) => {
 		const nodes = new Map< string, AnyNode | undefined >();
 		for ( const { key, node } of units ) nodes.set( key, nodes.has( key ) ? undefined : node );
 		return nodes;
 	};
-	const own = once( mine ), theirs = once( unitsOf( component, undefined, boxes ) );
+	const units = unitsOf( component, undefined, boxes ), own = once( mine ), theirs = once( units );
 	mine.forEach( ( { key }, index ) => { if ( own.get( key ) && theirs.get( key ) ) ranks.set( theirs.get( key )!, index ); } );
+	// A device can load a picture in a file of its own.
+	const pictures = units.filter( ( { key } ) => ! own.has( key ) );
+	mine.forEach( ( unit, index ) => {
+		if ( theirs.has( unit.key ) ) return;
+		const found = pictures.filter( other => other.within === unit.within && samePicture( unit.node, other.node ) );
+		if ( found.length === 1 && ! ranks.has( found[ 0 ]!.node ) ) ranks.set( found[ 0 ]!.node, index );
+	} );
 	type Span = { first: number; last: number };
 	const visit = ( node: AnyNode ): Span | undefined => {
 		const rank = ranks.get( node );
@@ -335,17 +342,17 @@ class ComponentUnion {
 
 	/** Adds one device's rendering of the component. */
 	add( key: string, component: Element, source: DeviceSource ): void {
-		for ( const [ container, children ] of siblingOrder( unitsOf( this.root, undefined, this.boxes ), component, source, this.boxes ) ) {
+		for ( const [ container, children ] of siblingOrder( unitsOf( this.root, undefined, this.boxes ), component, source, this.boxes, ( a, b ) => this.samePicture( a, b, key ) ) ) {
 			this.sequences.set( container, children );
 			contentNodes( childNodes( container ) ).forEach( ( child, index ) => this.order.set( child as Element, index ) );
 		}
 		const theirs = unitsOf( component, node => this.children( node ), this.boxes );
-		this.takeOrder( theirs );
+		this.takeOrder( theirs, key );
 		const mine = unitsOf( this.root, undefined, this.boxes );
 		const spans = new Map< AnyNode, [ number, number ] >();
 		// Equal text can stand twice (a page's title and the link to it).
 		const alike = surroundings( this.root, component );
-		align( mine, theirs, ( a, b ) => a.key === b.key || ( a.within === b.within && ( this.picture( a.node, b.node ) || this.ownFiles( a.node, b.node, key ) || this.recompressed( a.node, b.node ) ) ) ? 1 + a.key.length / 1000 + alike( a.node, b.node ) / 2 : 0 ).forEach( ( [ i, j ], index ) => {
+		align( mine, theirs, ( a, b ) => a.key === b.key || ( a.within === b.within && this.samePicture( a.node, b.node, key ) ) ? 1 + a.key.length / 1000 + alike( a.node, b.node ) / 2 : 0 ).forEach( ( [ i, j ], index ) => {
 			for ( const node of [ mine[ i ]!.node, theirs[ j ]!.node ] ) for ( let current: AnyNode | null = node; current; current = current.parent ) {
 				const span = spans.get( current );
 				if ( span ) span[ 1 ] = index; else spans.set( current, [ index, index ] );
@@ -365,9 +372,9 @@ class ComponentUnion {
 	 * a phone stores him first). The devices already in the tree keep what they
 	 * show with CSS `order`.
 	 */
-	private takeOrder( theirs: readonly Unit[] ): void {
+	private takeOrder( theirs: readonly Unit[], key: string ): void {
 		const inTree = new Map( [ ...this.own ].flatMap( ( [ node, devices ] ) => devices.has( this.defaultKey ) ? [ [ devices.get( this.defaultKey )!, node ] as const ] : [] ) );
-		const ordered = siblingOrder( theirs, this.own.get( this.root )!.get( this.defaultKey )!, this.sources( this.defaultKey )!, this.boxes );
+		const ordered = siblingOrder( theirs, this.own.get( this.root )!.get( this.defaultKey )!, this.sources( this.defaultKey )!, this.boxes, ( a, b ) => inTree.has( b as Element ) && this.samePicture( inTree.get( b as Element )!, a, key ) );
 		for ( const [ container, children ] of ordered ) {
 			const node = inTree.get( container ), sequence = children.map( child => inTree.get( child ) );
 			if ( ! node ) continue;
@@ -403,6 +410,11 @@ class ComponentUnion {
 	private picture( mine: AnyNode, theirs: AnyNode ): string[] | undefined {
 		const own = isElementNode( mine ) ? this.own.get( mine )?.get( this.defaultKey ) : undefined;
 		return own && isElementNode( theirs ) && own.attribs.src !== theirs.attribs.src ? sharedPicture( own, theirs ) : undefined;
+	}
+
+	/** Whether an image of the tree and one of a device show the same picture, from whatever files. */
+	private samePicture( mine: AnyNode, theirs: AnyNode, key: string ): boolean {
+		return !! ( this.picture( mine, theirs ) || this.ownFiles( mine, theirs, key ) || this.recompressed( mine, theirs ) );
 	}
 
 	/** Whether the default's file of an image of the tree serves a device too. */

@@ -688,6 +688,21 @@ describe( 'device component reconciliation', () => {
 		// The phone still loads the file its own document loads.
 		expect( $( 'source' ).toArray().map( node => node.attribs.srcset ) ).toEqual( [ rendition( phone ) ] );
 	} );
+	it( 'stores a picture column once when a phone puts it last and a tablet loads a file of its own', () => {
+		const picture = ( quality: string ) => `<div id="picture"><img id="photo" alt="Cake" src="${ rendition( `fit/w_1920,h_1920,al_c,q_${ quality }` ) }" style="width:100%;height:100%;object-fit:cover"></div>`, words = '<div id="words"><h2>Fresh cake</h2></div>';
+		const pages = { desktop: [ picture( '85' ), words ], tablet: [ picture( '90' ), words ], phone: [ words, picture( '85' ) ] };
+		const documents = Object.fromEntries( Object.entries( pages ).map( ( [ device, columns ] ) => [ device, document( `<section id="row"><div id="columns" class="columns">${ columns.join( '' ) }</div></section>` ) ] ) );
+		const css = `p{margin:0}.columns{display:flex}`;
+		const { body, reconciled } = reconcileDeviceDocuments( documents, { ...selection, documents: [ 'desktop', 'tablet', 'phone' ] }, () => css );
+		expect( [ ...reconciled ] ).toEqual( [ 'tablet', 'phone' ] );
+		expect( cheerio.load( body )( 'img' ) ).toHaveLength( 1 );
+		for ( const device of [ 'desktop', 'tablet', 'phone' ] ) {
+			const $ = shownOn( body, device ), place = ( id: string, index: number ) => Number( /order:(\d+)/.exec( $( `#${ id }` ).attr( 'style' ) ?? '' )?.[ 1 ] ?? index );
+			const stored = $( '#columns' ).children().toArray().map( ( node, index ) => [ node.attribs.id!, place( node.attribs.id!, index ) ] as const );
+			expect( stored.sort( ( left, right ) => left[ 1 ] - right[ 1 ] ).map( ( [ id ] ) => id ) ).toEqual( device === 'phone' ? [ 'words', 'picture' ] : [ 'picture', 'words' ] );
+		}
+	} );
+
 
 	it.each( [
 		[ 'once when the phone stacks the two columns', {}, 1 ],
