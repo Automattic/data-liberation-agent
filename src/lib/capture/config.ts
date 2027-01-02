@@ -34,6 +34,7 @@ export interface CaptureTimeBudget extends CaptureTimeBudgetWindow {
 /** Fetching the entry document, detecting its platform and scoping its routes. */
 export interface EntrySourceConfig {
 	url: string;
+	staticFiles?: boolean;
 	acquisition: 'browser' | 'http';
 	/** The caller asked for template clusters explicitly. */
 	templateClustersRequested?: boolean;
@@ -188,13 +189,13 @@ export async function captureRunConfig( options: CaptureOptions ): Promise< Capt
 		onProgress: options.onProgress,
 		http: { outputDir, http: options.http, maxFileBytes: options.maxFileBytes, maxTotalBytes: options.maxTotalBytes, maxFiles: options.maxFiles },
 		media: { outputDir, timeBudget },
-		entry: { url: options.url, acquisition, templateClustersRequested: options.templateClusters },
+		entry: { url: options.url, staticFiles: options.staticFiles, acquisition, templateClustersRequested: options.templateClusters },
 		routes: {
 			outputDir, acquisition, resume: options.resume === true, routeSelection: options.routeSelection, templateClusters, routeLimit,
 			wholeInventory: options.routeLimit === 'all' || routeLimit === 'templates' || templateClusters, timeBudgetMs,
 			projectAdmission: Boolean( timeBudget?.projectAdmission && ! options.checkpoint ), referenceSample, deferReference,
 			provenance: {
-				acquisition, producerPackage: options.producerPackage, routeLimit: options.routeLimit,
+				acquisition, staticFiles: options.staticFiles, producerPackage: options.producerPackage, routeLimit: options.routeLimit,
 				routeReserveMs: options.routeReserveMs, routeDeadlineMs: options.routeDeadlineMs, deviceMode: options.deviceMode,
 				learnFluid: options.learnFluid, captureImages: options.captureImages, resume: options.resume, linkedPages: options.linkedPages,
 				http: options.http, maxFileBytes: options.maxFileBytes, maxTotalBytes: options.maxTotalBytes, maxFiles: options.maxFiles,

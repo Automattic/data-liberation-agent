@@ -390,7 +390,7 @@ export async function inspectSourceDocument(requestedUrl: string, acquire: (url:
  * within what remains of the same budget, and `loadIncomplete` reports a
  * delivered document whose subresources were still pending when it ran out.
  */
-type SourceNavigationOptions = {timeoutMs?: number; publicUrlsOnly?: boolean; routeScope?: SiteRouteScope; /** Cap on the best-effort `load` wait after the document is parsed. */ loadWaitMs?: number};
+type SourceNavigationOptions = {timeoutMs?: number; publicUrlsOnly?: boolean; routeScope?: SiteRouteScope; /** Cap on the best-effort `load` wait after the document is parsed. */ loadWaitMs?: number; /** An advisory light render must not reload to recover a lost subresource. */ singleAttempt?: boolean};
 type SourceNavigationResult = {response: Response | null; loadIncomplete?: true; subresourceLoss?: true; navigationUrl?: string; redirectedTo?: string; boundary?: BoundaryObservation; /** Same-route query the delivered document's script navigated to, replayed as its reload. */ scriptNavigationUrl?: string; /** Same-site address a content-less delivered document's script sent the route to; `redirectedTo` holds where that chain ended. */ scriptRedirectUrl?: string; mobileRedirects?: MobileRedirect[]};
 
 /**
@@ -432,7 +432,7 @@ export async function navigateSourceDocument(page: Page, requestedUrl: string, o
 		// A reset/429/503 can finish the browser's load event without delivering
 		// the resource. Replay the document, not individual scripts/styles, so
 		// native streaming and execution order survive. Admission honors backoff.
-		if (attempt >= 4 || now() >= deadline) return {...result, subresourceLoss: true};
+		if (options.singleAttempt || attempt >= 4 || now() >= deadline) return {...result, subresourceLoss: true};
 	}
 }
 

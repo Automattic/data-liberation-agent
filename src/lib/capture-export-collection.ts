@@ -1081,13 +1081,14 @@ export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl:
 	return { mediaFamilies, failedMedia, mixedSrcsetReferences, interactionMediaFamilies, interactionMediaReferences, probeReferences, retainedMediaFamilies, imageAssets, referencedImageAssets, imageByUrl, diagnostics: routeCaptureDiagnostics };
 }
 
-export function collectRouteLinks( { retainedEntries, routePathOf, structuredContent, sourceUrl, routeScope, canonicalRouteAliases, mediaReplacements, resourceReplacements, downloadedMedia = [], stylesheetServedPaths, entries, routeCaptureDiagnostics, outputDir, discoveryDiagnostics, unresolvedDependencies, preCaptureAliases = [] }: {
+export function collectRouteLinks( { retainedEntries, routePathOf, structuredContent, sourceUrl, routeScope, canonicalRouteAliases, mediaReplacements, resourceReplacements, downloadedMedia = [], stylesheetServedPaths, entries, routeCaptureDiagnostics, outputDir, discoveryDiagnostics, unresolvedDependencies, preCaptureAliases = [], staticFiles = false }: {
  retainedEntries: CaptureEntry[]; routePathOf: ( url: string ) => string; structuredContent?: { source: StructuredContentSource; entries: StructuredContentEntry[] }; sourceUrl: string; routeScope?: SiteRouteScope; canonicalRouteAliases: ReadonlyMap<string, string>;
  mediaReplacements: ReadonlyMap<string, string>; resourceReplacements: ReadonlyMap<string, string>;
  /** Source URLs the capture downloaded as media, whether or not export shipped them. */
  downloadedMedia?: readonly string[]; stylesheetServedPaths: readonly string[]; entries: ScreenshotManifest['entries']; routeCaptureDiagnostics: readonly RouteDiagnostic[];
  outputDir: string; discoveryDiagnostics?: Array<{ code: DiagnosticCode; url: string; reason: string }>; unresolvedDependencies: ReadonlyArray<{ url: string }>;
 	preCaptureAliases?: ReadonlyArray<{ url: string; canonicalUrl: string }>;
+	staticFiles?: boolean;
 } ): RouteLinks {
 	const routes: Array< { url: string; path: string; accessGate?: AccessGateEvidence } > = [];
 	const portableRouteLinks = new Map< string, string >();
@@ -1116,7 +1117,7 @@ export function collectRouteLinks( { retainedEntries, routePathOf, structuredCon
 		portableRouteLinks.set( aliasKey, `/${ routePath }` );
 	}
 	const leftOut = new Set( routeCaptureDiagnostics.filter( isExportTimeOmission ).map( row => scopedRouteKey( row.url, routeScope ) ) );
-	for ( const { url, canonicalUrl } of retainedEntries ) {
+	for ( const { url, canonicalUrl } of staticFiles ? [] : retainedEntries ) {
 		if ( ! canonicalUrl || leftOut.has( scopedRouteKey( canonicalUrl, routeScope ) ) ) continue;
 		const canonicalKey = documentRequestUrl( canonicalUrl );
 		if ( portableRouteLinks.has( canonicalKey ) ) continue;

@@ -118,6 +118,8 @@ export interface SiteProbeConfig {
 
 /** Source-page hooks: adapter behaviour run on every source page the capture opens. */
 export interface SourcePageConfig {
+	/** Static query variants require light rendered-content proof, not rel=canonical. */
+	preserveQueryRoutes?: boolean;
 	/** Adapter-declared selectors removed from each page before capture (seam 1). */
 	removeSelectors?: string[];
 	initScript?: (page: import('playwright').Page) => Promise<void>;

@@ -73,7 +73,7 @@ export function screenshotPhaseConfig( opts: ScreenshotOpts ): ScreenshotPhaseCo
 		},
 		page: {
 			removeSelectors: opts.removeSelectors, initScript: opts.initScript, clientErrorShellSelectors: opts.clientErrorShellSelectors,
-			cleanupPolicy: opts.cleanupPolicy, prepareCapture: opts.prepareCapture, resolveClientRedirect: opts.resolveClientRedirect,
+			cleanupPolicy: opts.cleanupPolicy, prepareCapture: opts.prepareCapture, resolveClientRedirect: opts.resolveClientRedirect, preserveQueryRoutes: opts.preserveQueryRoutes,
 			telemetryRequest: opts.telemetryRequest, canonicalizeHtml: opts.canonicalizeHtml, probeExclusions: opts.probeExclusions,
 			collectResponsiveImages: opts.collectResponsiveImages, beforeFluid: opts.beforeFluid, beforeSerialize: opts.beforeSerialize, 
 			contentFrameSelectors: opts.contentFrameSelectors, isEmbeddedDocument: opts.isEmbeddedDocument,

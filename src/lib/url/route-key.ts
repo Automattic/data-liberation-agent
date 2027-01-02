@@ -23,6 +23,13 @@ export function documentRequestUrl( url: string ): string {
 	return parsed.href;
 }
 
+/** Query-free address to test as a static-file alias target. */
+export function staticFileRequestUrl( url: string ): string {
+	const parsed = new URL( documentRequestUrl( url ) );
+	parsed.search = '';
+	return parsed.href;
+}
+
 /**
  * Comparison key for a query: parameters ordered by name, each kept as written.
  * Repeated parameters keep their order, which a server can read as a list.
