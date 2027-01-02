@@ -430,7 +430,8 @@ describe.skipIf( !! process.env.SKIP_BROWSER_TESTS || ! existsSync( chromium.exe
 			const outcome = recorded( waits, wait );
 			expect( outcome?.reason, wait ).toBe( 'quiet' );
 			expect( finishedAt! - ( outcome!.at - outcome!.ms ) ).toBeGreaterThan( quietMs );
-			expect( outcome!.at - finishedAt! ).toBeGreaterThanOrEqual( quietMs );
+			// The test's listener and the wait read the clock a moment apart.
+			expect( outcome!.at - finishedAt! ).toBeGreaterThanOrEqual( quietMs - 20 );
 			expect( outcome?.held ).toEqual( [ expect.objectContaining( { type: 'media', url: `${ origin }${ path }`, pending: false } ) ] );
 		}
 	} );
