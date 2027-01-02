@@ -79,7 +79,9 @@ routes or a shared page shell. Browser capture remains the default
 - `variants`: unique identifiers and optional origin-scoped request headers.
 - `prepare(html, context)`: returns a prepared source document and optional
   metadata/browser-region requirements, or `undefined` when the document
-  is outside the profile and needs browser acquisition.
+  is outside the profile and needs browser acquisition. Returning
+  `context.refuse?.(rule)` also names the failed rule in the document's
+  receipt error.
 
 The generic layer owns bounded concurrency, SSRF-safe fetches, byte limits,
 HTML content-type/encoding checks, response identity, bounded transient
