@@ -226,6 +226,27 @@ for ( const [ width, wrappers ] of [ [ 390, 0 ], [ 1440, 0 ], [ 390, 12 ] ] as c
 	expect( await link.isVisible() ).toBe( true );
 }, 30_000 );
 
+it.skipIf( skipBrowserTests )( 'captures a menu opened by a link that has no href', async ({ newPage }) => {
+	const page = await newPage( { viewport: { width: 390, height: 844 } } );
+	await page.setContent( `<!doctype html><style>
+		body{margin:0}#drawer{height:0;overflow:hidden}#drawer.open{height:160px}#drawer a{display:block;height:40px}
+		header{height:60px}#toggle a{cursor:pointer}
+		</style><div id="page"><div id="drawer"><nav><ul><li><a href="/one">One</a></li><li><a href="/two">Two</a></li><li><a href="/three">Three</a></li></ul></nav></div>
+		<header><nav id="toggle"><ul><li><a>Menu</a></li></ul></nav><a href="/">Logo</a></header><main>Body</main></div>
+		<script>document.querySelector('#toggle a').addEventListener('click',()=>document.getElementById('drawer').classList.toggle('open'));</script>` );
+	const report = await captureTriggeredDialogs( page, page.url() );
+	expect( report.states ).toHaveLength( 1 );
+	expect( report.states[ 0 ] ).toMatchObject( { status: 'captured', trigger: { tag: 'a', label: 'Menu' } } );
+	expect( await page.locator( '#drawer' ).evaluate( element => element.classList.contains( 'open' ) ) ).toBe( false );
+
+	const baseline = ( await page.content() ).replace( /<script>[\s\S]*?<\/script>/g, '' );
+	await page.setContent( wireCapturedDialogs( baseline, report.states ) );
+	const link = page.getByRole( 'link', { name: 'One' } );
+	expect( await link.isVisible() ).toBe( false );
+	await page.locator( '#toggle a' ).click();
+	expect( await link.isVisible() ).toBe( true );
+}, 30_000 );
+
 it.skipIf( skipBrowserTests )( 'leaves an icon-only header element alone when no group of links is concealed', async ({ newPage }) => {
 	const page = await newPage( { viewport: { width: 390, height: 844 } } );
 	await page.setContent( iconMenuPage( '<div class="opener"><i class="bars"></i></div>', '<p>Notice</p>' ) );
