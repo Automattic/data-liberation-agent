@@ -1,5 +1,6 @@
 import type { Page, Request } from 'playwright';
 import { setTimeout as delay } from 'node:timers/promises';
+import { orElse } from '../failure-class.js';
 
 // Installed before navigation, only on supplied-file captures. Nothing is
 // canceled or accelerated: the wrappers only account for queued callbacks.
@@ -93,7 +94,7 @@ export async function waitForStaticPageQuiet( page: Page, limit: number ): Promi
 			const revision = state.revision;
 			const frames = page.frames();
 			const quiet = await Promise.all( frames.map( frame => frame.evaluate( ms =>
-				( window as QuietWindow ).__dlaWaitForQuietFrames?.( ms ) ?? false, Math.max( 0, end - performance.now() ) ).catch( () => false ) ) );
+				( window as QuietWindow ).__dlaWaitForQuietFrames?.( ms ) ?? false, Math.max( 0, end - performance.now() ) ).catch( orElse( false ) ) ) );
 			const currentFrames = page.frames();
 			if ( quiet.every( Boolean ) && state.revision === revision && frames.length === currentFrames.length && frames.every( frame => currentFrames.includes( frame ) ) ) return 'quiet' as const;
 			await delay( Math.min( 25, Math.max( 0, end - performance.now() ) ) );
