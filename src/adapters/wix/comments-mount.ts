@@ -29,27 +29,33 @@ export async function wixBlogStatsLoaded( page: Page, timeoutMs = BLOG_STATS_TIM
  * scroll-through on a busy machine can pass the slot before that happens, and
  * the page would then be stored with an empty slot. The slot goes through two
  * states before the widget: the server's placeholder, then an empty provider.
+ * The widget root can already be present and stable while its comment list
+ * and composer are still loading. Keep waiting while the list loader is present.
  *
  * The window's scroll position is the caller's to restore.
- * @returns `none` without a waiting slot, `pending` when the bound ended the wait.
+ * @returns `none` without a waiting slot or list loader, `pending` if still loading at the bound.
  */
 export async function mountWixComments( page: Page, timeoutMs = COMMENTS_MOUNT_TIMEOUT_MS ): Promise< 'none' | 'mounted' | 'pending' > {
 	return page.evaluate( async ( { timeoutMs, quietMs } ) => {
-		const waiting = () => document.querySelector( '[data-hook="comments-section-placeholder"], section > div > [data-hook="tpa-components-provider"]:empty' );
-		const slot = waiting();
+		const widget = () => document.querySelector( '[data-hook="tpa-components-provider"] > [data-hook~="wc-root"]' );
+		const listLoading = ( root: Element ) => root.querySelector( '[data-hook~="list-loading"]' ) !== null;
+		const root = widget();
+		const slot = root && listLoading( root ) ? root : document.querySelector( '[data-hook="comments-section-placeholder"], section > div > [data-hook="tpa-components-provider"]:empty' );
 		if ( ! slot ) return 'none';
 		slot.scrollIntoView( { block: 'center', behavior: 'instant' } );
 		const end = performance.now() + timeoutMs;
 		let markup = '';
 		let since = performance.now();
 		while ( performance.now() < end ) {
-			const current = document.querySelector( '[data-hook="tpa-components-provider"] > [data-hook~="wc-root"]' )?.outerHTML ?? '';
+			const root = widget();
+			const current = root && ! listLoading( root ) ? root.outerHTML : '';
 			if ( current !== markup ) {
 				markup = current;
 				since = performance.now();
 			} else if ( markup && performance.now() - since >= quietMs ) return 'mounted';
 			await new Promise( ( resolve ) => setTimeout( resolve, 50 ) );
 		}
-		return markup ? 'mounted' : 'pending';
+		const finalRoot = widget();
+		return finalRoot && ! listLoading( finalRoot ) ? 'mounted' : 'pending';
 	}, { timeoutMs, quietMs: COMMENTS_QUIET_MS } );
 }
