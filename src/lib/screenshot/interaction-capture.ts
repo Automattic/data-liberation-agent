@@ -2531,6 +2531,7 @@ export const windowHeightRuns = new WeakMap< object, WindowHeightRun >();
  * spent, so the probes after this one keep theirs.
  */
 async function followWindowHeights( page: Page, panels: readonly OpenedPanel[], budget: WindowHeightBudget = {} ): Promise< void > {
+	if ( ! panels.length ) return;
 	const startedAt = Date.now();
 	const browser = page.context().browser() ?? page;
 	const run: WindowHeightRun = windowHeightRuns.get( browser ) ?? { known: new Map() };
