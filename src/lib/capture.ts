@@ -391,6 +391,10 @@ async function runCaptureWebsite(
 async function finishBrowserCapture( config: CaptureRunConfig, source: EntrySource, plan: RoutePlan, pass: Awaited< ReturnType< typeof runBrowserPass > >, governors: SourceRequestGovernors, progress: CaptureProgressClock ): Promise< CaptureResult > {
 	const mediaStartedAt = await collectSectionMedia( config.media, source, plan, pass, governors, progress );
 	const derivation = await deriveTemplateRoutes( config.derivation, source, plan, pass, governors, mediaStartedAt );
+	if ( source.staticFileAliases ) {
+		const { fillSuppliedFiles } = await import( './capture/supplied-files.js' );
+		await fillSuppliedFiles( config.browser, source, plan, pass, governors );
+	}
 	await observeRearrangedWidths( { outputDir: config.media.outputDir, deadline: capturedPagesDeadline( config.media ) } );
 	const exportStartedAt = Date.now();
 	progress.emit( { phase: 'finalizing', current: pass.screenshotResult.captured, total: pass.screenshotResult.urls.length } );
