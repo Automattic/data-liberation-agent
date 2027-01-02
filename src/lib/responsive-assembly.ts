@@ -620,7 +620,6 @@ export function identitySubsetMerge(
 		retainedClassTokens,
 		desktopClassAliases,
 		divergedComponents,
-		...( state.keptApart.size ? { keptApart: state.keptApart } : {} ),
 		...( unpairedElements > 0 ? { unpairedElements } : {} ),
 		identityBasis: 'ids',
 	};
@@ -1263,37 +1262,6 @@ function projectDeviceAttributes( d: cheerio.Cheerio< Element >, m: cheerio.Chee
 }
 
 /**
- * Whether a class only one capture gives an element sizes a button inside it
- * (a cover whose phone state shrinks its play button). A reader that resolves
- * a control's box from the shared markup sees the default's classes alone, so
- * such a component ships once per device. Only the component the
- * button belongs to does, not one further out, and never with a form: its
- * fields would repeat.
- */
-function deviceClassSizesButton( options: IdentityProjectionOptions ): ( d: cheerio.Cheerio< Element >, m: cheerio.Cheerio< Element > ) => boolean {
-	const { desktop: { $: $d }, mobile: { $: $m } } = options.indexed;
-	const sizing: { desktop?: string[]; mobile?: string[] } = {};
-	const selectors = ( side: 'desktop' | 'mobile' ) => sizing[ side ] ??= styleBlocks( options.styles[ side ] ).flatMap( block => {
-		const found: string[] = [];
-		try {
-			parseCss( block ).walkDecls( /^(?:width|height)$/i, ( { parent } ) => { if ( parent?.type === 'rule' ) found.push( ...( parent as Rule ).selectors ); } );
-		} catch { /* Invalid CSS sizes nothing. */ }
-		return found;
-	} );
-	const tokens = ( node: cheerio.Cheerio< Element > ) => ( node.attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean );
-	return ( d, m ) => {
-		const left = tokens( d ), right = tokens( m );
-		const sizes = ( side: 'desktop' | 'mobile', $: cheerio.CheerioAPI, node: cheerio.Cheerio< Element >, own: string[] ) => {
-			const buttons = own.length ? node.find( 'button' ).toArray().filter( button => $( button ).closest( '[id]' ).get( 0 ) === node.closest( '[id]' ).get( 0 ) ) : [];
-			return buttons.length > 0 && selectors( side ).some( selector => own.some( token => selector.includes( `.${ cssIdentifier( token ) }` ) ) &&
-				buttons.some( button => { try { return $( button ).is( selector ); } catch { return false; } } ) );
-		};
-		return ! d.closest( 'form' ).length && ! d.find( 'form' ).length &&
-			( sizes( 'desktop', $d, d, left.filter( token => ! right.includes( token ) ) ) || sizes( 'mobile', $m, m, right.filter( token => ! left.includes( token ) ) ) );
-	};
-}
-
-/**
  * The still a player keeps beside its video and hides while the video plays.
  * It paints on neither device and its inline style sizes its box, so one image
  * serves both: `srcset` keeps the default's file for its pixel ratio and the
@@ -1334,8 +1302,6 @@ interface IdentityProjectionOptions {
 }
 
 interface IdentityProjectionState {
-	/** Components that must ship per device however alike their content is. */
-	keptApart: Set< string >;
 	divergedRoots: Set< string >;
 	/** Components a device holds under other shared parents; those parents still match. */
 	reparented: ReadonlySet< string >;
@@ -1464,7 +1430,7 @@ function identityProjection( options: IdentityProjectionOptions ) {
 		}
 	}
 	const state: IdentityProjectionState = {
-		divergedRoots, keptApart: new Set(), reparented, reordered, deviceInlineRestores: [], desktopRules: [], mobileRules: [], learnedPhoneRules: [],
+		divergedRoots, reparented, reordered, deviceInlineRestores: [], desktopRules: [], mobileRules: [], learnedPhoneRules: [],
 		incompatibleEntrance: false, projectedElements: 0, anonymousMobileOnly: 0, hiddenDesktopOnly: 0, unpaired: [],
 	};
 	const projectPair = identityPairProjector( options, state, ( d, m, path ) => pairChildren( d, m, path ) );
@@ -1508,7 +1474,6 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 	const { classAliases, desktopClassTokens, retainedClassTokens, desktopClassAliases, desktopStyledClasses } = aliases;
 	const { divergedRoots, deviceInlineRestores, desktopRules, mobileRules, learnedPhoneRules } = state;
 	// Device documents are chosen by request, not width, so no switch scopes their rules.
-	const sizesButton = deviceClassSizesButton( options );
 	const phoneLearned = deviceKey ? () => () => '' : phoneLearnedRules( options.styles.desktop, options.styles.mobile, switchWidth );
 	// Hook names derive from where an element sits below its nearest shared
 	// component, never from document order, so chrome repeated on every route
@@ -1537,11 +1502,6 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 					if ( ! id.startsWith( 'mobile:' ) ) node.attribs[ NODE_ID_ATTRIBUTE ] = `mobile:${ id }`;
 				} );
 			}
-			return;
-		}
-		if ( deviceKey && sizesButton( d, m ) ) {
-			state.keptApart.add( path.split( '/' )[ 0 ] as string );
-			divergedRoots.add( path.split( '/' )[ 0 ] as string );
 			return;
 		}
 		if ( deviceKey ) shareHiddenVideoStill( d, m, deviceInlineRestores );

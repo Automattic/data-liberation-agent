@@ -961,7 +961,7 @@ describe( 'device entrance reconciliation', () => {
 		expect( shown( 'phone' ).filter( id => id !== 'badge' && id !== 'seal' ) ).toEqual( [ 'copy', 'picture', 'end' ] );
 	} );
 
-	it( 'keeps each regenerated field under its own label and a device-sized button once per device', () => {
+	it( 'keeps each regenerated field under its own label and stores a device-sized button once', () => {
 		const page = ( load: string, cover: string, country: string ) => `<html><head><style>[id^=oldHint-]{color:red}.play{width:50px}.cover--small .play{width:30px}</style></head><body><main id="content"><form id="order">${
 			[ 'Street', 'Town' ].map( name => `<div><div><label for="${ name }-${ load }">${ name }</label></div><div><span><input id="${ name }-${ load }" type="text"></span></div></div>` ).join( '' )
 		}<span>${ country }</span></form><div id="film" class="${ cover }"><button class="play">Play</button></div></main></body></html>`;
@@ -975,8 +975,9 @@ describe( 'device entrance reconciliation', () => {
 		// The phone has no popup around its one button, so the wrapper has no box there.
 		expect( $( '#order button' ) ).toHaveLength( 1 );
 		expect( JSON.parse( $( '.popup' ).attr( 'data-blocks-engine-capture-device-inline' )! ).phone ).toContain( 'display:contents' );
-		// A reader sizing the shared button from the markup would use the default's width.
-		expect( $( '[id^="film"]' ).toArray().map( film => film.attribs.class ).sort() ).toEqual( [ 'cover', 'cover cover--small' ] );
+		// The phone's class on the box around it still sizes the one button there.
+		expect( $( '[id^="film"]' ) ).toHaveLength( 1 );
+		expect( JSON.parse( $( '#film' ).attr( 'data-blocks-engine-capture-device-class' )! ) ).toEqual( { desktop: 'cover', phone: 'cover cover--small' } );
 	} );
 
 	it.each( [ [ 'hidden', 0, 1 ], [ 'visible', 1, 2 ] ] )( 'ships a %s still beside its video %#', ( _name, opacity, stills ) => {
