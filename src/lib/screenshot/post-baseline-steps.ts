@@ -18,7 +18,7 @@ import type { CapturedResourceStore } from './resource-capture.js';
 import { captureScrollStates } from './scroll-state-capture.js';
 import { probeScriptedLinks, SCRIPTED_LINK_BUDGET_MS } from './scripted-links.js';
 import { hasCoveredMediaCandidate, MEDIA_COVER_STAMP, MEDIA_PLAYER_STAMP } from './scripted-media.js';
-import { captureSelectableSetStates } from './selectable-set-capture.js';
+import { capturePhoneSelectableSets, captureSelectableSetStates } from './selectable-set-capture.js';
 import { captureSteppedFlows, steppedFlowControls, steppedFlowLoss } from './stepped-flow-capture.js';
 import { exploreTransformToggles } from './transform-toggles.js';
 import { captureTypedSearchStates } from './typed-search-capture.js';
@@ -280,8 +280,12 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		const s = c.state;
 		if ( ! s.interactions ) return;
 		try {
-			s.selectableStates = await captureSelectableSetStates( c.page, { skip: SkipSet.of( s.excluded.skip, c.componentBaseline.skip ).with( collectionSkip( s ), steppedFlowSkip( c ), s.chrome?.skip, mediaCoverSkip( c ) ).selector() } );
+			const skip = SkipSet.of( s.excluded.skip, c.componentBaseline.skip ).with( collectionSkip( s ), steppedFlowSkip( c ), s.chrome?.skip, mediaCoverSkip( c ) ).selector();
+			s.selectableStates = await captureSelectableSetStates( c.page, { skip } );
 			s.interactions.states.push( ...s.selectableStates );
+			if ( c.isDesktop && c.reflowPhoneViewport ) {
+				s.interactions.states.push( ...await capturePhoneSelectableSets( c.page, c.reflowPhoneViewport, { skip, resourceStore: c.resourceStore } ) );
+			}
 			for ( const loss of choiceGroupInteractionLosses( s.selectableStates ) ) ( c.entry.blockLosses ??= [] ).push( { ...loss, unit: 'block', profile: c.viewport.id } );
 		} catch ( error ) {
 			if ( isIntegrityError( error ) ) throw error; // failure-class: integrity
