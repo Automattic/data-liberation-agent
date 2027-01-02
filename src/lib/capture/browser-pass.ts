@@ -44,6 +44,8 @@ export interface BrowserPass {
 	imageAcquisition?: ImageAcquisition;
 	catalogImagesOmitted: ReadonlySet< string >;
 	derivationContract: DerivationContract;
+	/** Desktop source responses from this pass, never re-fetched as proof of a match. */
+	suppliedChromeSources?: ReadonlyMap< string, string >;
 }
 
 /**
@@ -156,6 +158,7 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 	const contract = derivationContract( adapter );
 	// Verified clusters' members leave the browser pass for derivation (#784).
 	const deferral = await openTemplateDeferral( config, source, plan, governors, contract );
+	const suppliedChromeSources = source.staticFileAliases ? new Map< string, string >() : undefined;
 	const screenshotResult = await captureScreenshots( {
 		governors, maxTotalBytes: config.maxTotalBytes, urls: plan.urls, routeScope, routeSpellings: plan.spellings, outputDir, primaryUrl: sourceUrl,
 		runtimePaths: adapter.runtimePaths, sourceTelemetry: adapter.sourceTelemetry,
@@ -180,7 +183,10 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 		resolveClientRedirect: liberation?.resolveClientRedirect,
 		preserveQueryRoutes: Boolean( source.staticFileAliases ),
 		beforeFluid: liberation?.beforeFluid,
-		beforeSerialize: liberation?.beforeSerialize,
+		beforeSerialize: suppliedChromeSources ? async ( page, context ) => {
+			if ( context.viewport === 'desktop' && context.serverHtml ) suppliedChromeSources.set( context.url, context.serverHtml );
+			await liberation?.beforeSerialize?.( page, context );
+		} : liberation?.beforeSerialize,
 		contentFrameSelectors: page.contentFrameSelectors,
 		isEmbeddedDocument: liberation?.isEmbeddedDocument?.bind( liberation ),
 		restoreRuntimeEmoji: liberation?.runtimeEmoji?.restore,
@@ -230,5 +236,5 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 	process.stderr.write(
 		`[timing] browser-capture ${ screenshotResult.durationMs }ms (${ screenshotResult.captured } captured, ${ screenshotResult.failed } failed)\n`
 	);
-	return { screenshotResult, reference, deferral, catalogImages, catalogImagesOmitted, imageAcquisition, derivationContract: contract };
+	return { screenshotResult, reference, deferral, catalogImages, catalogImagesOmitted, imageAcquisition, derivationContract: contract, suppliedChromeSources };
 }

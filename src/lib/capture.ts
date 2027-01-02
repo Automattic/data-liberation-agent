@@ -391,14 +391,13 @@ async function runCaptureWebsite(
 async function finishBrowserCapture( config: CaptureRunConfig, source: EntrySource, plan: RoutePlan, pass: Awaited< ReturnType< typeof runBrowserPass > >, governors: SourceRequestGovernors, progress: CaptureProgressClock ): Promise< CaptureResult > {
 	const mediaStartedAt = await collectSectionMedia( config.media, source, plan, pass, governors, progress );
 	const derivation = await deriveTemplateRoutes( config.derivation, source, plan, pass, governors, mediaStartedAt );
-	if ( source.staticFileAliases ) {
-		const { fillSuppliedFiles } = await import( './capture/supplied-files.js' );
-		await fillSuppliedFiles( config.browser, source, plan, pass, governors );
-	}
+	const suppliedUrls = source.staticFileAliases
+		? await ( await import( './capture/supplied-files.js' ) ).fillSuppliedFiles( config.browser, source, plan, pass, governors )
+		: undefined;
 	await observeRearrangedWidths( { outputDir: config.media.outputDir, deadline: capturedPagesDeadline( config.media ) } );
 	const exportStartedAt = Date.now();
 	progress.emit( { phase: 'finalizing', current: pass.screenshotResult.captured, total: pass.screenshotResult.urls.length } );
-	const outcome = summarizeCapture( config.completion, source, plan, pass, derivation, governors );
+	const outcome = summarizeCapture( config.completion, source, plan, pass, derivation, governors, suppliedUrls );
 	const checkpoint = checkpointCapture( config.completion, source, pass, outcome, progress );
 	if ( checkpoint ) return checkpoint;
 	const exported = await exportSite( config.completion, source, plan, pass, derivation, outcome, config.templateClustersDecision, exportStartedAt );

@@ -1,10 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect } from 'vitest';
 import { it } from '../../test/browser.js';
 import { captureWebsite } from '../index.js';
 import { parseCliOptions } from '../options.js';
 import { readDocument } from './parsed-documents.js';
+import { includeReferences, readResolvedPage } from './site-includes.js';
+import { applySuppliedChrome, suppliedChromeDonor } from './capture/supplied-chrome.js';
 import { checkSelfConsistency } from './fidelity/self-consistency.js';
 
 const page = ( title: string, content = '' ) => `<!doctype html><html><head><title>${ title }</title></head><body><main><h1>${ title }</h1>${ content }</main></body></html>`;
@@ -160,6 +162,75 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'exports supplied files 
 		rmSync( root, { recursive: true, force: true } );
 	}
 }, 60_000 );
+
+it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'shares captured chrome and its recorded menu with matching supplied files only', async ( { serve } ) => {
+	mkdirSync( '.tmp-test', { recursive: true } );
+	const root = mkdtempSync( '.tmp-test/static-chrome-' );
+	const paths = [ '/', '/about.html', '/work.html', '/different.html' ];
+	const header = `<header><a href="/">A studio with a deliberately long name</a><button id="menu" aria-haspopup="menu" aria-controls="phone-panel" aria-expanded="false">Menu</button></header>`;
+	const footer = '<footer><p>A small independent studio, making things carefully and sharing them with the neighborhood.</p></footer>';
+	const panel = `<div role="menu" id="phone-panel" hidden aria-label="Phone">${ paths.slice( 1 ).map( path => `<a role="menuitem" href="${ path }">${ path.slice( 1, -5 ) }</a>` ).join( '' ) }</div>`;
+	const script = `<script>document.querySelector('#elsewhere a').textContent = 'Captured other links';
+		document.querySelector('#menu').onclick = () => {
+		const menu = document.querySelector('#phone-panel');
+		menu.hidden = !menu.hidden;
+		document.querySelector('#menu').setAttribute('aria-expanded', String(!menu.hidden));
+		if (!menu.hidden) menu.insertAdjacentHTML('beforeend', '<a role="menuitem" id="recorded" href="/">Recorded menu item</a>');
+		else menu.querySelector('#recorded')?.remove();
+	};</script>`;
+	const filename = ( path: string ) => join( root, path === '/' ? 'index.html' : path );
+	try {
+		for ( const path of paths ) writeFileSync( filename( path ), page( path ).replace( '<main>',
+			( path === '/different.html' ? header.replace( 'deliberately long', 'different' ) : header ) + '<main>'
+		).replace( '</body>', footer + panel + '<nav id="elsewhere" aria-label="Other links"><a href="/">Other links</a></nav>' + script + '</body>' ) );
+		const { origin } = await serve( ( req, res ) => {
+			const path = new URL( req.url!, 'http://fixture.test' ).pathname;
+			if ( !paths.includes( path ) ) return void res.writeHead( 404 ).end();
+			res.writeHead( 200, { 'Content-Type': 'text/html' } ).end( readFileSync( filename( path ) ) );
+		} );
+		const outputDir = join( root, 'output' );
+		const result = await captureWebsite( { url: `${ origin }/`, outputDir, trustedOrigins: [ origin ], staticFiles: true,
+			deviceMode: 'reflow-only', learnFluid: false, routeLimit: 4, timeBudgetMs: 20_000, routeReserveMs: 8_000 } );
+		const { routes } = JSON.parse( readFileSync( result.captureReceiptPath, 'utf8' ) );
+		expect( routes ).toHaveLength( 4 );
+		expect( routes.filter( ( route: { source?: string } ) => route.source === 'supplied_file' ) ).toHaveLength( 3 );
+		expect( result.summary.routesOmitted ).toBe( 0 );
+		const parts = readdirSync( join( outputDir, 'website/parts' ) );
+		expect( parts.filter( part => part.startsWith( 'header-' ) ) ).toHaveLength( 1 );
+		expect( parts.filter( part => part.startsWith( 'footer-' ) ) ).toHaveLength( 1 );
+		for ( const route of routes ) {
+			const includes = includeReferences( readFileSync( join( outputDir, route.path ), 'utf8' ) );
+			const $ = readDocument( readResolvedPage( join( outputDir, 'website' ), join( outputDir, route.path ) ) );
+			const different = route.url.endsWith( '/different.html' );
+			expect( includes.some( include => include.path.startsWith( '/parts/header-' ) ) ).toBe( !different );
+			expect( $( 'header' ).text() ).toContain( different ? 'different name' : 'deliberately long name' );
+			const trigger = $( '#menu' );
+			const target = $( '[id]' ).filter( ( _, node ) => node.attribs.id === trigger.attr( 'aria-controls' ) );
+			expect( target ).toHaveLength( 1 );
+			const ids = $( '[id]' ).toArray().map( node => node.attribs.id );
+			expect( new Set( ids ).size ).toBe( ids.length );
+			const recorded = target.html() + ( trigger.attr( 'data-blocks-engine-capture-dialog-panel-state' ) ?? '' );
+			expect( recorded.includes( 'Recorded menu item' ) ).toBe( !different );
+			expect( $( '#elsewhere' ).text() ).toBe( 'Captured other links' );
+		}
+	} finally {
+		rmSync( root, { recursive: true, force: true } );
+	}
+}, 60_000 );
+
+it( 'preserves supplied current-page marks and refuses a colliding donor ID', () => {
+	const home = 'https://fixture.test/';
+	const header = '<header><a href="/" aria-current="page" class="active">Home</a><a href="/work.html">Work</a></header>';
+	const local = '<header><a href="/">Home</a><a href="/work.html" aria-current="page" class="active">Work</a></header>';
+	const matching = suppliedChromeDonor( home, header, header.replace( '<header>', '<header data-captured="yes">' ) );
+	const $ = readDocument( applySuppliedChrome( local, `${ home }work.html`, [ matching ] ).html );
+	expect( $( 'header' ).attr( 'data-captured' ) ).toBe( 'yes' );
+	expect( $( 'a[aria-current="page"].active' ).text() ).toBe( 'Work' );
+	const plain = '<header>Home</header>';
+	const donor = suppliedChromeDonor( home, plain, '<header>Home<span id="extra"></span></header>' );
+	const collision = `${ plain }<main id="extra">Local content</main>`;
+	expect( applySuppliedChrome( collision, `${ home }work.html`, [ donor ] ).html ).toBe( collision );
+} );
 
 it( 'refuses static files unless the caller trusts the exact source origin', async () => {
 	const url = 'http://127.0.0.1:8080/';
