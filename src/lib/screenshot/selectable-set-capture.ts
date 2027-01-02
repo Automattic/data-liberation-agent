@@ -13,6 +13,9 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { JSHandle, Page } from 'playwright';
 import { dialogDismissalBinding, type CapturedDialogInteraction } from './interaction-capture.js';
 import { hydrateDisclosureContent } from './dynamic-content.js';
+import { openDisposableProbe } from './disposable-probe.js';
+import { lockMainFrameNavigation } from './probe-guards.js';
+import type { CapturedResourceStore } from './resource-capture.js';
 import { orElse } from '../failure-class.js';
 import {
 	DETERMINED_REPLAY,
@@ -79,6 +82,41 @@ export interface SelectableSetCaptureOptions {
 	maxProbeGroups?: number;
 	/** Selector of elements never treated as selectable members (see probe-exclusions.ts). */
 	skip?: string;
+}
+
+/**
+ * Reflow-only documents can expose an extra picker below a breakpoint. Drive
+ * only desktop-hidden pressed buttons, on a fresh narrow load: a resize can
+ * reveal the row but not reproduce its initial selection or result set.
+ */
+export async function capturePhoneSelectableSets(
+	page: Page,
+	viewport: { width: number; height: number },
+	options: Pick<SelectableSetCaptureOptions, 'skip' | 'settleMs'> & { resourceStore?: CapturedResourceStore } = {}
+): Promise<CapturedDialogInteraction[]> {
+	await ensurePageHelpers( page );
+	const candidates = await page.evaluate( skip => {
+		const selectors: string[] = [];
+		for ( const button of document.querySelectorAll( 'button[aria-pressed]' ) ) {
+			if ( ( skip && button.matches( skip ) ) || window.__dlaPage.visible( button, { opacity: 'own' } ) ) continue;
+			const selector = window.__dlaPage.selectorPath( button, { stop: document.body, prefix: 'body > ', id: 'unique-target', index: 'if-repeated', escape: 'punctuation' } );
+			if ( document.querySelectorAll( selector ).length === 1 ) selectors.push( selector );
+		}
+		return selectors.slice( 0, 48 );
+	}, options.skip );
+	if ( candidates.length < 2 ) return [];
+	const { probe, open } = await openDisposableProbe( page, { label: 'narrow selectable set', purpose: 'selectable-probe', resourceStore: options.resourceStore } );
+	try {
+		await probe.setViewportSize( viewport );
+		await open();
+		const release = await lockMainFrameNavigation( probe );
+		try {
+			return ( await captureSelectableSetStates( probe, {
+				settleMs: options.settleMs,
+				skip: `:not(button[aria-pressed]:is(${ candidates.join( ',' ) }))`,
+			} ) ).filter( state => state.kind === 'selectable-set' && state.status === 'captured' );
+		} finally { await release(); }
+	} finally { await probe.close(); }
 }
 
 /**
