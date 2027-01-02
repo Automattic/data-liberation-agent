@@ -17,6 +17,7 @@ import { selfContainWebsite } from './self-contain.js';
 import { wireCapturedDialogs, wireCapturedRouteNavigation } from './static-dialogs.js';
 import { routeComponents, componentReplayStates } from './screenshot/component-states.js';
 import { addressReconciledDisclosures } from './reconciled-disclosures.js';
+import { uniqueSuppliedPanelIds } from './capture/supplied-panel-ids.js';
 import { wireNativeViewTimelines } from './native-view-timelines.js';
 import { wireNativeControlState } from './native-control-state.js';
 import { indexRuntimeIdReferences } from './runtime-id-references.js';
@@ -777,6 +778,8 @@ export function renderRoutePages( { retainedEntries, capturedEntries, respell, w
 	const linkContext = ( url: string ): PortableLinkContext => (
 		{ documentPath: `/${ routePathOf( url ) }`, servedPaths: portableServedPaths, routeScope, tabKeysByRoute, boundaryRoutes, staticFileOrigin }
 	);
+	const suppliedChromeRoutes = new Set( retainedEntries.flatMap( entry => entry.source === 'supplied_file'
+		? ( entry.interactions?.states ?? [] ).flatMap( state => state.reusedFrom ? [ entry.url, state.reusedFrom ] : [] ) : [] ) );
 	for ( const entry of retainedEntries ) {
 		const { url, htmlPath } = entry;
 		const routePath = routePathOf( url );
@@ -827,7 +830,10 @@ export function renderRoutePages( { retainedEntries, capturedEntries, respell, w
 		unresolvedAnchors.push(
 			...unresolvedCapturedAnchors( normalizedHtml, url, `/${ routePath }` )
 		);
-		writeFileSync( destination, namespaceExportBoxTreeIds( wireNativeControlState( wireNativeViewTimelines( withViewportEntrances( normalizedHtml ) ) ) ) );
+		// Apply the same panel identities on the donor and supplied pages before
+		// ordinary part sharing. Fully browser-captured exports never enter here.
+		const uniqueHtml = suppliedChromeRoutes.has( url ) ? uniqueSuppliedPanelIds( normalizedHtml, responsiveIdentities.ids ) : normalizedHtml;
+		writeFileSync( destination, namespaceExportBoxTreeIds( wireNativeControlState( wireNativeViewTimelines( withViewportEntrances( uniqueHtml ) ) ) ) );
 		entry.identityHtmlPath = `${ htmlPath }.identity`;
 		writeFileSync( entry.identityHtmlPath, identityHtml );
 	}

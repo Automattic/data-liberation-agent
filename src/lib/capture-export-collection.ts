@@ -100,6 +100,7 @@ export interface ScreenshotManifest {
 type MediaCandidate = PortableMediaCandidate;
 
 export interface CaptureEntry {
+	source?: CaptureManifestEntry['source'];
 	slug: string;
 	url: string;
 	htmlPath: string;
@@ -724,6 +725,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 		canonicalLinkUrl: canonicalMetadataUrl( canonicalLinkHref( desktopHtml, url ), url, routeScope, sourceUrl, canonicalHost ),
 		canonicalUrl: canonicalMetadataUrl( entry.metadata?.openGraph?.[ 'og:url' ] ?? openGraphUrl( html ), url, routeScope, sourceUrl, canonicalHost ),
 		sourceData: sanitized.sourceData,
+		source: entry.source,
 		interactions,
 		...( disclosureAddresses?.length ? { reconciledDisclosureAddresses: disclosureAddresses } : {} ),
 		scrollStates: routeScrollStates( entry, phoneMerged
