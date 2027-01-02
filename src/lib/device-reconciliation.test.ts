@@ -564,6 +564,9 @@ describe( 'device component reconciliation', () => {
 				expect( cheerio.load( body )( '[id="contact"]' ) ).toHaveLength( 1 );
 				expect( phone( 'section:contains("Write to us")' ).last().text() ).not.toContain( 'Market street' );
 				expect( shownOn( body, 'desktop' )( '#contact #right' ).text() ).toBe( 'Market street 4' );
+				// A link from another page to #contact lands on the box the phone shows.
+				const target = cheerio.load( body )( '[data-blocks-engine-capture-responsive-fragment="contact"]' );
+				expect( [ target.length, target.text().includes( 'Write to us' ), target.text().includes( 'Market street' ) ] ).toEqual( [ 1, true, false ] );
 			} );
 
 			it( 'is stored per device when a link leads to that section', () => {

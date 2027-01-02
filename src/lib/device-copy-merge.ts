@@ -33,6 +33,8 @@ const CLASS = 'data-blocks-engine-capture-device-class';
 /** On a `<picture>` the merge writes: its sources hold the files of one device each. */
 const SOURCES = 'data-blocks-engine-capture-device-sources';
 const SEGMENT = 'data-blocks-engine-capture-fluid-segment';
+/** The jump target an element stands for on the devices that show it. */
+const FRAGMENT = 'data-blocks-engine-capture-responsive-fragment';
 const SOURCE_SELECTOR = 'data-blocks-engine-capture-source-selector';
 const UNRENDERED = new Set( [ 'script', 'style', 'link', 'meta', 'noscript', 'template' ] );
 /** Elements that are one piece of content, whatever they hold. */
@@ -560,6 +562,9 @@ class ComponentUnion {
 		this.boxless( source, this.myIds );
 		this.restructured = true;
 		const attributes = Object.fromEntries( Object.entries( source.attribs ).filter( ( [ name, value ] ) => ! [ NODE_ID_ATTRIBUTE, 'role', 'tabindex' ].includes( name ) && ( name !== 'id' || this.theirNamed.has( value ) ) ) );
+		// The default's box keeps an id both have. Another page can link to it by
+		// name, and on this device that box does not exist: the jump lands here.
+		if ( source.attribs.id && this.myIds.has( source.attribs.id ) && /^[a-z]+(?:[-_][a-z]+)*$/i.test( source.attribs.id ) ) attributes[ FRAGMENT ] = source.attribs.id;
 		const shell = this.$( `<${ source.tagName }>` ).attr( attributes ).get( 0 ) as Element;
 		place( shell, run[ 0 ]!.parent as Element, run[ 0 ]! );
 		for ( const node of run ) place( node, shell );
