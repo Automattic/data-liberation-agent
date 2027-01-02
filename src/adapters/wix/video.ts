@@ -28,8 +28,11 @@
 // renditions as a flat quality list (`qualities[]`, CDN-relative URLs) with no
 // per-entry dimensions. The runtime pointed the element at whichever rendition
 // it chose — often a 1080p file larger than a portable media file may be. At
-// serialization that `src` alone is re-pointed at a portable rendition; the
-// background semantics, classes, styles and poster are left as authored.
+// serialization that `src` is re-pointed at a portable rendition; the
+// background semantics, classes and poster are left as authored. The
+// component's stylesheet keeps the video transparent, over its still, until
+// the runtime sees it play and writes `opacity:1`. A page saved before that
+// would show the still for good, so the video is revealed as the runtime does.
 //
 // An older player component runs the Playable library: a plain `<video>` under
 // `wixui-video-player`, with no record of its renditions on the page. The one
@@ -343,13 +346,17 @@ interface CollectedBackgroundVideo {
 
 /**
  * Re-point each background `<wix-video>`'s `<video>` at the rendition a
- * portable website can carry. The element itself stays — classes, styles,
- * poster and the muted/loop/autoplay/playsinline semantics are exactly as
- * authored — so this is not the player conversion above.
+ * portable website can carry, and reveal one the runtime has yet to. The
+ * element itself stays — classes, poster and the
+ * muted/loop/autoplay/playsinline semantics are exactly as authored — so this
+ * is not the player conversion above.
  * Returns how many background videos were updated.
  */
 export async function portWixBackgroundVideos( page: Page ): Promise< number > {
 	const collected = await page.evaluate( ( marker ) => {
+		for ( const video of document.querySelectorAll< HTMLVideoElement >( 'wix-video video[autoplay][src]' ) ) {
+			if ( video.style.opacity === '' && getComputedStyle( video ).opacity === '0' ) video.style.opacity = '1';
+		}
 		const backgrounds: CollectedBackgroundVideo[] = [];
 		for ( const container of document.querySelectorAll( 'wix-video[data-video-info]' ) ) {
 			if ( ! container.querySelector( 'video' ) ) continue;
