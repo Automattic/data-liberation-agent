@@ -693,8 +693,8 @@ describe( 'device component reconciliation', () => {
 		const pages = { desktop: [ picture( '85' ), words ], tablet: [ picture( '90' ), words ], phone: [ words, picture( '85' ) ] };
 		const documents = Object.fromEntries( Object.entries( pages ).map( ( [ device, columns ] ) => [ device, document( `<section id="row"><div id="columns" class="columns">${ columns.join( '' ) }</div></section>` ) ] ) );
 		const css = `p{margin:0}.columns{display:flex}`;
-		const { body, reconciled } = reconcileDeviceDocuments( documents, { ...selection, documents: [ 'desktop', 'tablet', 'phone' ] }, () => css );
-		expect( [ ...reconciled ] ).toEqual( [ 'tablet', 'phone' ] );
+		const { body, reconciled } = reconcileDeviceDocuments( documents, { ...selection, documents: [ 'desktop', 'phone', 'tablet' ] }, () => css );
+		expect( [ ...reconciled ] ).toEqual( [ 'phone', 'tablet' ] );
 		expect( cheerio.load( body )( 'img' ) ).toHaveLength( 1 );
 		for ( const device of [ 'desktop', 'tablet', 'phone' ] ) {
 			const $ = shownOn( body, device ), place = ( id: string, index: number ) => Number( /order:(\d+)/.exec( $( `#${ id }` ).attr( 'style' ) ?? '' )?.[ 1 ] ?? index );
