@@ -107,7 +107,10 @@ async function openTemplateDeferral( config: BrowserPassConfig, source: EntrySou
 		...contract,
 		// Light renders stop with the capture window, or the default one without a time budget.
 		deadline: config.timeBudget?.abandonAt ?? config.startedAt + DEFAULT_CAPTURE_TIME_BUDGET_MS,
-	}, () => plan.clusterRankingGroups );
+	}, () => source.staticFileAliases
+		// A distinct static query needs its own capture, not a template projection.
+		? plan.clusterRankingGroups.filter( group => ! group.members.some( url => new URL( url ).search ) )
+		: plan.clusterRankingGroups );
 }
 
 /**
@@ -175,6 +178,7 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 		prepareCapture: page.prepareCapture,
 		telemetryRequest: page.telemetryRequest,
 		resolveClientRedirect: liberation?.resolveClientRedirect,
+		preserveQueryRoutes: Boolean( source.staticFileAliases ),
 		beforeFluid: liberation?.beforeFluid,
 		beforeSerialize: liberation?.beforeSerialize,
 		contentFrameSelectors: page.contentFrameSelectors,

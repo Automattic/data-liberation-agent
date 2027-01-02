@@ -75,6 +75,7 @@ interface PortableLinkContext {
 	/** Selectable-set tab keys per captured document, keyed by `scopedRouteKey`. */
 	tabKeysByRoute?: Map< string, Set< string > >;
 	boundaryRoutes?: Set<string>;
+	staticFileOrigin?: string;
 }
 
 /**
@@ -172,6 +173,16 @@ function rewriteRouteLinksIn(
 	portable?: PortableLinkContext
 ): void {
 	const comparisonRoutes = new Map([...routes].map(([url, path]) => [normalizedUrl(url), path]));
+	const destination = ( route: string, resolved: URL ): string => {
+		if ( resolved.origin === portable?.staticFileOrigin && resolved.search ) {
+			// A route key can reorder parameters or remove analytics parameters.
+			// The reader should navigate with the query as written in the link.
+			const local = new URL( route, PORTABLE_LINK_BASE );
+			local.search = resolved.search;
+			return `${ local.pathname }${ local.search }${ local.hash || resolved.hash }`;
+		}
+		return route.includes( '#' ) ? route : `${ route }${ resolved.hash }`;
+	};
 	// Document relations share navigation's route/source resolution. Resource
 	// relations keep their asset localization, including alternate stylesheets.
 	$( 'a[href],area[href],link[href],option[value]' ).each( ( _index, element ) => {
@@ -215,7 +226,7 @@ function rewriteRouteLinksIn(
 		}
 		const route = routes.get( scopedRouteKey( resolved.href, portable?.routeScope ) );
 		if ( route ) {
-			link.attr( attribute, route.includes('#') ? route : `${ route }${ resolved.hash }` );
+			link.attr( attribute, destination( route, resolved ) );
 			return;
 		}
 		if ( isOption ) return;
@@ -227,12 +238,12 @@ function rewriteRouteLinksIn(
 		}
 		const slashRoute = comparisonRoutes.get(normalizedUrl(resolved.href));
 		if (slashRoute) {
-			link.attr(attribute, slashRoute.includes('#') ? slashRoute : `${slashRoute}${resolved.hash}`);
+			link.attr(attribute, destination( slashRoute, resolved ));
 			return;
 		}
 		// A query that names one of the target page's own tabs selects a tab on
 		// that captured page; it is not a different document.
-		if ( resolved.search && portable?.tabKeysByRoute ) {
+		if ( resolved.search && resolved.origin !== portable?.staticFileOrigin && portable?.tabKeysByRoute ) {
 			const base = new URL( resolved.href );
 			base.search = '';
 			const baseKey = scopedRouteKey( base.href, portable.routeScope );
@@ -649,12 +660,12 @@ function uncapturedRouteAnchors(
 }
 
 export interface RenderedRoutes { unresolvedAnchors: RouteLinks['unresolvedAnchors']; diagnostics: RouteDiagnostic[]; responsiveIdentities: { ids: Map<string, string | string[]>; namedAliases: boolean; svgIds: Set<string> } }
-export function renderRoutePages( { retainedEntries, capturedEntries, respell, websiteDir, resourceReplacements, portableUrlByFamily, queuedOutsizes, mixedSrcsetReferences, portableMediaReplacements, replaceResources, replaceMedia, mediaMetadataPathsBySource, portablePathsBySource, routePathOf, capturedRouteKeys, absentRouteKeys, omittedRouteKeys, resourceInputKeys, routeScope, boundaryRoutes, verifiedRouteObservations, sourceRouteLinks, portableServedPaths }: {
+export function renderRoutePages( { retainedEntries, capturedEntries, respell, websiteDir, resourceReplacements, portableUrlByFamily, queuedOutsizes, mixedSrcsetReferences, portableMediaReplacements, replaceResources, replaceMedia, mediaMetadataPathsBySource, portablePathsBySource, routePathOf, capturedRouteKeys, absentRouteKeys, omittedRouteKeys, resourceInputKeys, routeScope, boundaryRoutes, verifiedRouteObservations, sourceRouteLinks, portableServedPaths, staticFileOrigin }: {
  retainedEntries: CaptureEntry[];
  /** Every collected route, including aliases that ship no page but do ship interaction evidence. */
  capturedEntries: CaptureEntry[]; respell: RespellCapturedUrls; websiteDir: string; resourceReplacements: Map<string, string>; portableUrlByFamily: Map<string, string>; queuedOutsizes: QueuedOutsizes; mixedSrcsetReferences: MediaCandidates['mixedSrcsetReferences']; portableMediaReplacements: Map<string, string>;
  replaceResources: ReturnType<typeof preparePortableReplacements>; replaceMedia: ReturnType<typeof preparePortableReplacements>; mediaMetadataPathsBySource: Map<string, string>; portablePathsBySource: Map<string, string>; routePathOf: (url: string) => string;
- capturedRouteKeys: Set<string>; absentRouteKeys: Set<string>; omittedRouteKeys: Map<string, string>; resourceInputKeys: Set<string>; routeScope?: SiteRouteScope; boundaryRoutes: Set<string>; verifiedRouteObservations: RouteLinks['verifiedRouteObservations']; sourceRouteLinks: Map<string, string>; portableServedPaths: Set<string>;
+ capturedRouteKeys: Set<string>; absentRouteKeys: Set<string>; omittedRouteKeys: Map<string, string>; resourceInputKeys: Set<string>; routeScope?: SiteRouteScope; boundaryRoutes: Set<string>; verifiedRouteObservations: RouteLinks['verifiedRouteObservations']; sourceRouteLinks: Map<string, string>; portableServedPaths: Set<string>; staticFileOrigin?: string;
 } ): RenderedRoutes {
  const unresolvedAnchors: RouteLinks['unresolvedAnchors'] = [], diagnostics: RouteDiagnostic[] = [];
 	const responsiveIdentities = { ids: new Map<string, string | string[]>(), namedAliases: false, svgIds: new Set<string>() };
@@ -764,7 +775,7 @@ export function renderRoutePages( { retainedEntries, capturedEntries, respell, w
 		}
 	};
 	const linkContext = ( url: string ): PortableLinkContext => (
-		{ documentPath: `/${ routePathOf( url ) }`, servedPaths: portableServedPaths, routeScope, tabKeysByRoute, boundaryRoutes }
+		{ documentPath: `/${ routePathOf( url ) }`, servedPaths: portableServedPaths, routeScope, tabKeysByRoute, boundaryRoutes, staticFileOrigin }
 	);
 	for ( const entry of retainedEntries ) {
 		const { url, htmlPath } = entry;

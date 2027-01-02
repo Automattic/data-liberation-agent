@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SafeFetchResult } from './media-fetch/safe-fetch.js';
 import {
 	canonicalLinkHref,
 	probeCanonicalRouteAliases,
 	canonicalAliasCandidates,
 	queryOnlyCanonicalTarget,
+	StaticFileAliases,
 } from './route-aliases.js';
 
 function document( html: string, finalUrl = 'https://fixture.test/x' ): SafeFetchResult {
@@ -22,6 +23,44 @@ function fetchFixture( respond: ( url: string ) => SafeFetchResult | Error | Pro
 	} ) as unknown as typeof import('./media-fetch/safe-fetch.js').safeFetch;
 	return { seen, fetch };
 }
+
+it( 'proves default documents by bytes and shares the proof across alias batches', async () => {
+	const origin = 'https://fixture.test';
+	const { fetch, seen } = fetchFixture( url => document( url.endsWith( '.htm' ) ? 'different' : '<script src="site.js"></script>', url ) );
+	const resolver = new StaticFileAliases( origin, fetch, async () => 'same visible content' );
+	const root = `${ origin }/`;
+	const index = `${ root }index.html`;
+	const other = `${ root }index.htm`;
+	const queryOnly = `${ root }contact.html`;
+	expect( await resolver.aliases( [ index, other, `${ queryOnly }?room=x` ] ) ).toEqual( [
+		{ url: index, canonicalUrl: root, identicalDocument: true, staticFiles: true },
+		{ url: `${ queryOnly }?room=x`, canonicalUrl: queryOnly, renderedContent: true, staticFiles: true },
+	] );
+	expect( await resolver.aliases( [ `${ index }?a=1` ] ) ).toEqual( [
+		{ url: `${ index }?a=1`, canonicalUrl: root, renderedContent: true, staticFiles: true },
+	] );
+	expect( seen.sort() ).toEqual( [ root, other, index ].sort() );
+} );
+
+it( 'keeps unverified queries, and shares render results between discovery batches', async () => {
+	const base = 'https://fixture.test/product.html';
+	const seen: string[] = [];
+	const resolver = new StaticFileAliases( new URL( base ).origin, undefined, async url => {
+		seen.push( url );
+		return url.endsWith( '=missing' ) ? undefined : url === base ? 'catalog' : 'product';
+	} );
+	const first = `${ base }?id=1`;
+	const second = `${ first }&view=full`;
+	expect( await resolver.aliases( [ first ] ) ).toEqual( [] );
+	expect( await resolver.aliases( [ first, second, `${ base }?id=missing` ] ) ).toEqual( [
+		{ url: second, canonicalUrl: first, renderedContent: true, staticFiles: true },
+	] );
+	expect( seen ).toEqual( [ base, first, second, `${ base }?id=missing` ] );
+	const renderAfterDeadline = vi.fn( async () => 'same' );
+	const expired = new StaticFileAliases( new URL( base ).origin, undefined, renderAfterDeadline, 0 );
+	expect( await expired.aliases( [ first ] ) ).toEqual( [] );
+	expect( renderAfterDeadline ).not.toHaveBeenCalled();
+} );
 
 describe( 'canonical route-alias candidates', () => {
 	it( 'names query-only siblings of another inventory route; singletons and base routes are never candidates', () => {

@@ -193,6 +193,7 @@ export async function deriveTemplateClusterMembers( input: {
 	browserSample?: ReadonlySet< string >;
 	/** Normalized identities of confirmed canonical aliases; their canonical route holds the document. */
 	aliasUrls?: ReadonlySet< string >;
+	preserveStaticRoutes?: boolean;
 	/** Scoped route keys already confirmed to be platform-generated omissions. */
 	platformOmissions?: ReadonlySet< string >;
 	/** `TemplateGroupingInput.entryIsDocument`. */
@@ -289,7 +290,7 @@ export async function deriveTemplateClusterMembers( input: {
 	}
 	const isPlatformOmission = ( url: string ) => input.platformOmissions?.has( scopedRouteKey( url, input.routeScope ) );
 	const reserveSkipped = new Set< string >();
-	const canDerive = ( url: string ) => ! isPlatformOmission( url ) && ! isCaptured( url ) && ! input.browserSample?.has( normalizedUrl( url ) ) && ! reserveSkipped.has( normalizedUrl( url ) );
+	const canDerive = ( url: string ) => ! ( input.preserveStaticRoutes && new URL( url ).search ) && ! isPlatformOmission( url ) && ! isCaptured( url ) && ! input.browserSample?.has( normalizedUrl( url ) ) && ! reserveSkipped.has( normalizedUrl( url ) );
 	const reserveClosed = () => Date.now() >= pageAdmissionDeadline( queue, input.timeBudget );
 	const skipForReserve = ( members: readonly string[] ) => {
 		for ( const url of members ) {
@@ -345,6 +346,7 @@ export async function deriveTemplateClusterMembers( input: {
 		if ( decide( TEMPLATE_DECISION_TABLE.grouping.frontierRound, { candidates: candidates.length, round, maxRounds, now: Date.now(), deadline: lateDeadline, requiresCluster: true, hasCluster: input.report.groups.some( group => group.size >= 2 ) } ).outcome === 'extend' ) {
 			await extendTemplateGroups( input.report, {
 				sourceUrl: input.sourceUrl, urls: candidates, routeScope: input.routeScope, entryIsDocument: input.entryIsDocument, imageViews: input.imageViews,
+				preserveStaticRoutes: input.preserveStaticRoutes,
 				templateIdentity: input.templateIdentity, runtimeStateClasses: input.runtimeStateClasses, styleNormalization: input.styleNormalization, governors: input.governors,
 				// Never use the whole-inventory override for extra frontier work:
 				// retain the default route/byte caps and the capture-budget fraction.

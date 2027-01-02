@@ -61,7 +61,9 @@ export type RouteAdmissionCode =
 	| 'route_image_view'
 	/** A route's rendered canonical points at another route; captured once there. */
 	| 'route_alias_canonical'
-	/** A query variant's script-free server HTML is byte-identical to its query-less route; captured once there. */
+	/** A trusted static source serves the query variant at its query-free address. */
+	| 'route_alias_static_query'
+	/** Server HTML is byte-identical at both addresses; captured once. */
 	| 'route_alias_identical_document'
 	/** A route's own script moved it to another same-site route while loading; captured once there. */
 	| 'route_alias_client_redirect'

@@ -20,6 +20,7 @@ export class RouteQueue {
 	/** Queue `target`; the route that owns its identity, or undefined when it is out of scope or not admitted. */
 	enqueue( target: string, depth: number, ownership: 'linked' | 'alias' = 'linked', redirectFrom?: string ): string | undefined {
 		if (!routeInScope(target, this.routeScope)) return;
+		if (ownership === 'linked') target = this.frontier?.staticAliasTarget(target) ?? target;
 		const identity = normalizedUrl(scopedRouteKey(target, this.routeScope));
 		const existing = this.queued.get(identity);
 		// A slash or spelling redirect must replace its own request address, but

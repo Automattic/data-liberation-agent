@@ -89,7 +89,7 @@ export interface CaptureEvidenceInput {
 		/** The same allocated, root-relative destinations used by page links. */
 		links?: ReadonlyMap< string, string >;
 		excluded: ReadonlyArray< string >;
-		duplicates: ReadonlyArray< { url: string; canonicalUrl: string; path: string } >;
+		duplicates: ReadonlyArray< { url: string; canonicalUrl: string; path: string; renderedContent?: true } >;
 	};
 	states: { interactions: ReadonlyArray< InteractionStatesReport >; scroll: ReadonlyArray< ScrollStatesReport >; localizeBoxTreeUrl?: BoxTreeUrlLocalizer };
 	layout: {

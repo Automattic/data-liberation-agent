@@ -25,6 +25,7 @@
  * it. The route plan is the one shared, mutable record: the browser pass adds
  * linked canonical aliases, navigation targets and frontier cluster groups to it.
  */
+import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { findAdapter } from '../adapters/index.js';
@@ -32,7 +33,11 @@ import type { PlatformAdapter } from '../types.js';
 import { normalizeTrustedOrigins, runWithTrustedOrigins } from './media-fetch/safe-fetch.js';
 import type { MissingRoute } from './capture-usability.js';
 import type { RouteDiagnostic } from './capture-export-routes.js';
-import type { RouteLimit } from './route-budget.js';
+import { DEFAULT_CAPTURE_TIME_BUDGET_MS, type RouteLimit } from './route-budget.js';
+import { LightSourceRenderer } from './browser-kit/light-source-render.js';
+import { staticContentFacts } from './capture/static-content-facts.js';
+import { StaticFileAliases } from './route-aliases.js';
+import { TEMPLATE_DEFERRAL_LIMITS } from './template-grouping/decisions.js';
 import { sourceRequestContext, SourceRequestGovernors } from './source-request-governor.js';
 import { withInPlaceViews } from './screenshot/in-place-views.js';
 import { assertEntrypointHasContent } from './source-content.js';
@@ -79,6 +84,8 @@ export interface CaptureOptions {
 	 * named the guard behaves exactly as before. Default: nothing vouched.
 	 */
 	trustedOrigins?: string[];
+	/** The explicitly trusted source serves static files; fold queries only on rendered-content proof. */
+	staticFiles?: boolean;
 	http?: import('./capture-http.js').HttpCaptureOptions;
 	/**
 	 * Route budget shared by browser and HTTP acquisition: capture at most this
@@ -329,7 +336,10 @@ export async function captureWebsite(
 	// this path — discovery, browser request routing, media, sitemap, HTTP
 	// acquisition and each redirect hop — sees exactly that set through the
 	// capture context. Malformed entries reject here, before any work starts.
-	normalizeTrustedOrigins( options.trustedOrigins );
+	const trusted = normalizeTrustedOrigins( options.trustedOrigins );
+	if ( options.staticFiles && ! trusted.has( new URL( options.url ).origin ) ) {
+		throw new TypeError( '--static-files requires --trusted-origin for the source origin (staticFiles requires matching trustedOrigins)' );
+	}
 	const config = await captureRunConfig( options );
 	const governors = new SourceRequestGovernors({ captureDeadline: config.browser.timeBudget?.abandonAt });
 	return sourceRequestContext.run(governors, async () => {
@@ -355,13 +365,30 @@ async function runCaptureWebsite(
 	governors: SourceRequestGovernors
 ): Promise< CaptureResult > {
 	const progress = new CaptureProgressClock( config.startedAt, config.onProgress );
-	const source = await resolveEntrySource( config.entry, dependencies, governors );
-	const discovered = await discoverRoutes( config.routes, source, governors, progress );
-	const plan = await selectRoutes( config.routes, source, discovered, governors );
-	progress.emit( { phase: 'capturing', current: 0, total: plan.urls.length, urls: [ ...plan.urls ] } );
-	if ( config.acquisition === 'http' ) return captureOverHttp( config, source, plan, governors, progress );
+	const renderer = config.entry.staticFiles && config.acquisition !== 'http' ? new LightSourceRenderer( config.entry.url, governors ) : undefined;
+	const deadline = config.browser.timeBudget?.admitUntil ?? config.startedAt + DEFAULT_CAPTURE_TIME_BUDGET_MS;
+	const staticAliases = config.entry.staticFiles ? new StaticFileAliases( new URL( config.entry.url ).origin, undefined, renderer && ( async ( url, routeScope ) => {
+		if ( governors.forOrigin( url ).isPaced ) return undefined;
+		const proof = await renderer.read( url, {
+			deadline: Math.min( deadline, Date.now() + TEMPLATE_DEFERRAL_LIMITS.renderMs ), routeScope,
+			settleMs: TEMPLATE_DEFERRAL_LIMITS.settleMs, requireIdle: true,
+		}, staticContentFacts );
+		return 'value' in proof ? createHash( 'sha256' ).update( JSON.stringify( proof.value ) ).digest( 'hex' ) : undefined;
+	} ), deadline ) : undefined;
+	try {
+		const source = await resolveEntrySource( config.entry, dependencies, governors, staticAliases );
+		const discovered = await discoverRoutes( config.routes, source, governors, progress );
+		const plan = await selectRoutes( config.routes, source, discovered, governors );
+		progress.emit( { phase: 'capturing', current: 0, total: plan.urls.length, urls: [ ...plan.urls ] } );
+		if ( config.acquisition === 'http' ) return await captureOverHttp( config, source, plan, governors, progress );
+		const pass = await runBrowserPass( config.browser, source, plan, governors, progress );
+		return await finishBrowserCapture( config, source, plan, pass, governors, progress );
+	} finally {
+		await renderer?.close( deadline );
+	}
+}
 
-	const pass = await runBrowserPass( config.browser, source, plan, governors, progress );
+async function finishBrowserCapture( config: CaptureRunConfig, source: EntrySource, plan: RoutePlan, pass: Awaited< ReturnType< typeof runBrowserPass > >, governors: SourceRequestGovernors, progress: CaptureProgressClock ): Promise< CaptureResult > {
 	const mediaStartedAt = await collectSectionMedia( config.media, source, plan, pass, governors, progress );
 	const derivation = await deriveTemplateRoutes( config.derivation, source, plan, pass, governors, mediaStartedAt );
 	await observeRearrangedWidths( { outputDir: config.media.outputDir, deadline: capturedPagesDeadline( config.media ) } );
