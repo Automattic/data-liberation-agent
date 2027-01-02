@@ -261,6 +261,21 @@ function place( node: AnyNode, parent: Element, next?: AnyNode ): void {
 	if ( after ) Object.assign( after, { prev: node } );
 }
 
+const namedIds = new WeakMap< cheerio.CheerioAPI, Set< string > >();
+/** The ids a document's links, labels and accessible relations point to. */
+function referencedIds( $: cheerio.CheerioAPI ): Set< string > {
+	let ids = namedIds.get( $ );
+	if ( ! ids ) {
+		namedIds.set( $, ids = new Set() );
+		for ( const { attribs } of $( '[href*="#"],[usemap],[for],[form],[list],[headers],[aria-controls],[aria-labelledby],[aria-describedby],[aria-owns],[aria-details],[aria-activedescendant],[popovertarget],[commandfor]' ).toArray() as Element[] ) {
+			for ( const [ name, value ] of Object.entries( attribs ) ) {
+				if ( name === 'href' || name === 'usemap' ) { const at = value.indexOf( '#' ); if ( at >= 0 ) ids.add( value.slice( at + 1 ) ); } else if ( /^(?:for|form|list|headers|popovertarget|commandfor|aria-)/.test( name ) ) for ( const id of value.split( /\s+/ ) ) ids.add( id );
+			}
+		}
+	}
+	return ids;
+}
+
 class Unmergeable extends Error {
 	/** The device whose rendering could not join. */
 	device?: string;
@@ -291,7 +306,7 @@ class ComponentUnion {
 	/** Ids another element of the device's component names: the panel a button opens. */
 	private theirNamed: ReadonlySet< string > = new Set();
 
-	constructor( base: cheerio.CheerioAPI, component: Element, private readonly defaultKey: string, defaultOwn: Element, private readonly sources: DeviceSources, private readonly joining: readonly string[], private readonly boxes: ( node: Element ) => boolean ) {
+	constructor( base: cheerio.CheerioAPI, component: Element, private readonly defaultKey: string, defaultOwn: Element, private readonly sources: DeviceSources, private readonly joining: readonly string[], private readonly boxes: ( node: Element ) => boolean, private readonly named?: ( id: string ) => boolean ) {
 		this.devices = [ defaultKey ];
 		const body = base( 'body' ).get( 0 ) as Element;
 		const copy = cheerio.load( base.html( component ), null, false );
@@ -522,7 +537,10 @@ class ComponentUnion {
 	/** Leaves a container only one side has without a box on the other. */
 	private boxless( node: AnyNode, other: ReadonlySet< string > ): void {
 		if ( ! isElementNode( node ) || ! plain( node ) ) throw new Unmergeable( `<${ isElementNode( node ) ? node.tagName : 'text' }> cannot lose its box` ); // failure-class: representability:block
-		if ( node.attribs.id && other.has( node.attribs.id ) ) throw new Unmergeable( `#${ node.attribs.id } holds other content` ); // failure-class: representability:block
+		// Each device can have a box of this id around other content (a section that
+		// holds only the form on a phone, form and address on a desktop). That is
+		// two boxes, and the default's keeps the id, where nothing refers to it.
+		if ( node.attribs.id && other.has( node.attribs.id ) && ( this.named?.( node.attribs.id ) ?? true ) ) throw new Unmergeable( `#${ node.attribs.id } holds other content` ); // failure-class: representability:block
 	}
 
 	/** A container only `key` has, around nodes the tree already holds. */
@@ -691,21 +709,22 @@ export interface MergedCopies {
 /**
  * Merges the renderings `devices` have of the component `id` into the default
  * one, leaving out devices that cannot join. Undefined when none can, or when
- * one of `required` cannot.
+ * one of `required` cannot. With `sameIdApart`, a box of one id that holds other
+ * content on two devices may be two boxes.
  */
-export function mergeDeviceCopies( base: cheerio.CheerioAPI, id: string, defaultKey: string, devices: readonly string[], required: ReadonlySet< string >, sources: DeviceSources, baseIds: ReadonlyMap<string, Element[]> = indexElements( base( '[id]' ), node => node.attribs.id ) ): MergedCopies | undefined {
+export function mergeDeviceCopies( base: cheerio.CheerioAPI, id: string, defaultKey: string, devices: readonly string[], required: ReadonlySet< string >, sources: DeviceSources, baseIds: ReadonlyMap<string, Element[]> = indexElements( base( '[id]' ), node => node.attribs.id ), sameIdApart = false ): MergedCopies | undefined {
 	const unique = ( found: Element[] | undefined ) => found?.length === 1 ? found[ 0 ] : undefined;
 	const find = ( key: string ) => unique( sources( key )?.ids.get( id ) );
 	const component = unique( baseIds.get( id ) );
 	const own = find( defaultKey );
 	if ( ! component || ! own || ( ATOMIC.has( component.tagName ) && component.tagName !== 'img' ) ) return undefined;
 	const all = devices.filter( find );
-	const merge = ( boxes: ( node: Element ) => boolean ): MergedCopies | undefined => {
+	const merge = ( boxes: ( node: Element ) => boolean, named?: ( id: string ) => boolean ): MergedCopies | undefined => {
 		let joining = all;
 		while ( joining.length && [ ...required ].every( key => joining.includes( key ) ) ) {
 			let current: string | undefined;
 			try {
-				const union = new ComponentUnion( base, component, defaultKey, own, sources, joining, boxes );
+				const union = new ComponentUnion( base, component, defaultKey, own, sources, joining, boxes, named );
 				for ( current of joining ) union.add( current, find( current )!, sources( current )! );
 				current = undefined;
 				return { ...union.finish( value => baseIds.has( value ) ), devices: joining };
@@ -720,6 +739,8 @@ export function mergeDeviceCopies( base: cheerio.CheerioAPI, id: string, default
 	};
 	const merged = merge( textBox );
 	if ( merged?.devices.length === all.length ) return merged;
-	const strict = merge( plain );
-	return strict && strict.devices.length > ( merged?.devices.length ?? 0 ) ? strict : merged;
+	const most = ( left: MergedCopies | undefined, right: MergedCopies | undefined ) => right && right.devices.length > ( left?.devices.length ?? 0 ) ? right : left;
+	const strict = most( merged, merge( plain ) );
+	if ( ! sameIdApart || strict?.devices.length === all.length ) return strict;
+	return most( strict, merge( textBox, name => [ defaultKey, ...all ].some( key => referencedIds( sources( key )!.$ ).has( name ) ) ) );
 }

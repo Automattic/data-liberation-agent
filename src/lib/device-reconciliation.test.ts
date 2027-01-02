@@ -554,6 +554,23 @@ describe( 'device component reconciliation', () => {
 			expect( shownOn( body, 'tablet' )( 'h2' ).find( 'span,img' ).length ).toBe( cheerio.load( phone )( 'span,img' ).length );
 		} );
 
+		describe( 'behind the section that holds it on the desktop', () => {
+			const form = '<div id="form"><p>Write to us</p></div>', address = '<div id="address"><p>Market street 4</p></div>';
+			const pages = ( more = '' ) => [ `<section id="contact"><div id="left">${ form }</div><div id="right">${ address }</div></section>${ photo }${ more }`, `<section id="contact">${ form }</section>${ address }${ photo }${ more }` ] as const;
+
+			it( 'is stored once, and the phone keeps its own section around the form', () => {
+				const body = merge( ...pages() ), phone = shownOn( body, 'tablet' );
+				expect( [ 'Write to us', 'Market street 4' ].map( text => cheerio.load( body )( `p:contains("${ text }")` ).length ) ).toEqual( [ 1, 1 ] );
+				expect( cheerio.load( body )( '[id="contact"]' ) ).toHaveLength( 1 );
+				expect( phone( 'section:contains("Write to us")' ).last().text() ).not.toContain( 'Market street' );
+				expect( shownOn( body, 'desktop' )( '#contact #right' ).text() ).toBe( 'Market street 4' );
+			} );
+
+			it( 'is stored per device when a link leads to that section', () => {
+				expect( cheerio.load( merge( ...pages( '<a id="jump" href="#contact">Contact</a>' ) ) )( 'p:contains("Market street 4")' ) ).toHaveLength( 2 );
+			} );
+		} );
+
 		it( 'is stored once in the order of each device', () => {
 			const card = ( name: string ) => `<div id="${ name }"><p>About ${ name }</p></div>`, names = [ 'bread', 'cake', 'pie' ];
 			const body = merge( `<div id="stack" class="stack">${ names.map( card ).join( '' ) }</div>`, `<div id="stack" class="stack">${ [ 'pie', 'bread', 'cake' ].map( card ).join( '' ) }</div>` );
@@ -699,17 +716,22 @@ describe( 'device component reconciliation', () => {
 		expect( phone( 'heading' ) ).toMatch( /left:5px.*grid-area:1 \/ 1 \/ 2 \/ 2;align-self:start;margin-top:-31px;margin-bottom:1px$/ );
 	} );
 
+	it( 'renders each device\'s own layout when one moves a shared item out of a box along with the wrapper around it', () => {
+		const pages = {
+			desktop: '<div id="column"><div><p id="title">Our shop</p></div><div id="box" class="box"><p id="city">Old town</p><div><i id="mark">*</i></div></div></div>',
+			tablet: '<div id="column"><div><p id="title">Our shop</p></div><div id="box" class="box"><p id="city">Old town</p></div><div><i id="mark">*</i></div></div>',
+		};
+		const { body } = reconcileDeviceDocuments( { desktop: document( pages.desktop ), tablet: document( pages.tablet ) }, selection, () => 'p{margin:0}' );
+		// Two boxes share the id, so only the desktop's has it.
+		for ( const device of [ 'desktop', 'tablet' ] as const ) expect( shownOn( body, device )( '#column' ).prop( 'outerHTML' )!.replace( ' id="box"', '' ) ).toBe( pages[ device ].replace( ' id="box"', '' ) );
+		expect( cheerio.load( body )( '#mark,[id="box"]' ) ).toHaveLength( 2 );
+	} );
+
 	it.each( [
 		{
 			kind: 'into a card only it has, in another section',
 			desktop: '<section id="welcome"><h2 id="greeting">Fresh bread</h2><div class="cell"><a id="order" href="/order/">Order</a></div></section><section id="breads"><p id="list">Our breads</p></section>',
 			tablet: '<section id="breads"><p id="list">Our breads</p><div id="card" aria-describedby="order"><p id="offer">Today only</p><a id="order" href="/order/">Order</a></div></section>',
-		},
-		{
-			// Left in the box, the item's own wrapper would hold open the space the item had.
-			kind: 'out of a box along with the wrapper around it',
-			desktop: '<div id="column"><div><p id="title">Our shop</p></div><div id="box" class="box"><p id="city">Old town</p><div><i id="mark">*</i></div></div></div>',
-			tablet: '<div id="column"><div><p id="title">Our shop</p></div><div id="box" class="box"><p id="city">Old town</p></div><div><i id="mark">*</i></div></div>',
 		},
 	] )( 'renders each device\'s own layout when one moves a shared item $kind', ( { desktop, tablet } ) => {
 		const documents = { desktop: document( desktop ), tablet: document( tablet ) };
