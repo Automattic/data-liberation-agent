@@ -1672,38 +1672,40 @@ describe( 'captureTriggeredDialogs', () => {
 	);
 
 	it.skipIf( skipBrowserTests )(
-		'only clicks the first eight unambiguous dialog triggers',
+		'clicks the menu first and only seven other unambiguous dialog triggers',
 		async ({ newPage }) => {
 
 			const page = await newPage( { viewport: { width: 1200, height: 800 } } );
 			{
 				await page.setContent( `<!doctype html><body>
-				<div id="candidates"></div>
 				<button id="ambiguous" aria-haspopup="true">Ambiguous popup</button>
-				<button id="menu" aria-haspopup="menu">Menu</button>
 				<button id="disabled" aria-haspopup="dialog" aria-disabled="true">Disabled</button>
 				<a id="navigation" href="/account" aria-haspopup="dialog">Account</a>
+				<div id="candidates"></div>
+				<button id="menu" aria-haspopup="menu">Menu</button>
 				<script>
 					window.clicked = [];
+					const recordDialog = button => button.addEventListener('click', () => {
+						window.clicked.push(button.id);
+						const dialog = document.createElement('dialog');
+						dialog.id = 'dialog-' + button.id;
+						dialog.setAttribute('role', 'dialog');
+						dialog.innerHTML = '<button type="button" aria-label="Close">Close</button>';
+						dialog.addEventListener('cancel', () => dialog.remove());
+						document.body.append(dialog);
+						dialog.showModal();
+					});
+					recordDialog(document.querySelector('#menu'));
 					const candidates = document.querySelector('#candidates');
 					for (let index = 0; index < 10; index++) {
 						const button = document.createElement('button');
 						button.id = 'candidate-' + index;
 						button.setAttribute('aria-haspopup', 'dialog');
 						button.textContent = 'Candidate ' + index;
-						button.addEventListener('click', () => {
-							window.clicked.push(button.id);
-							const dialog = document.createElement('dialog');
-							dialog.id = 'dialog-' + index;
-							dialog.setAttribute('role', 'dialog');
-							dialog.innerHTML = '<button type="button" aria-label="Close">Close</button>';
-							dialog.addEventListener('cancel', () => dialog.remove());
-							document.body.append(dialog);
-							dialog.showModal();
-						});
+						recordDialog(button);
 						candidates.append(button);
 					}
-					for (const id of ['ambiguous', 'menu', 'disabled', 'navigation']) {
+					for (const id of ['ambiguous', 'disabled', 'navigation']) {
 						document.querySelector('#' + id).addEventListener('click', event => {
 							event.preventDefault();
 							window.clicked.push(id);
@@ -1720,7 +1722,7 @@ describe( 'captureTriggeredDialogs', () => {
 				expect( report.states ).toHaveLength( 8 );
 				expect( report.states.every( ( state ) => state.status === 'captured' ) ).toBe( true );
 				expect( clicked ).toEqual(
-					Array.from( { length: 8 }, ( _, index ) => `candidate-${ index }` )
+					[ 'menu', ...Array.from( { length: 7 }, ( _, index ) => `candidate-${ index }` ) ]
 				);
 			}
 		},
