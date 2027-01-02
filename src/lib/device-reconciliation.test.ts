@@ -688,9 +688,9 @@ describe( 'device component reconciliation', () => {
 		// The phone still loads the file its own document loads.
 		expect( $( 'source' ).toArray().map( node => node.attribs.srcset ) ).toEqual( [ rendition( phone ) ] );
 	} );
-	it( 'stores a picture column once when a phone puts it last and a tablet loads a file of its own', () => {
+	it( 'stores a picture column once when a phone puts it last and each device loads a file of its own', () => {
 		const picture = ( quality: string ) => `<div id="picture"><img id="photo" alt="Cake" src="${ rendition( `fit/w_1920,h_1920,al_c,q_${ quality }` ) }" style="width:100%;height:100%;object-fit:cover"></div>`, words = '<div id="words"><h2>Fresh cake</h2></div>';
-		const pages = { desktop: [ picture( '85' ), words ], tablet: [ picture( '90' ), words ], phone: [ words, picture( '85' ) ] };
+		const pages = { desktop: [ picture( '85' ), words ], tablet: [ picture( '90' ), words ], phone: [ words, picture( '80' ) ] };
 		const documents = Object.fromEntries( Object.entries( pages ).map( ( [ device, columns ] ) => [ device, document( `<section id="row"><div id="columns" class="columns">${ columns.join( '' ) }</div></section>` ) ] ) );
 		const css = `p{margin:0}.columns{display:flex}`;
 		const { body, reconciled } = reconcileDeviceDocuments( documents, { ...selection, documents: [ 'desktop', 'phone', 'tablet' ] }, () => css );
