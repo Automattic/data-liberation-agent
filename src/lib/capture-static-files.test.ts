@@ -6,6 +6,26 @@ import { captureWebsite } from '../index.js';
 import { parseCliOptions } from '../options.js';
 import { readDocument } from './parsed-documents.js';
 import { checkSelfConsistency } from './fidelity/self-consistency.js';
+import { observeStaticPageQuiet, waitForStaticPageQuiet } from './screenshot/static-page-quiet.js';
+
+it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'static quiet frames skip the fixed wait but include delayed page timers', async ( { newPage, serve } ) => {
+	const { origin } = await serve( ( _req, res ) => {
+		res.writeHead( 200, { 'Content-Type': 'text/html' } ).end( '<!doctype html><p>Ready</p>' );
+	} );
+	const source = await newPage();
+	await observeStaticPageQuiet( source );
+	await source.goto( origin );
+	const bound = 1_500;
+	const started = performance.now();
+	expect( await waitForStaticPageQuiet( source, bound ) ).toBe( 'quiet' );
+	expect( performance.now() - started ).toBeLessThan( bound );
+
+	await source.evaluate( () => {
+		window.setTimeout( () => document.querySelector( 'p' )!.append( ' after timer' ), 400 );
+	} );
+	expect( await waitForStaticPageQuiet( source, bound ) ).toBe( 'quiet' );
+	expect( await source.locator( 'p' ).textContent() ).toBe( 'Ready after timer' );
+} );
 
 const page = ( title: string, content = '' ) => `<!doctype html><html><head><title>${ title }</title></head><body><main><h1>${ title }</h1>${ content }</main></body></html>`;
 

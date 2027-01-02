@@ -87,6 +87,10 @@ export async function settleScriptMotion(page: Page, budgetMs = SCRIPT_MOTION_BU
 		const deadline = performance.now() + budgetMs;
 		const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
 		const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+		const frameBefore = (ms: number) => new Promise<void>(resolve => {
+			const fallback = window.setTimeout(() => { cancelAnimationFrame(next); resolve(); }, ms);
+			const next = requestAnimationFrame(() => { window.clearTimeout(fallback); resolve(); });
+		});
 		const swept = initial.scrollTriggered && initial.resizes !== (scope.__dlaScriptMotionSettledResizes ?? 0);
 		if (swept) {
 			const root = document.scrollingElement ?? document.documentElement;
@@ -145,12 +149,12 @@ export async function settleScriptMotion(page: Page, budgetMs = SCRIPT_MOTION_BU
 			lastMotion = state?.at ?? NaN;
 			quiet = (state?.quietMs ?? Infinity) >= quietMs && silentFrames >= 3 && !running();
 			if (!quiet && performance.now() >= fadesFrom) readFades();
-			if (!quiet) await Promise.race([frame(), wait(Math.max(0, deadline - performance.now()))]);
+			if (!quiet) await frameBefore(Math.max(0, deadline - performance.now()));
 		}
 		let fading = quiet ? [] : fadingIn();
 		const extended = performance.now() + extensionMs;
 		while (fading.length && performance.now() < extended) {
-			await Promise.race([frame(), wait(Math.max(0, extended - performance.now()))]);
+			await frameBefore(Math.max(0, extended - performance.now()));
 			readFades();
 			// Only the entrances that were unfinished at the deadline: slides that
 			// start fading in now belong to endless motion.

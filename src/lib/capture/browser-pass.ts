@@ -179,6 +179,7 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 		telemetryRequest: page.telemetryRequest,
 		resolveClientRedirect: liberation?.resolveClientRedirect,
 		preserveQueryRoutes: Boolean( source.staticFileAliases ),
+		staticFiles: Boolean( source.staticFileAliases ),
 		beforeFluid: liberation?.beforeFluid,
 		beforeSerialize: liberation?.beforeSerialize,
 		contentFrameSelectors: page.contentFrameSelectors,

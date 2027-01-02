@@ -1,6 +1,7 @@
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import { documentCanScroll, settleDocument } from './page-helpers.js';
+import { waitForStaticPageQuiet } from './static-page-quiet.js';
 import { orElse } from '../failure-class.js';
 import { INITIAL_SCROLL_CLASS_ATTRIBUTE } from './initial-document.js';
 import { SCROLL_STATES_SCHEMA } from '../diagnostics/schemas.js';
@@ -281,7 +282,7 @@ async function probeFloatingControls( page: Page ): Promise< ScrollToggle[] > {
 		document.documentElement.scrollHeight - innerHeight, Math.max( min, innerHeight * screens )
 	) ), { screens: FLOATING_PROBE_SCREENS, min: FLOATING_PROBE_MIN_PX } );
 	const settled = async (): Promise< Map< string, FloatingSnapshot > > => {
-		await settleDocument( page, 'scroll-state', { quietMs: FLOATING_SCROLL_PAUSE_MS, timeoutMs: SETTLE_MAX_WAIT_MS, animations: true } );
+		await settleScroll( page );
 		return floating();
 	};
 	let selectors: string[] | undefined;
@@ -431,7 +432,7 @@ async function returnToTop( page: Page ): Promise< void > {
 	const from = await page.evaluate( () => window.scrollY );
 	for ( const share of from > 0 ? [ 0.6, 0.3, 0.1, 0 ] : [ 0 ] ) {
 		await scrollPage( page, Math.floor( from * share ) );
-		await page.waitForTimeout( FLOATING_SCROLL_PAUSE_MS );
+		if ( ! await waitForStaticPageQuiet( page, FLOATING_SCROLL_PAUSE_MS ) ) await page.waitForTimeout( FLOATING_SCROLL_PAUSE_MS );
 	}
 }
 
@@ -670,8 +671,14 @@ function parseInlineStyle( styleText: string ): Map< string, string > {
 }
 
 /** Snapshot candidate containers once class/style writes and the transitions they start have settled. */
+async function settleScroll( page: Page ): Promise<void> {
+	if ( ! await waitForStaticPageQuiet( page, SETTLE_MAX_WAIT_MS ) ) {
+		await settleDocument( page, 'scroll-state', { quietMs: SETTLE_SAMPLE_INTERVAL_MS, timeoutMs: SETTLE_MAX_WAIT_MS, animations: true } );
+	}
+}
+
 async function settledSnapshot( page: Page ): Promise< ContainerSnapshot[] > {
-	await settleDocument( page, 'scroll-state', { quietMs: SETTLE_SAMPLE_INTERVAL_MS, timeoutMs: SETTLE_MAX_WAIT_MS, animations: true } );
+	await settleScroll( page );
 	return snapshotContainers( page );
 }
 
