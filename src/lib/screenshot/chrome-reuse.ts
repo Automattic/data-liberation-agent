@@ -392,12 +392,12 @@ const FOOTER_BUTTONS_MS = 20_000;
  * recorded, and the replayable ones' triggers are marked reused, so the
  * route's dialog probe does not click them again.
  */
-export async function probeUnmatchedChrome( page: Page, url: string, chrome: ChromeReuse, states: CapturedDialogInteraction[], opensElsewhere?: ChromeOpensElsewhere ): Promise< ChromeReuse > {
+export async function probeUnmatchedChrome( page: Page, url: string, chrome: ChromeReuse, states: CapturedDialogInteraction[], opensElsewhere?: ChromeOpensElsewhere, remainingMs?: () => number ): Promise< ChromeReuse > {
 	const roots = chrome.unmatchedRoots ?? [];
 	if ( ! roots.length ) return chrome;
 	await page.evaluate( markReusedChrome, { roots, rejected: [], attribute: CHROME_ROOT_ATTRIBUTE } );
 	try {
-		await captureTriggeredDialogs( page, url, { launcherSkip: OUTSIDE_CHROME, skip: chrome.skip, navigationSkip: '*', states, retryUnopened: true, opensElsewhere } );
+		await captureTriggeredDialogs( page, url, { launcherSkip: OUTSIDE_CHROME, skip: chrome.skip, navigationSkip: '*', states, retryUnopened: true, opensElsewhere, remainingMs } );
 	} finally {
 		await page.evaluate( clearChromeAttributes, [ CHROME_ROOT_ATTRIBUTE ] ).catch( orElse( undefined ) );
 	}
@@ -435,7 +435,7 @@ export async function probeChromeOnPage(
 	if ( landmarks.length ) {
 		const release = await lockMainFrameNavigation( page );
 		try {
-			states = ( await withReadOnlyProbes( page, () => captureTriggeredDialogs( page, url, { launcherSkip: OUTSIDE_CHROME, retryUnopened: true } ) ) ).states;
+			states = ( await withReadOnlyProbes( page, () => captureTriggeredDialogs( page, url, { launcherSkip: OUTSIDE_CHROME, retryUnopened: true, remainingMs: () => SHARED_CHROME_PROBE_MS - ( Date.now() - startedAt ) } ) ) ).states;
 			states.push( ...await withReadOnlyProbes( page, () => captureSelectableSetStates( page, { skip: OUTSIDE_CHROME } ) ) );
 		} finally {
 			await release();

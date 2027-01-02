@@ -146,7 +146,7 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 	// own controls exhaust their budget still records it.
 	step( { id: 'chrome-dialogs', bound: { probeBudgetMs: SHARED_CHROME_PROBE_MS }, guard: 'read-only', when: c => Boolean( c.state.chrome?.unmatchedRoots?.length ), run: async c => {
 		await withReadOnlyProbes( c.page, () => dismissOverlays( c.page ) );
-		c.state.chrome = await probeUnmatchedChrome( c.page, c.url, c.state.chrome!, c.state.chromeStates, chromeOpensElsewhere( c.page, c.sharedChrome, c.state.chrome ) );
+		c.state.chrome = await probeUnmatchedChrome( c.page, c.url, c.state.chrome!, c.state.chromeStates, chromeOpensElsewhere( c.page, c.sharedChrome, c.state.chrome ), c.probeRemainingMs );
 		c.state.chromeProbed.chrome = true;
 		if ( c.sharedChrome && c.state.chrome.learn && ! phoneOnlyChrome( c ) ) {
 			await learnSharedChrome( c.page, c.sharedChrome, c.page.url(), c.state.chrome.learn, c.state.chrome.states );
@@ -236,7 +236,7 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		// Leave cover buttons and the player under them for the final scripted press, see `mediaCoverSkip`.
 		const mediaButtons = hasCoveredMediaCandidate( c.scriptedLinkSignatures ) ? `button[${ MEDIA_COVER_STAMP }], ${ coveredPlayerSkip }` : undefined;
 		c.state.interactions = withoutChromeMarks( await captureTriggeredDialogs( c.page, c.url, {
-			states, popupTriggers, opensElsewhere, onRoutesIncomplete,
+			states, popupTriggers, opensElsewhere, onRoutesIncomplete, remainingMs: c.probeRemainingMs,
 			...( skip ? { skip, disclosedSkip } : {} ),
 			...( mediaButtons ? { launcherSkip: mediaButtons } : {} ),
 			...( skip || mediaButtons ? { navigationSkip: SkipSet.of( c.state.excluded.skip, c.componentBaseline.skip, mediaButtons ).selector() ?? '' } : {} ),
@@ -259,7 +259,7 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 	} } ),
 	// Like `chrome-dialogs`, this is shared chrome and has the one-time allotment.
 	step( { id: 'shared-chrome', bound: { probeBudgetMs: SHARED_CHROME_PROBE_MS }, guard: 'read-only', when: phoneOnlyChrome, run: async c => {
-		const states = await probePhoneOnlyChrome( c.page, c.url, c.state.chrome!.phoneRoots!, c.reflowPhoneViewport!, chromeOpensElsewhere( c.page, c.sharedChrome, c.state.chrome ) );
+		const states = await probePhoneOnlyChrome( c.page, c.url, c.state.chrome!.phoneRoots!, c.reflowPhoneViewport!, chromeOpensElsewhere( c.page, c.sharedChrome, c.state.chrome ), c.probeRemainingMs );
 		c.state.interactions?.states.push( ...states );
 		c.state.chromeProbed.phoneOnly = true;
 	} } ),

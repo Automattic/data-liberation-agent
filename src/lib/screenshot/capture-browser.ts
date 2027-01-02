@@ -8,6 +8,7 @@ import { connectBrowser } from '../browser-kit/index.js';
 import { orElse } from '../failure-class.js';
 import { sendLog } from './capture-log.js';
 import type { CaptureLogSink } from './types.js';
+import { windowHeightRuns, type WindowHeightRun } from './interaction-capture.js';
 
 const MAX_CRASH_RELAUNCHES = 3;
 
@@ -19,11 +20,18 @@ export class CaptureBrowser {
 	private crashRelaunch: Promise< boolean > | null = null;
 	private crashRelaunches = 0;
 
-	private constructor( public current: Browser, private readonly server: CaptureLogSink | undefined, private readonly stopped: () => boolean ) {}
+	private constructor( public current: Browser, private readonly server: CaptureLogSink | undefined, private readonly stopped: () => boolean, private readonly heights: WindowHeightRun ) {}
 
-	/** `stopped` is true once the capture returned or the time budget closed the browser on purpose. */
-	static async launch( server: CaptureLogSink | undefined, stopped: () => boolean ): Promise< CaptureBrowser > {
-		return new CaptureBrowser( ( await connectBrowser( {} ) ) as unknown as Browser, server, stopped );
+	/** `stopped` is true once the capture returned or the time budget closed the browser on purpose, at `abandonAt`. */
+	static async launch( server: CaptureLogSink | undefined, stopped: () => boolean, abandonAt?: number ): Promise< CaptureBrowser > {
+		const heights: WindowHeightRun = { known: new Map(), abandonAt };
+		return new CaptureBrowser( await CaptureBrowser.connect( heights ), server, stopped, heights );
+	}
+
+	private static async connect( heights: WindowHeightRun ): Promise< Browser > {
+		const browser = ( await connectBrowser( {} ) ) as unknown as Browser;
+		windowHeightRuns.set( browser, heights );
+		return browser;
 	}
 
 	replaceCrashed( crashed: Browser ): Promise< boolean > {
@@ -35,14 +43,14 @@ export class CaptureBrowser {
 			this.crashRelaunches++;
 			sendLog( this.server, '[restart] browser disconnected mid-segment; relaunching' );
 			void crashed.close().catch( orElse( undefined ) );
-			this.crashRelaunch = connectBrowser( {} )
+			this.crashRelaunch = CaptureBrowser.connect( this.heights )
 				.then(
 					async ( next ) => {
 						if ( this.stopped() ) {
 							await next.close().catch( orElse( undefined ) );
 							return false;
 						}
-						this.current = next as unknown as Browser;
+						this.current = next;
 						this.restarts++;
 						return true;
 					},
@@ -59,7 +67,7 @@ export class CaptureBrowser {
 	async restart(): Promise< void > {
 		sendLog( this.server, `[restart] closing browser after ${ this.urlsSinceRestart } URLs` );
 		await this.current.close().catch( orElse( undefined ) );
-		this.current = ( await connectBrowser( {} ) ) as unknown as Browser;
+		this.current = await CaptureBrowser.connect( this.heights );
 		this.restarts++;
 		this.urlsSinceRestart = 0;
 	}

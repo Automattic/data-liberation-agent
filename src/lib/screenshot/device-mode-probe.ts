@@ -41,7 +41,8 @@ export async function probePhoneOnlyChrome(
 	url: string,
 	roots: readonly string[],
 	phone: { width: number; height: number },
-	opensElsewhere?: ChromeOpensElsewhere
+	opensElsewhere?: ChromeOpensElsewhere,
+	remainingMs?: () => number
 ): Promise< CapturedDialogInteraction[] > {
 	await ensurePageHelpers(page);
 	const marks = [ CHROME_ROOT_ATTRIBUTE, DESKTOP_CONTROL_ATTRIBUTE ];
@@ -77,7 +78,7 @@ export async function probePhoneOnlyChrome(
 		await page.setViewportSize( phone );
 		await settle();
 		await restoreTopScrollState( page );
-		const report = await captureTriggeredDialogs( page, url, { launcherSkip: OUTSIDE_CHROME, skip: `[${ DESKTOP_CONTROL_ATTRIBUTE }],[${ CHROME_REUSED_ATTRIBUTE }]`, retryUnopened: true, opensElsewhere } );
+		const report = await captureTriggeredDialogs( page, url, { launcherSkip: OUTSIDE_CHROME, skip: `[${ DESKTOP_CONTROL_ATTRIBUTE }],[${ CHROME_REUSED_ATTRIBUTE }]`, retryUnopened: true, opensElsewhere, remainingMs } );
 		const marker = new RegExp( `\\s(?:${ marks.join( '|' ) })(?:="")?`, 'g' );
 		return canonicalizeInteractionReport( report, html => html.replace( marker, '' ) ).states;
 	} finally {
