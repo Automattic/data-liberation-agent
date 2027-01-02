@@ -543,6 +543,17 @@ describe( 'device component reconciliation', () => {
 			expect( cheerio.load( body )( '.column' ).attr( 'data-blocks-engine-capture-device-inline' ) ).toContain( 'display:contents' );
 		} );
 
+		it.each( [
+			[ 'a heading whose words a phone puts in containers', 'Fresh bread', '<span class="words"><span>Fresh bread</span></span>' ],
+			[ 'a heading whose words the desktop puts in a container', '<span class="words">Fresh bread</span>', 'Fresh bread' ],
+			[ 'a heading with a picture only the phone has before its words', 'Fresh bread', '<img alt="Loaf" src="https://cdn.test/loaf.png">Fresh bread' ],
+		] )( 'keeps %s', ( _case, desktop, phone ) => {
+			const title = ( words: string ) => `<div id="title"><a href="/bread/"><h2>${ words }</h2></a></div>`;
+			const body = merge( `<div class="column"><div>${ title( desktop ) }</div></div>${ photo }`, `${ title( phone ) }${ photo }` );
+			for ( const device of [ 'desktop', 'tablet' ] ) expect( shownOn( body, device )( 'h2' ).text() ).toBe( 'Fresh bread' );
+			expect( shownOn( body, 'tablet' )( 'h2' ).find( 'span,img' ).length ).toBe( cheerio.load( phone )( 'span,img' ).length );
+		} );
+
 		it( 'is stored once in the order of each device', () => {
 			const card = ( name: string ) => `<div id="${ name }"><p>About ${ name }</p></div>`, names = [ 'bread', 'cake', 'pie' ];
 			const body = merge( `<div id="stack" class="stack">${ names.map( card ).join( '' ) }</div>`, `<div id="stack" class="stack">${ [ 'pie', 'bread', 'cake' ].map( card ).join( '' ) }</div>` );
