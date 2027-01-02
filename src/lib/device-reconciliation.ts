@@ -417,6 +417,7 @@ function reconcileDevices( documents: Record<string, string>, selection: DeviceD
 		mergedIds = byId( merged );
 		context = structuralContext();
 	}
+	const renamedCopies = ( key: string ) => merged( `[${ ONLY }="${ key }"][id$="${ copyId( '', key ) }"]` ).length;
 	// Copies without an id of their own differ inside the component around them.
 	const ownerIds = new Map<Element, string>();
 	const hiddenOwners = new Set<string>();
@@ -434,13 +435,35 @@ function reconcileDevices( documents: Record<string, string>, selection: DeviceD
 		const stored = repeatedTexts( merged, component );
 		const union = stored && mergeDeviceCopies( base, id, selection.defaultDocument, [ ...reconciled ], reconciled, sources, baseIds );
 		if ( ! union || repeatedTexts( cheerio.load( union.html ) ) >= stored ) continue;
-		const copies = ( key: string ) => merged( `[${ ONLY }="${ key }"][id$="${ copyId( '', key ) }"]` ).length;
-		const before = new Map( [ ...reconciled ].map( key => [ key, copies( key ) ] ) );
+		const before = new Map( [ ...reconciled ].map( key => [ key, renamedCopies( key ) ] ) );
 		component.replaceWith( union.html );
 		mergedIds = byId( merged );
 		context = structuralContext();
 		for ( const key of reconciled ) {
-			if ( devices[ key ]!.divergedComponents ) devices[ key ]!.divergedComponents! -= before.get( key )! - copies( key );
+			if ( devices[ key ]!.divergedComponents ) devices[ key ]!.divergedComponents! -= before.get( key )! - renamedCopies( key );
+			for ( const [ from, to ] of union.segments.get( key ) ?? [] ) sharedSegments.set( key, ( sharedSegments.get( key ) ?? new Map() ).set( from, to ) );
+		}
+	}
+	// Copies in different containers of one component (a box only the desktop
+	// puts around them) merge with that component.
+	const deviceContent = ( root: cheerio.Cheerio<Element> ) => root.find( `[${ ONLY }]` ).addBack( `[${ ONLY }]` ).filter( ( _i, island ) => merged( island ).text().trim() !== '' || merged( island ).is( 'img,svg,video' ) || merged( island ).find( 'img,svg,video' ).length > 0 ).length;
+	for ( const id of merged( `[${ HIDE }][id]` ).toArray().map( node => node.attribs.id! ) ) {
+		const node = merged( `[${ HIDE }][id]` ).toArray().find( other => other.attribs.id === id );
+		if ( ! node || merged( node ).closest( `[${ ONLY }],header,footer` ).length ) continue;
+		const copies = node.attribs[ HIDE ]!.split( ' ' ).flatMap( key => merged( `[${ ONLY }="${ key }"]` ).toArray().filter( other => other.attribs.id === copyId( id, key ) ) );
+		const around = copies.length && merged( node ).parents( `[id][${ NODE }]` ).toArray().find( parent => copies.every( copy => merged.contains( parent, copy ) ) );
+		if ( ! around || around.attribs[ HIDE ] || [ around, ...merged( around ).find( '[id]' ).toArray() ].some( inner => apart.has( inner.attribs.id! ) ) ) continue;
+		const union = mergeDeviceCopies( base, around.attribs.id!, selection.defaultDocument, [ ...reconciled ], reconciled, sources, baseIds );
+		if ( ! union ) continue;
+		const component = merged( union.html ) as cheerio.Cheerio<Element>;
+		if ( deviceContent( component ) >= deviceContent( merged( around ) ) ) continue;
+		const before = new Map( [ ...reconciled ].map( key => [ key, renamedCopies( key ) ] ) );
+		merged( around ).replaceWith( component );
+		mergedIds = byId( merged );
+		mergedNodes = byNodeId( merged );
+		context = structuralContext();
+		for ( const key of reconciled ) {
+			if ( devices[ key ]!.divergedComponents ) devices[ key ]!.divergedComponents! -= before.get( key )! - renamedCopies( key );
 			for ( const [ from, to ] of union.segments.get( key ) ?? [] ) sharedSegments.set( key, ( sharedSegments.get( key ) ?? new Map() ).set( from, to ) );
 		}
 	}
