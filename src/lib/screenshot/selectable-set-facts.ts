@@ -41,8 +41,11 @@ type ActivationResult = { ok: true; external: boolean } | { ok: false; error: st
 export function createSelectableProbe( options: SelectableProbeOptions ) {
 	const globalWithName = globalThis as typeof globalThis & { __name?: ( fn: unknown ) => unknown };
 	if ( typeof globalWithName.__name === 'undefined' ) globalWithName.__name = ( fn ) => fn;
-	const deadline = Date.now() + options.maxDriveMs;
-	const expired = () => Date.now() >= deadline;
+	// Capture can freeze the source's calendar time for reproducible rendering.
+	// Probe windows still need an advancing, monotonic clock.
+	const now = performance.now.bind( performance );
+	const deadline = now() + options.maxDriveMs;
+	const expired = () => now() >= deadline;
 	const wait = ( ms: number ) => new Promise( ( resolve ) => setTimeout( resolve, ms ) );
 	const observationWindowMs = Math.min( 2_500, Math.max( options.settleMs * 4, 1_200 ) );
 	const sourceSelector = ( element: Element ) => window.__dlaPage.selectorPath( element, { stop: document.body, prefix: 'body > ', id: 'unique-target', index: 'if-repeated', escape: 'punctuation' } );
@@ -96,14 +99,14 @@ export function createSelectableProbe( options: SelectableProbeOptions ) {
 	// settle window, so late asynchronous responses are still observed;
 	// callers that compare regions keep their own bounded change polling.
 	const observeSettle = () => {
-		const started = Date.now();
-		let lastMutation = 0;
-		let lastScroll = 0;
-		const observer = new MutationObserver( () => { lastMutation = Date.now(); } );
+		const started = now();
+		let lastMutation = -Infinity;
+		let lastScroll = -Infinity;
+		const observer = new MutationObserver( () => { lastMutation = now(); } );
 		observer.observe( document, { subtree: true, childList: true, attributes: true, characterData: true } );
 		// A smooth scroll passes the positions between its ends, and a listener
 		// marks each one it passes, so the state is not settled until it stops.
-		const onScroll = () => { lastScroll = Date.now(); };
+		const onScroll = () => { lastScroll = now(); };
 		document.addEventListener( 'scroll', onScroll, { capture: true, passive: true } );
 		const stop = () => {
 			observer.disconnect();
@@ -111,14 +114,14 @@ export function createSelectableProbe( options: SelectableProbeOptions ) {
 		};
 		const settled = () => new Promise< void >( ( resolve ) => {
 			const tick = () => {
-				const now = Date.now();
-				const elapsed = now - started;
+				const at = now();
+				const elapsed = at - started;
 				// A region that declares itself busy is still loading its content, so
 				// it holds the window open up to the shared change-observation bound.
 				const busy = elapsed < options.busyMs &&
-					( now - lastScroll < options.quietMs || document.querySelector( '[aria-busy="true"]' ) !== null );
-				const quiet = lastMutation > 0 && now - lastMutation >= options.quietMs;
-				if ( now >= deadline || ! busy && ( quiet || elapsed >= options.settleMs ) ) {
+					( at - lastScroll < options.quietMs || document.querySelector( '[aria-busy="true"]' ) !== null );
+				const quiet = lastMutation !== -Infinity && at - lastMutation >= options.quietMs;
+				if ( at >= deadline || ! busy && ( quiet || elapsed >= options.settleMs ) ) {
 					stop();
 					resolve();
 					return;
@@ -130,7 +133,7 @@ export function createSelectableProbe( options: SelectableProbeOptions ) {
 		return { settled, stop };
 	};
 	const activate = async ( element: Element ): Promise< ActivationResult > => {
-		if ( Date.now() >= deadline ) return { ok: false, error: 'time budget spent' };
+		if ( expired() ) return { ok: false, error: 'time budget spent' };
 		// A member that opens another window (a share or print button) acts
 		// outside this document. The trap also keeps the probe from opening it.
 		let external = false;
@@ -227,22 +230,22 @@ export function createSelectableProbe( options: SelectableProbeOptions ) {
 			const step = Math.max( 120, window.innerHeight * 0.5 );
 			let notifyBudgetMs = 2_500;
 			const observersNotified = async () => {
-				const started = Date.now();
+				const started = now();
 				await new Promise< void >( ( resolve ) => {
 					const finish = () => { observer.disconnect(); clearTimeout( timer ); resolve(); };
 					const observer = new IntersectionObserver( finish );
 					const timer = setTimeout( finish, Math.min( notifyBudgetMs, deadline - started ) );
 					observer.observe( document.documentElement );
 				} );
-				notifyBudgetMs -= Date.now() - started;
+				notifyBudgetMs -= now() - started;
 			};
-			for ( let y = top; y < bottom + step && Date.now() < deadline; y += step ) {
+			for ( let y = top; y < bottom + step && ! expired(); y += step ) {
 				window.scrollTo( { left: startX, top: y, behavior: 'instant' } );
 				if ( notifyBudgetMs > 0 ) await observersNotified();
 				await wait( 90 );
 			}
-			const animationDeadline = Math.min( deadline, Date.now() + 2_500 );
-			while ( Date.now() < animationDeadline ) {
+			const animationDeadline = Math.min( deadline, now() + 2_500 );
+			while ( now() < animationDeadline ) {
 				const running = region.getAnimations( { subtree: true } ).some( ( animation ) =>
 					animation.playState === 'running' && animation.effect?.getComputedTiming().iterations !== Infinity );
 				if ( ! running ) break;
@@ -277,7 +280,7 @@ export function createSelectableProbe( options: SelectableProbeOptions ) {
 		...( html !== undefined ? { html } : {} ),
 	} );
 	return {
-		options, deadline, expired, wait, observationWindowMs,
+		options, now, deadline, expired, wait, observationWindowMs,
 		sourceSelector, visible, textOf, visibleTextOf, fingerprint, isChrome, isNavigable,
 		activate, revealEntrances, describeTrigger, describeRegion,
 	};
@@ -334,7 +337,7 @@ type GroupState = {
  * record helpers to the probe. Returns the same object.
  */
 export function extendSelectableProbe( core: SelectableProbeCore ) {
-	const { options, deadline, wait, observationWindowMs, sourceSelector, textOf, describeTrigger, activate } = core;
+	const { options, now, deadline, expired, wait, observationWindowMs, sourceSelector, textOf, describeTrigger, activate } = core;
 	const probe = Object.assign( core, {
 		groups: [] as Array< { root: Element; members: Element[] } >,
 		group: undefined as GroupState | undefined,
@@ -466,10 +469,10 @@ export function extendSelectableProbe( core: SelectableProbeCore ) {
 	const waitForChoiceState = async ( matches: ( html: string ) => boolean ): Promise< string > => {
 		const latency = current().observedChoiceLatencyMs;
 		const waitMs = latency ? Math.min( observationWindowMs, latency + options.quietMs ) : 0;
-		const observationDeadline = Math.min( Date.now() + waitMs, deadline );
+		const observationDeadline = Math.min( now() + waitMs, deadline );
 		let html = snapshotGroup();
-		while ( ! matches( html ) && Date.now() < observationDeadline && Date.now() < deadline ) {
-			await wait( Math.min( 100, observationDeadline - Date.now() ) );
+		while ( ! matches( html ) && now() < observationDeadline ) {
+			await wait( Math.min( 100, observationDeadline - now() ) );
 			html = snapshotGroup();
 		}
 		return html;
@@ -514,7 +517,7 @@ export function extendSelectableProbe( core: SelectableProbeCore ) {
 		}
 		if ( group.restorationExhausted ) return false;
 		let index = 0;
-		for ( ; index < restoreLimit && Date.now() < deadline; index++ ) {
+		for ( ; index < restoreLimit && ! expired(); index++ ) {
 			const result = await activate( group.members[ index ]! );
 			if ( ! result.ok ) {
 				group.restorationError = result.error;
@@ -816,11 +819,11 @@ export async function probeSelectableMember( probe: SelectableProbe, index: numb
 	if ( probe.expired() ) return { kind: 'expired' };
 	const group = probe.group!;
 	const { candidates, initialFp, members } = group;
-	const { activate, fingerprint, visibleTextOf, observedSelection, snapshotGroup, wait, deadline, fpId } = probe;
+	const { activate, fingerprint, visibleTextOf, observedSelection, snapshotGroup, wait, now, deadline, fpId } = probe;
 	if ( ! ( await probe.restoreChoiceGroup() ) ) return { kind: 'restore-failed', error: group.restorationError };
 	const beforeActivation = snapshotGroup();
 	const result = await activate( members[ index ]! );
-	const activationReturnedAt = Date.now();
+	const activationReturnedAt = now();
 	if ( ! result.ok ) {
 		if ( result.navigated ) group.navigated = true;
 		return { kind: 'failed', error: result.error, navigated: Boolean( result.navigated ) };
@@ -830,13 +833,13 @@ export async function probeSelectableMember( probe: SelectableProbe, index: numb
 	// so neither burns the observation window.
 	const observationDeadline = result.external || observedSelection( members[ index ]! ) === true && group.initialSelected[ index ] === true
 		? 0
-		: Date.now() + probe.observationWindowMs;
+		: Math.min( deadline, now() + probe.observationWindowMs );
 	let groupHtml = snapshotGroup();
 	let choiceLatencyMs = groupHtml !== beforeActivation ? 0 : undefined;
-	while ( Date.now() < observationDeadline && Date.now() < deadline && candidates.every( ( candidate, candidateIndex ) => fingerprint( candidate ) === initialFp[ candidateIndex ] ) ) {
+	while ( now() < observationDeadline && candidates.every( ( candidate, candidateIndex ) => fingerprint( candidate ) === initialFp[ candidateIndex ] ) ) {
 		await wait( 100 );
 		groupHtml = snapshotGroup();
-		if ( choiceLatencyMs === undefined && groupHtml !== beforeActivation ) choiceLatencyMs = Date.now() - activationReturnedAt;
+		if ( choiceLatencyMs === undefined && groupHtml !== beforeActivation ) choiceLatencyMs = now() - activationReturnedAt;
 	}
 	if ( choiceLatencyMs !== undefined ) group.observedChoiceLatencyMs = Math.max( group.observedChoiceLatencyMs ?? 0, choiceLatencyMs );
 	const fps = candidates.map( fingerprint );
@@ -1045,7 +1048,7 @@ export async function activateRegionMember( probe: SelectableProbe, index: numbe
 > {
 	if ( probe.expired() ) return { kind: 'expired' };
 	const group = probe.group!;
-	const { fingerprint, controlledPanel, wait, deadline } = probe;
+	const { fingerprint, controlledPanel, wait, now, deadline } = probe;
 	const member = group.members[ index ]!;
 	const liveRegion = document.querySelector( '[data-lib-selectable-region]' ) ?? group.region!;
 	const before = fingerprint( liveRegion );
@@ -1061,8 +1064,8 @@ export async function activateRegionMember( probe: SelectableProbe, index: numbe
 	const resolveRegion = () => controlledPanel( member ) ?? document.querySelector( '[data-lib-selectable-region]' ) ?? liveRegion;
 	let afterRegion = resolveRegion();
 	let after = fingerprint( afterRegion );
-	const changeDeadline = Date.now() + probe.observationWindowMs;
-	while ( after === before && ! wasSelected && Date.now() < changeDeadline && Date.now() < deadline ) {
+	const changeDeadline = Math.min( deadline, now() + probe.observationWindowMs );
+	while ( after === before && ! wasSelected && now() < changeDeadline ) {
 		await wait( 100 );
 		afterRegion = resolveRegion();
 		after = fingerprint( afterRegion );
@@ -1091,7 +1094,7 @@ export async function recordRegionMember( probe: SelectableProbe, { index, captu
 export async function finishSharedRegion( probe: SelectableProbe ): Promise< void > {
 	const group = probe.group!;
 	const restoreTarget = document.querySelector( '[data-lib-selectable-region]' ) ?? group.region!;
-	if ( group.original && Date.now() < probe.deadline ) await probe.activate( group.original );
+	if ( group.original && ! probe.expired() ) await probe.activate( group.original );
 	else restoreTarget.innerHTML = group.initialHtml[ group.regionIdx ]!;
 	restoreTarget.removeAttribute( 'data-lib-selectable-region' );
 }
