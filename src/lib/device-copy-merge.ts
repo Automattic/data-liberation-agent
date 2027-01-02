@@ -241,6 +241,23 @@ function align< T, U >( left: readonly T[], right: readonly U[], score: ( a: T, 
 
 const idsIn = ( root: Element ): Set< string > => new Set( [ root, ...cheerio.load( '' )( root ).find( '[id]' ).toArray() ].flatMap( node => node.attribs.id ?? [] ) );
 
+/** Puts `node` into `parent`, before `next` or last. Cheerio inserts nothing beside bare text and does not move it. */
+function place( node: AnyNode, parent: Element, next?: AnyNode ): void {
+	const siblings = ( owner: AnyNode | null ) => ( owner as Element | null )?.children as AnyNode[] | undefined;
+	const old = siblings( node.parent );
+	if ( old?.includes( node ) ) {
+		old.splice( old.indexOf( node ), 1 );
+		if ( node.prev ) node.prev.next = node.next;
+		if ( node.next ) node.next.prev = node.prev;
+	}
+	const list = siblings( parent )!, at = next ? list.indexOf( next ) : list.length;
+	const before = list[ at - 1 ] ?? null, after = list[ at ] ?? null;
+	list.splice( at, 0, node );
+	Object.assign( node, { parent, prev: before, next: after } );
+	if ( before ) Object.assign( before, { next: node } );
+	if ( after ) Object.assign( after, { prev: node } );
+}
+
 class Unmergeable extends Error {
 	/** The device whose rendering could not join. */
 	device?: string;
@@ -478,8 +495,8 @@ class ComponentUnion {
 		this.restructured = true;
 		const attributes = Object.fromEntries( Object.entries( source.attribs ).filter( ( [ name, value ] ) => ! [ NODE_ID_ATTRIBUTE, 'role', 'tabindex' ].includes( name ) && ( name !== 'id' || this.theirNamed.has( value ) ) ) );
 		const shell = this.$( `<${ source.tagName }>` ).attr( attributes ).get( 0 ) as Element;
-		this.$( run[ 0 ]! as Element ).before( shell );
-		this.$( shell ).append( run as Element[] );
+		place( shell, run[ 0 ]!.parent as Element, run[ 0 ]! );
+		for ( const node of run ) place( node, shell );
 		this.own.set( shell, new Map( [ [ key, source ] ] ) );
 		return shell;
 	}
@@ -520,7 +537,7 @@ class ComponentUnion {
 		this.restructured = true;
 		const sources = [ source, ...cheerio.load( '' )( source ).find( '*' ).toArray() ];
 		[ copy, ...this.$( copy ).find( '*' ).toArray() ].forEach( ( node, index ) => this.islands.set( node, sources[ index ]! ) );
-		if ( before ) this.$( before as Element ).before( copy ); else this.$( parent ).append( copy );
+		place( copy, parent, before );
 	}
 
 	/** The style a device's own element, or a wrapper it lacks, has on `key`. */
@@ -555,6 +572,10 @@ class ComponentUnion {
 		for ( const key of this.devices ) {
 			const source = sources( key )!;
 			const ownRoot = this.own.get( this.root )!.get( key )!;
+			// Whatever the tree looks like, no device may lose a word.
+			const words = ( node: AnyNode, skip: ( node: Element ) => boolean ): string[] => isText( node ) ? [ ( node as { data?: string } ).data!.replace( /\s+/g, ' ' ).trim() ] :
+				unrendered( node ) || ( isElementNode( node ) && skip( node ) ) ? [] : childNodes( node ).flatMap( child => words( child, skip ) );
+			if ( words( root, node => this.hiddenOn( node, key ) ).sort().join( '\n' ) !== words( ownRoot, () => false ).sort().join( '\n' ) ) throw Object.assign( new Unmergeable( 'a text is lost or added' ), { device: key } ); // failure-class: representability:block
 			const hadMarker = ownRoot.attribs[ 'data-union-place' ] !== undefined;
 			ownRoot.attribs[ 'data-union-place' ] = '';
 			const view = cheerio.load( source.$.html() );
