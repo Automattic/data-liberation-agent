@@ -578,7 +578,7 @@ describe( 'device component reconciliation', () => {
 		const reset = 'div{margin:0;padding:0}p{margin:0;padding:0}', turned = '.turned{display:flex;flex-direction:column-reverse}';
 		const merge = ( css: string, tag = 'p' ) => reconcileDeviceDocuments( {
 			desktop: document( `<div id="card"><div class="turned"><div id="words" class="words">${ title }<div class="text">${ text }</div></div>${ author }</div></div>` ),
-			tablet: document( `<div id="card">${ author }<div id="words" class="narrow">${ title }<div><${ tag } class="excerpt">${ text }</${ tag }></div></div></div>` ),
+			tablet: document( `<div id="card">${ author }<div id="words" class="narrow">${ title.replace( 'Fresh bread', '<span>Fresh bread</span>' ) }<div><${ tag } class="excerpt">${ text }</${ tag }></div></div></div>` ),
 		}, selection, () => css ).body;
 		const copies = ( body: string ) => [ 'h2', '.author', `#card *:contains("${ text }")` ].map( found => cheerio.load( body )( found ).filter( ( _i, node ) => ! cheerio.load( node )( node ).children( 'div,p' ).length ).length );
 
@@ -586,6 +586,7 @@ describe( 'device component reconciliation', () => {
 			const body = merge( reset + turned ), $ = cheerio.load( body );
 			expect( copies( body ) ).toEqual( [ 1, 1, 1 ] );
 			expect( $( '#card' ).text() ).toMatch( /^Anna.*Fresh bread.*Out of the oven/s );
+			for ( const device of [ 'desktop', 'tablet' ] ) expect( shownOn( body, device )( '#card' ).text() ).toBe( `AnnaFresh bread${ text }` );
 			// The desktop still lays its children out from the bottom, title first.
 			const order = ( device: string, found: string ) => /order:(\d+)/.exec( shownOn( body, device )( found ).attr( 'style' ) ?? '' )?.[ 1 ];
 			expect( [ order( 'desktop', '.words' ), order( 'desktop', '.author' ) ] ).toEqual( [ '0', '1' ] );
