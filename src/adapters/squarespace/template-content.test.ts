@@ -10,7 +10,7 @@ import { structuredContentIndex, structuredTermArchiveUrls } from '../../lib/con
 
 const origin = 'https://fixture.squarespace.com';
 const post = (id: string) => ({ id: `id-${id}`, fullUrl: `/journal/${id}`, title: `Post ${id}`, body: `<p>Body ${id} <a href="/about">About</a><img src="/photo.jpg" srcset="/photo.jpg 1x"></p>`, publishOn: 1704067200000, updatedOn: 1704153600000, author: { displayName: 'Writer' }, categories: ['Real Estate'], tags: ['Local', 'Real Estate'], assetUrl: `${origin}/featured.jpg` });
-const entry = (id: string): StructuredContentEntry => ({ permalink: `${origin}/journal/${id}`, slug: id, kind: 'post', title: `Post ${id}`, contentHtml: post(id).body, published: '2024-01-01T00:00:00.000Z', updated: '2024-01-02T00:00:00.000Z', author: 'Writer', terms: ['Real Estate', 'Local'], image: `${origin}/featured.jpg` });
+const entry = (id: string): StructuredContentEntry => ({ permalink: `${origin}/journal/${id}`, slug: id, kind: 'post', title: `Post ${id}`, contentHtml: post(id).body, published: '2024-01-01T00:00:00.000Z', updated: '2024-01-02T00:00:00.000Z', author: 'Writer', terms: ['Local', 'Real Estate'], categories: ['Real Estate'], image: `${origin}/featured.jpg` });
 const document = (e: StructuredContentEntry, slot = 'blog-item-content') => `<html><head><title>${e.title} | Site</title><link rel="canonical" href="${e.permalink}"></head><body><nav>Keep me</nav><h1 class="blog-item-title">${e.title}</h1><time datetime="${e.published}"></time><div class="${slot}">${e.contentHtml}</div></body></html>`;
 
 afterEach(() => vi.restoreAllMocks());
@@ -61,10 +61,29 @@ describe('Squarespace structured blog content', () => {
 		const { entries } = await source.enumerate(`${origin}/`, { governors: new SourceRequestGovernors() });
 		expect(entries.map(entry => entry.permalink)).toEqual([`${origin}/journal/post`]);
 		const inventory = structuredTermArchiveUrls(entries, source);
-		expect(inventory.sort()).toEqual([`${origin}/journal/category/Diary`, `${origin}/journal/tag/Both`, `${origin}/journal/tag/Foo`]);
+		expect(inventory.sort()).toEqual([`${origin}/journal/category/Both`, `${origin}/journal/category/Diary`, `${origin}/journal/tag/Both`, `${origin}/journal/tag/Foo`]);
 		const index = structuredContentIndex(entries, [], source, `${origin}/`);
 		expect(index.terms.find(term => term.name === 'Foo')?.sourceUrl).toBe(`${origin}/journal/tag/Foo`);
 		expect(JSON.stringify([inventory, index.terms])).not.toMatch(/fixture\.squarespace\.com\/(?:tag|category)\//);
+	});
+
+	it('declares categories apart from tags in the content index, with their captured archives', async () => {
+		vi.spyOn(fetching, 'safeFetch').mockImplementation(async url => ({
+			body: Buffer.from(String(url).includes('format=json') ? JSON.stringify({ collection: { typeName: 'blog', fullUrl: '/journal' }, items: [{ ...post('2020/1/3/one'), categories: ['Recipes', 'Both'], tags: ['recipes', 'Both', 'baking'] }] }) : '<html></html>'),
+			status: 200, finalUrl: String(url), headers: new Headers(),
+		}));
+		const { entries } = await source.enumerate(`${origin}/journal`, { governors: new SourceRequestGovernors() });
+		const routes = ['2020/1/3/one', 'category/Recipes', 'tag/recipes', 'tag/Both'].map(path => ({ url: `${origin}/journal/${path}`, path: `website/journal/${path}/index.html` }));
+		const index = structuredContentIndex(entries, routes, source, `${origin}/`);
+		expect(index.posts.map(({ terms, categories }) => ({ terms, categories }))).toEqual([{ terms: ['recipes', 'Both', 'baking'], categories: ['Recipes', 'Both'] }]);
+		expect(index.terms.map(({ name, taxonomy, sourceUrl, generated }) => ({ name, taxonomy, path: new URL(sourceUrl).pathname, generated }))).toEqual([
+			{ name: 'Recipes', taxonomy: 'category', path: '/journal/category/Recipes', generated: undefined },
+			{ name: 'recipes', taxonomy: undefined, path: '/journal/tag/recipes', generated: undefined },
+			{ name: 'Both', taxonomy: undefined, path: '/journal/tag/Both', generated: undefined },
+			{ name: 'Both', taxonomy: 'category', path: '/journal/category/Both', generated: true },
+			{ name: 'baking', taxonomy: undefined, path: '/journal/tag/baking', generated: true },
+		]);
+		expect(new Set(index.terms.map(term => term.path)).size).toBe(5);
 	});
 
 	it('derives the archive base from the collection, its urlId, then the permalink, never the root', () => {

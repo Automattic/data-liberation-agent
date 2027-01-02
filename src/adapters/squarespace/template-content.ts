@@ -35,6 +35,8 @@ export function squarespaceArchiveBase(permalink: URL, collectionPath: string, u
 	return segments.length > 1 ? `/${segments[0]}` : undefined;
 }
 
+const names = (values: unknown): string[] => Array.isArray(values) ? [...new Set(values.filter((value): value is string => typeof value === 'string' && value.trim() !== ''))] : [];
+
 const itemDate = (epoch: number, options: Intl.DateTimeFormatOptions, timeZone?: string, locale = 'en-US'): string => {
 	try { return new Intl.DateTimeFormat(locale, { ...options, ...(timeZone ? { timeZone } : {}) }).format(epoch); } catch { return new Intl.DateTimeFormat(locale, options).format(epoch); }
 };
@@ -131,15 +133,20 @@ export function squarespaceTermName(url: string): string | undefined {
 	} catch { return undefined; }
 }
 
+/** Squarespace serves a blog's category archives under `/category/` and its tag archives under `/tag/`. */
+export function squarespaceTermTaxonomy(url: string): 'category' | undefined {
+	return squarespaceTermName(url) !== undefined && /\/category\/[^/]+\/?$/.test(new URL(url).pathname) ? 'category' : undefined;
+}
+
 /**
  * The archive in the collection of `url`: an enumerated post permalink, a
- * collection or a term archive. Preserve an archive's taxonomy kind;
- * otherwise tags are the canonical archive.
+ * collection or a term archive. Without a `taxonomy`, preserve an archive's
+ * taxonomy kind; otherwise tags are the canonical archive.
  */
-export function squarespaceTermArchiveUrl(term: string, sourceUrl: string): string {
+export function squarespaceTermArchiveUrl(term: string, sourceUrl: string, taxonomy?: 'category' | 'tag'): string {
 	const url = new URL(sourceUrl);
 	const archive = permalinkArchives.get(url.href);
-	const kind = /\/category\//.test(url.pathname) || (archive?.categories.has(term) && !archive.tags.has(term)) ? 'category' : 'tag';
+	const kind = taxonomy ?? (/\/category\//.test(url.pathname) || (archive?.categories.has(term) && !archive.tags.has(term)) ? 'category' : 'tag');
 	const collection = archive?.base || url.pathname.replace(/\/(?:tag|category)\/.*$/, '').replace(/\/$/, '') || '/blog';
 	return new URL(`${collection}/${kind}/${encodeURIComponent(term).replace(/%20/g, '+')}`, url.origin).href;
 }
@@ -208,7 +215,7 @@ export const squarespaceStructuredContent: StructuredContentSource = {
 					if (base) permalinkArchives.set(permalink.href, { base, categories: new Set(item.categories ?? []), tags: new Set(item.tags ?? []) });
 					let slug = permalink.pathname.split('/').filter(Boolean).at(-1) ?? '';
 					try { slug = decodeURIComponent(slug); } catch { /* Preserve source escapes. */ }
-					const entry: StructuredContentEntry = { permalink: permalink.href, slug, kind: 'post', title: item.title, contentHtml: item.body, published, updated, author: item.author?.displayName ?? '', terms: [...new Set([...(item.categories ?? []), ...(item.tags ?? [])].filter(term => typeof term === 'string' && term.trim()))], ...(typeof item.assetUrl === 'string' ? { image: item.assetUrl } : {}) };
+					const entry: StructuredContentEntry = { permalink: permalink.href, slug, kind: 'post', title: item.title, contentHtml: item.body, published, updated, author: item.author?.displayName ?? '', terms: names(item.tags), categories: names(item.categories), ...(typeof item.assetUrl === 'string' ? { image: item.assetUrl } : {}) };
 					result.entries.push(entry);
 					collectionEntries.push(entry);
 					details.set(entry, { id: item.id, image: typeof item.assetUrl === 'string' ? item.assetUrl : undefined, categories: (item.categories ?? []).filter(category => typeof category === 'string'), date: itemDate(item.publishOn!, { dateStyle: 'long' }, json.website?.timeZone), shortDate: itemDate(item.publishOn!, { month: 'short', day: 'numeric' }, json.website?.timeZone), dateOnly: itemDate(item.publishOn!, { year: 'numeric', month: '2-digit', day: '2-digit' }, json.website?.timeZone, 'en-CA') });
@@ -249,4 +256,5 @@ export const squarespaceStructuredContent: StructuredContentSource = {
 	},
 	termName: squarespaceTermName,
 	termArchiveUrl: squarespaceTermArchiveUrl,
+	termTaxonomy: squarespaceTermTaxonomy,
 };
