@@ -10,6 +10,7 @@ import { createPostBaselineState, postBaselineSteps, retainPartialPostBaseline }
 import { applySourceCleanup, cleanupPolicy } from '../source-cleanup.js';
 import { popupInteractionLosses, wireCapturedDialogs, wireCapturedRouteNavigation } from '../static-dialogs.js';
 import { INTERACTION_STATES_SCHEMA } from '../diagnostics/schemas.js';
+import { mergeInteractionReports } from './interaction-report-merge.js';
 
 // Browser-backed tests skip — not fail — in checkouts without Playwright's
 // Chromium (`npm install` does not download it; `npm run setup:browser` does).
@@ -358,6 +359,29 @@ it.skipIf( skipBrowserTests )( 'credits a URL change that lands while the next c
 }, 30_000 );
 
 describe( 'captureTriggeredDialogs', () => {
+	it.skipIf( skipBrowserTests )( 'keeps the phone menu and its own panel when desktop dialogs fill the report', async ( { newPage } ) => {
+		const page = await newPage( { viewport: { width: 1200, height: 800 } } );
+		await page.setContent( `<!doctype html><style>#menu{display:none}@media(max-width:600px){#menu{display:block}.wide{display:none}}</style>
+			${ Array.from( { length: 8 }, ( _, i ) => `<button class="wide" id="details-${ i }" aria-haspopup="dialog" onclick="show('Details ${ i }')">Details ${ i }</button>` ).join( '' ) }
+			<button id="menu" aria-label="Menu" onclick="show('Phone navigation')">☰</button>
+			<dialog id="panel"><p></p><button onclick="this.closest('dialog').close()">Close</button></dialog>
+			<script>function show(text){document.querySelector('#panel p').textContent=text;document.querySelector('#panel').showModal()}</script>` );
+		const resting = await page.content();
+		const desktop = await captureTriggeredDialogs( page, page.url() );
+		expect( desktop.states.filter( state => state.status === 'captured' ) ).toHaveLength( 8 );
+		await page.setViewportSize( { width: 400, height: 800 } );
+		const phone = await captureTriggeredDialogs( page, page.url() );
+		const merged = mergeInteractionReports( desktop, phone );
+		expect( merged.states ).toHaveLength( 8 );
+		await page.setContent( wireCapturedDialogs( resting, merged.states ) );
+		const panelId = ( selector: string ) => page.locator( selector ).getAttribute( 'data-blocks-engine-capture-dialog-trigger' );
+		const desktopPanel = await panelId( '#details-0' ), phonePanel = await panelId( '#menu' );
+		expect( desktopPanel ).toBeTruthy();
+		expect( phonePanel ).toBeTruthy();
+		expect( phonePanel ).not.toBe( desktopPanel );
+		expect( merged.states.find( state => state.trigger.id === 'details-0' )?.dialog?.html ).toContain( 'Details 0' );
+		expect( merged.states.find( state => state.trigger.id === 'menu' )?.dialog?.html ).toContain( 'Phone navigation' );
+	}, 30_000 );
 	it.skipIf( skipBrowserTests )( 'captures an opening dialog once its entrance animation has finished', async ({ newPage }) => {
 		const page = await newPage( { viewport: { width: 1200, height: 800 } } );
 		await page.setContent( `<!doctype html><style>@keyframes reveal{from{transform:translateX(100%)}to{transform:none}}
@@ -1648,38 +1672,40 @@ describe( 'captureTriggeredDialogs', () => {
 	);
 
 	it.skipIf( skipBrowserTests )(
-		'only clicks the first eight unambiguous dialog triggers',
+		'clicks the menu first and only seven other unambiguous dialog triggers',
 		async ({ newPage }) => {
 
 			const page = await newPage( { viewport: { width: 1200, height: 800 } } );
 			{
 				await page.setContent( `<!doctype html><body>
-				<div id="candidates"></div>
 				<button id="ambiguous" aria-haspopup="true">Ambiguous popup</button>
-				<button id="menu" aria-haspopup="menu">Menu</button>
 				<button id="disabled" aria-haspopup="dialog" aria-disabled="true">Disabled</button>
 				<a id="navigation" href="/account" aria-haspopup="dialog">Account</a>
+				<div id="candidates"></div>
+				<button id="menu" aria-haspopup="menu">Menu</button>
 				<script>
 					window.clicked = [];
+					const recordDialog = button => button.addEventListener('click', () => {
+						window.clicked.push(button.id);
+						const dialog = document.createElement('dialog');
+						dialog.id = 'dialog-' + button.id;
+						dialog.setAttribute('role', 'dialog');
+						dialog.innerHTML = '<button type="button" aria-label="Close">Close</button>';
+						dialog.addEventListener('cancel', () => dialog.remove());
+						document.body.append(dialog);
+						dialog.showModal();
+					});
+					recordDialog(document.querySelector('#menu'));
 					const candidates = document.querySelector('#candidates');
 					for (let index = 0; index < 10; index++) {
 						const button = document.createElement('button');
 						button.id = 'candidate-' + index;
 						button.setAttribute('aria-haspopup', 'dialog');
 						button.textContent = 'Candidate ' + index;
-						button.addEventListener('click', () => {
-							window.clicked.push(button.id);
-							const dialog = document.createElement('dialog');
-							dialog.id = 'dialog-' + index;
-							dialog.setAttribute('role', 'dialog');
-							dialog.innerHTML = '<button type="button" aria-label="Close">Close</button>';
-							dialog.addEventListener('cancel', () => dialog.remove());
-							document.body.append(dialog);
-							dialog.showModal();
-						});
+						recordDialog(button);
 						candidates.append(button);
 					}
-					for (const id of ['ambiguous', 'menu', 'disabled', 'navigation']) {
+					for (const id of ['ambiguous', 'disabled', 'navigation']) {
 						document.querySelector('#' + id).addEventListener('click', event => {
 							event.preventDefault();
 							window.clicked.push(id);
@@ -1696,7 +1722,7 @@ describe( 'captureTriggeredDialogs', () => {
 				expect( report.states ).toHaveLength( 8 );
 				expect( report.states.every( ( state ) => state.status === 'captured' ) ).toBe( true );
 				expect( clicked ).toEqual(
-					Array.from( { length: 8 }, ( _, index ) => `candidate-${ index }` )
+					[ 'menu', ...Array.from( { length: 7 }, ( _, index ) => `candidate-${ index }` ) ]
 				);
 			}
 		},

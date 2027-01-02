@@ -1,7 +1,8 @@
 /**
  * Folding one profile pass's interaction evidence into its route's report.
- * Moved out of screenshotter.ts unchanged; profile capture and profile merge
- * both promote evidence through these rules.
+ * Profile capture and profile merge both promote evidence through these rules.
+ * When the dialog report is full, keep recorded menus before other dialogs,
+ * including menus recorded on the phone pass of a responsive page.
  */
 import { type CapturedComponent } from './component-states.js';
 import { joinPanelBoxTrees } from './panel-box-trees.js';
@@ -38,8 +39,8 @@ export function mergeInteractionReports(
 	{ keepPrevious = false }: { keepPrevious?: boolean } = {}
 ): InteractionStatesReport {
 	if ( ! previous ) return latest;
-	const mergeCapturedEvidence = < T extends { status: string } >( prior: T[], next: T[], identity: ( state: T ) => string, limit?: number ): T[] =>
-		mergeCapturedEvidenceInto( prior, next, identity, limit, keepPrevious );
+	const mergeCapturedEvidence = < T extends { status: string } >( prior: T[], next: T[], identity: ( state: T ) => string, limit?: number, priority?: ( state: T ) => boolean ): T[] =>
+		mergeCapturedEvidenceInto( prior, next, identity, limit, keepPrevious, priority );
 	const control = ( label: string | undefined ) => keepPrevious ? `:${ ( label ?? '' ).replace( /\s+/g, ' ' ).trim().toLowerCase() }` : '';
 	const identity = ( state: CapturedDialogInteraction ) =>
 		`${ state.kind ?? 'dialog' }:${ state.trigger.id ?? state.trigger.selector }${state.gallery ? ':' + state.gallery.inline.viewport.width : ''}${ control( state.trigger.label ) }`;
@@ -69,7 +70,9 @@ export function mergeInteractionReports(
 		...mergeCapturedEvidence(
 			previous.states.filter( ofKind( 'dialog' ) ),
 			latest.states.filter( ofKind( 'dialog' ) ),
-			identity
+			identity,
+			MAX_CAPTURED_DIALOGS,
+			state => state.trigger.ariaHaspopup === 'menu' || /\bmenu\b/i.test( state.trigger.label ?? '' )
 		),
 		...mergeCapturedEvidence(
 			previous.states.filter( ofKind( 'selectable-set' ) ),
@@ -131,7 +134,8 @@ function mergeCapturedEvidenceInto< T extends { status: string } >(
 	latest: T[],
 	identity: ( state: T ) => string,
 	limit = MAX_CAPTURED_DIALOGS,
-	keepPrevious = false
+	keepPrevious = false,
+	priority?: ( state: T ) => boolean
 ): T[] {
 	const merged = new Map< string, T >();
 	for ( const state of previous ) merged.set( identity( state ), state );
@@ -142,9 +146,9 @@ function mergeCapturedEvidenceInto< T extends { status: string } >(
 		if ( state.status === 'captured' || existing?.status !== 'captured' ) merged.set( key, state );
 	}
 	const states = Array.from( merged.values() );
-	const ordered = [
-		...states.filter( ( state ) => state.status === 'captured' ),
-		...states.filter( ( state ) => state.status !== 'captured' ),
-	];
+	const captured = states.filter( state => state.status === 'captured' );
+	// A menu recorded on the phone must not lose its slot to earlier desktop dialogs.
+	if ( priority && captured.length > limit ) captured.sort( ( a, b ) => Number( priority( b ) ) - Number( priority( a ) ) );
+	const ordered = [ ...captured, ...states.filter( state => state.status !== 'captured' ) ];
 	return Number.isFinite( limit ) ? ordered.slice( 0, limit ) : ordered;
 }
