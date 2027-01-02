@@ -607,6 +607,14 @@ describe( 'wireCapturedDialogs', () => {
 		}
 	}, 30_000 );
 
+	it( 'names a trigger by its rendered text, not by template, style or script text inside it', () => {
+		const html = wireCapturedDialogs(
+			'<html><head></head><body><button class="burger"><span>Open Menu</span><template><div class="popup"><style>.popup{position:fixed}</style><p>Caption</p></div></template><script>void 0</script></button></body></html>',
+			[ captured ]
+		);
+		expect( html ).toContain( 'data-blocks-engine-capture-disclosure-label="Open Menu"' );
+	} );
+
 	it( 'keeps the authored menu button and attaches a hidden panel', () => {
 		const html = wireCapturedDialogs(
 			'<html><head></head><body><button class="burger">Open Menu</button></body></html>',
