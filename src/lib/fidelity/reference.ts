@@ -660,6 +660,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			schema: FIDELITY_REFERENCE_SCHEMA, captureId, sourceUrl, interrupted: true, scope: { cells: [ ...cells.values() ] }, entries,
 		};
 		const path = join( directory, REFERENCE_PROGRESS );
+		mkdirSync( directory, { recursive: true } );
 		writeFileSync( `${ path }.tmp`, `${ JSON.stringify( progress ) }\n` );
 		renameSync( `${ path }.tmp`, path );
 	};
