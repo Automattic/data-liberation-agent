@@ -1,6 +1,7 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
 import { recordEntranceStartup } from '../entrance-startup.js';
 import { createReferenceCollector, priorFidelityReference, type FidelityReference } from './reference.js';
@@ -104,5 +105,38 @@ describe( 'resumed reference collection', () => {
 		expect( resumed.incompleteSavedProfile( sourceUrl, { id: 'desktop', width: 1440, height: 900 }, html ) ).toBe( true );
 		expect( resumed.incompleteSavedProfile( sourceUrl, { id: 'mobile', width: 390, height: 900 }, html ) ).toBe( false );
 		expect( resumed.incompleteSavedProfile( sourceUrl, { id: 'tablet', width: 768, height: 900 }, html ) ).toBe( false );
+	} );
+
+	it( 'keeps what an interrupted capture had frozen, and recaptures a saved profile it had not reached', async () => {
+		const directory = mkdtempSync( join( tmpdir(), 'reference-resume-interrupted-' ) );
+		const sourceUrl = 'https://example.com/';
+		const frozen = `${ sourceUrl }frozen`;
+		const saved = `${ sourceUrl }saved`;
+		const urls = [ sourceUrl, frozen, saved ];
+		const desktop = { id: 'desktop', width: 1440, height: 900 };
+		const html = join( directory, 'saved.html' );
+		writeFileSync( html, '<h1>Saved</h1>' );
+		const page = { viewportSize: () => ( { width: 1440, height: 900 } ), url: () => frozen } as unknown as Page;
+		// No time is left for this route's observation: it is recorded as such, and the run is then stopped.
+		const stopped = createReferenceCollector( directory, sourceUrl, urls );
+		await stopped.observe( page, frozen, 'desktop', [], undefined, desktop, undefined, 0 );
+		expect( existsSync( join( directory, 'fidelity-reference.json' ) ) ).toBe( false );
+		const prior = priorFidelityReference( directory, sourceUrl )!;
+		expect( prior.entries.map( entry => [ entry.sourceUrl, entry.viewport ] ) ).toEqual( [ [ frozen, 768 ], [ frozen, 1440 ] ] );
+
+		// The same run with that route observed in time.
+		for ( const entry of prior.entries ) entry.readiness = { ready: true, reasons: [] };
+		const resumed = createReferenceCollector( directory, sourceUrl, urls, { resume: prior } );
+		expect( resumed.incompleteSavedProfile( frozen, desktop, html ) ).toBe( false );
+		expect( resumed.incompleteSavedProfile( saved, desktop, html ) ).toBe( true );
+		const receipt = join( directory, 'capture-receipt.json' );
+		writeFileSync( receipt, JSON.stringify( { routes: [ { url: frozen, path: 'website/frozen/index.html' } ] } ) );
+		const manifest = JSON.parse( readFileSync( resumed.finalize( receipt ), 'utf8' ) ) as FidelityReference;
+		expect( manifest.entries.filter( entry => entry.readiness.ready ) ).toHaveLength( 2 );
+		expect( manifest ).not.toHaveProperty( 'interrupted' );
+
+		// A finished capture leaves no trace of an interruption, and a route it did not freeze stays as it is.
+		const finished = createReferenceCollector( directory, sourceUrl, urls, { resume: priorFidelityReference( directory, sourceUrl ) } );
+		expect( finished.incompleteSavedProfile( saved, desktop, html ) ).toBe( false );
 	} );
 } );

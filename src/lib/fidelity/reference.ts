@@ -397,6 +397,8 @@ export interface FidelityReference {
 	capture: ReferenceArtifact[];
 	scope: { sourceUrls: string[]; widths: number[]; states: string[]; unknowns: string[]; cells?: ReferenceCell[]; referenceSample?: number };
 	entries: ReferenceEntry[];
+	/** Set on a reference read back from a run that stopped before it was finished. */
+	interrupted?: true;
 }
 export interface ReferenceCell {
 	sourceUrl: string;
@@ -409,14 +411,24 @@ export function digest( bytes: string | Buffer ): string {
 }
 
 /** Paths in evidence are relative, confined to the run, and verified before use. */
-/** The fidelity reference a previous run froze in `directory` for `sourceUrl`, if any. */
+/** What a run has frozen so far. Only a run that stopped early leaves this file behind. */
+const REFERENCE_PROGRESS = 'reference-progress.json';
+
+/**
+ * The fidelity reference a previous run froze in `directory` for `sourceUrl`,
+ * if any. A run that stopped early kept what it had frozen up to then, which
+ * includes everything it had resumed from.
+ */
 export function priorFidelityReference( directory: string, sourceUrl: string ): FidelityReference | undefined {
-	const path = join( directory, 'fidelity-reference.json' );
-	if ( ! existsSync( path ) ) return undefined;
-	try {
-		const manifest = JSON.parse( readFileSync( path, 'utf8' ) ) as FidelityReference;
-		return manifest.schema === FIDELITY_REFERENCE_SCHEMA && manifest.sourceUrl === sourceUrl && Array.isArray( manifest.entries ) ? manifest : undefined;
-	} catch { return undefined; }
+	for ( const name of [ REFERENCE_PROGRESS, 'fidelity-reference.json' ] ) {
+		const path = join( directory, name );
+		if ( ! existsSync( path ) ) continue;
+		try {
+			const manifest = JSON.parse( readFileSync( path, 'utf8' ) ) as FidelityReference;
+			if ( manifest.schema === FIDELITY_REFERENCE_SCHEMA && manifest.sourceUrl === sourceUrl && Array.isArray( manifest.entries ) ) return manifest;
+		} catch { /* An unreadable file is no evidence; an older one may be. */ }
+	}
+	return undefined;
 }
 export function readReferenceArtifact( directory: string, artifact: ReferenceArtifact ): Buffer {
 	const root = resolve( directory );
@@ -585,11 +597,14 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 	const recapturedProfiles = new Set<string>();
 	/** The earlier run stopped short of something only another load of the source can show. */
 	const observationLost = ( url: string, profile: CaptureProfile, htmlPath: string ): boolean => {
+		// The earlier run was stopped after it saved this profile's document and
+		// before it froze its reference, which a reused profile never gets.
 		// A cell the earlier run stopped observing when its budget ran out says
 		// nothing about the source, only about that run. Reusing the saved
 		// profile would carry the gap into every later resume, since a reused
 		// profile is never observed again; recapture it so the cell is measured.
 		// A width the profile no longer declares is not measured again.
+		if ( options.resume?.interrupted && inSample( url ) && ! options.resume.entries.some( entry => entry.sourceUrl === url && entry.profile === profile.id ) ) return true;
 		if ( options.resume?.entries.some( entry => entry.sourceUrl === url && entry.profile === profile.id &&
 			( ! profile.referenceWidths || profile.referenceWidths.includes( entry.viewport ) ) &&
 			( motionMismatch( entry ) || navigationTimedOut( entry ) || ( ! entry.readiness.ready && entry.readiness.reasons.includes( REFERENCE_BUDGET_EXCEEDED ) ) ) ) ) return true;
@@ -637,6 +652,19 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 		writeFileSync( join( directory, 'reference-stage.json.tmp' ), `${ JSON.stringify( state, null, 2 ) }\n` );
 		renameSync( join( directory, 'reference-stage.json.tmp' ), join( directory, 'reference-stage.json' ) );
 	};
+	// A run can be stopped at any time, and its saved routes are not captured
+	// again. Keep their frozen cells as they come, not only when all are done.
+	const saveProgress = (): void => {
+		if ( options.defer || options.handoff ) return;
+		const progress: Pick<FidelityReference, 'schema' | 'captureId' | 'sourceUrl' | 'entries' | 'interrupted'> & { scope: { cells: ReferenceCell[] } } = {
+			schema: FIDELITY_REFERENCE_SCHEMA, captureId, sourceUrl, interrupted: true, scope: { cells: [ ...cells.values() ] }, entries,
+		};
+		const path = join( directory, REFERENCE_PROGRESS );
+		mkdirSync( directory, { recursive: true } );
+		writeFileSync( `${ path }.tmp`, `${ JSON.stringify( progress ) }\n` );
+		renameSync( `${ path }.tmp`, path );
+	};
+	saveProgress();
 	// Bounded sample: the entrypoint plus an even spread over the remaining
 	// initial routes (spreadSample, entrypoint first), decided once here so the
 	// choice is deterministic and holds whenever a route's capture runs. Routes
@@ -773,7 +801,9 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			// The recaptured document learns its entrances' startup pose at each
 			// width from these cells (collectViewportEntranceStartup), so a width
 			// that is not observed again would replay without one.
-			const recaptured = recapturedMotion || recapturedProfiles.has( JSON.stringify( [ url, device ] ) );
+			// An interrupted run can have frozen a page without saving its document.
+			// Only a page captured again gets here, so its cells are replaced too.
+			const recaptured = recapturedMotion || options.resume?.interrupted === true || recapturedProfiles.has( JSON.stringify( [ url, device ] ) );
 			// Otherwise a resumed stage keeps its ready cells and replaces only the rest.
 			const sameCell = ( entry: ReferenceEntry, cell: ReferenceCell ) => entry.sourceUrl === cell.sourceUrl && entry.profile === cell.profile && entry.viewport === cell.viewport;
 			const referenceCells = [ ...cells.values() ].filter( cell => cell.sourceUrl === url && cell.profile === device && ! ( ( options.handoff || options.resume || reobserving ) && ! recaptured && entries.some( entry => entry.readiness.ready && ! motionMismatch( entry ) && sameCell( entry, cell ) ) ) );
@@ -831,6 +861,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 				entries.push( ...published );
 				if ( published.some( entry => loadDependent( entry ) || stalledImages.has( entry ) ) ) unready.set( JSON.stringify( [ url, device ] ), job );
 				else unready.delete( JSON.stringify( [ url, device ] ) );
+				saveProgress();
 			};
 			if ( budgetMs !== undefined && budgetMs < 1 ) {
 				publish( REFERENCE_BUDGET_EXCEEDED );
@@ -1553,6 +1584,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			};
 			const path = join( directory, 'fidelity-reference.json' );
 			writeFileSync( path, `${ JSON.stringify( manifest, null, 2 ) }\n` );
+			rmSync( join( directory, REFERENCE_PROGRESS ), { force: true } );
 			recordRefusedReferences( directory, entries );
 			return path;
 		},
