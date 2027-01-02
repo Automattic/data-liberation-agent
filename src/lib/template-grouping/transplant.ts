@@ -624,6 +624,10 @@ function headSlots( $: cheerio.CheerioAPI ): Map< string, Element[] > {
 	return slots;
 }
 
+/** What the head says about the page: its title and every head slot. */
+const headIdentity = ( $: cheerio.CheerioAPI ): string =>
+	JSON.stringify( [ $( 'title' ).first().text(), [ ...headSlots( $ ) ].map( ( [ key, elements ] ) => [ key, elements.map( element => element.attribs ) ] ) ] );
+
 /**
  * The cluster key admits a member whose script URLs differ from the
  * representative's only in per-load tokens. Those tokens were issued to the
@@ -814,9 +818,11 @@ export function deriveMemberDocument( input: {
 			}
 		}
 	}
-	if ( ! slots.length && ! productChanged ) {
+	if ( ! slots.length && ! productChanged && ! input.memberHeadSlotSelector && headIdentity( member ) === headIdentity( repServer ) ) {
 		// Nothing to transplant: the member is the representative byte for byte
-		// in content. That is a legitimate derived member with zero slots.
+		// in content and names itself alike. That is a legitimate derived member
+		// with zero slots. Two lists of the same entries share their content
+		// too, but each has a title and an address of its own below.
 		return finish( islands.length ? restoreIslands() : input.repProcessedHtml, { slots: 0, subtreeSlots: 0 }, 0 );
 	}
 	const mounts = hydratedMounts( repBody, processedBody, anchorCounts, unwrapped );
