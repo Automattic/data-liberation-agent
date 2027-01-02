@@ -190,10 +190,11 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'shares captured chrome 
 		} );
 		const outputDir = join( root, 'output' );
 		const result = await captureWebsite( { url: `${ origin }/`, outputDir, trustedOrigins: [ origin ], staticFiles: true,
-			deviceMode: 'reflow-only', learnFluid: false, templateClusters: false, routeLimit: 4, timeBudgetMs: 20_000, routeReserveMs: 8_000 } );
+			deviceMode: 'reflow-only', learnFluid: false, routeLimit: 4, timeBudgetMs: 20_000, routeReserveMs: 8_000 } );
 		const { routes } = JSON.parse( readFileSync( result.captureReceiptPath, 'utf8' ) );
 		expect( routes ).toHaveLength( 4 );
 		expect( routes.filter( ( route: { source?: string } ) => route.source === 'supplied_file' ) ).toHaveLength( 3 );
+		expect( result.summary.routesOmitted ).toBe( 0 );
 		const parts = readdirSync( join( outputDir, 'website/parts' ) );
 		expect( parts.filter( part => part.startsWith( 'header-' ) ) ).toHaveLength( 1 );
 		expect( parts.filter( part => part.startsWith( 'footer-' ) ) ).toHaveLength( 1 );

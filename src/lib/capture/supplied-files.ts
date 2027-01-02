@@ -19,7 +19,7 @@ import type { RoutePlan } from './route-plan.js';
 import { applySuppliedChrome, suppliedChromeDonor } from './supplied-chrome.js';
 
 /** Fill browser-budget gaps with supplied documents, before the ordinary export reads the manifest. */
-export async function fillSuppliedFiles( config: BrowserPassConfig, source: EntrySource, plan: RoutePlan, pass: BrowserPass, governors: SourceRequestGovernors ): Promise<void> {
+export async function fillSuppliedFiles( config: BrowserPassConfig, source: EntrySource, plan: RoutePlan, pass: BrowserPass, governors: SourceRequestGovernors ): Promise< Set< string > | undefined > {
 	const origin = source.staticFileAliases?.origin;
 	if ( ! origin ) return;
 	const { screenshotResult } = pass;
@@ -69,4 +69,5 @@ export async function fillSuppliedFiles( config: BrowserPassConfig, source: Entr
 		row.code !== ROUTE_CAPTURE_SKIPPED_BUDGET || ! supplied.has( row.url ) );
 	screenshotResult.captured += supplied.size;
 	screenshotResult.failed -= skipped.filter( row => supplied.has( row.url ) ).length;
+	return supplied;
 }
