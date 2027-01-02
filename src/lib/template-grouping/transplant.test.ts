@@ -848,3 +848,27 @@ describe( 'per-load tokens in script URLs (#2712)', () => {
 		expect( derive( tracker( 1001 ), rewritten ) ).toMatchObject( { gate: { code: 'slot_anchor_unmapped', reason: expect.stringMatching( /than in its rendered document$/ ) } } );
 	} );
 } );
+
+describe( 'members that show the same content as the representative', () => {
+	// Four tag pages that list the same single post.
+	const tag = ( name: string, processed = '' ) => `<!doctype html><html><head><title>${ name } | Journal</title><link rel="canonical" href="https://example.com/tags/${ name }"><meta property="og:title" content="${ name } | Journal"><meta property="og:url" content="https://example.com/tags/${ name }"><meta name="description" content="Posts about ${ name }"></head><body${ processed }><main><h1>Journal</h1><article><h2>One post</h2><p>Text</p></article></main></body></html>`;
+	const derive = ( member: string ) => {
+		const derived = deriveMemberDocument( { repServerHtml: tag( 'doubt' ), repProcessedHtml: tag( 'doubt', ' data-captured' ), memberServerHtml: member, baseUrl: 'https://example.com/tags/doubt' } );
+		if ( ! derived.ok ) throw new Error( derived.gate.reason );
+		return derived;
+	};
+
+	it( 'keeps the title, address and description of its own', () => {
+		const derived = derive( tag( 'risk' ) );
+		expect( derived.stats ).toEqual( { slots: 0, subtreeSlots: 0 } );
+		expect( derived.html ).toContain( '<title>risk | Journal</title>' );
+		expect( derived.html ).toContain( 'rel="canonical" href="https://example.com/tags/risk"' );
+		expect( derived.html ).toContain( 'content="Posts about risk"' );
+		expect( derived.html ).toContain( '<body data-captured' );
+		expect( derived.html ).not.toContain( 'doubt' );
+	} );
+
+	it( 'leaves the captured document alone when the head is the same as well', () => {
+		expect( derive( tag( 'doubt' ) ).html ).toBe( tag( 'doubt', ' data-captured' ) );
+	} );
+} );
