@@ -14,6 +14,8 @@
  * within the existing probe limit. Only follow it after observing its menu.
  * A landmark constrains the launcher, not the controlled menu's placement.
  * Menu launchers lead the popup probe within the existing trigger limits.
+ * Lengths of an opened panel that follow the window height are found last, by
+ * `withFollowedHeights`, once everything else about the open panel is recorded.
  */
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { FileChooser, Page, Request, Response } from 'playwright';
@@ -36,6 +38,9 @@ import { declaresDialog, declaresOptions, MAX_TRIGGERS_PER_PANEL, sharesPopupBin
 import { declaresPopup } from './chrome-reuse-decisions.js';
 import { captureDialogSurface, collectDialogSurfaceFacts, createDialogSurfaceProbe } from './dialog-surface-facts.js';
 import { chooseDialogSurface, dialogDescriptor, slidIntoView } from './dialog-surface-decisions.js';
+import { collectOpenedLengths, createOpenedHeightProbe, readOpenedLengths, rulesWithLengths, type OpenedLength } from './opened-height-facts.js';
+import { followWindowHeight, holdsWindowHeight } from './opened-height-decisions.js';
+import { PROBE_QUIET_MS, VIEWPORT_HEIGHT_PROBE_PX } from './fluid-capture.js';
 import { BOX_TREE_STYLES, NODE_ID_ATTRIBUTE, observeBoxTree } from './box-tree.js';
 import { MAX_PANEL_BOX_NODES, panelBoxTree, type PanelBoxTree } from './panel-box-trees.js';
 import { INTERACTION_STATES_SCHEMA, LEGACY_INTERACTION_STATES_SCHEMA } from '../diagnostics/schemas.js';
@@ -802,9 +807,8 @@ export async function captureControlledDisclosure( page: Page, selector: string 
 		( globalThis as unknown as { __dlaPanelSelectors?: WeakMap< Element, string > } ).__dlaPanelSelectors?.get( element ) ?? null );
 	const ancestors = await observeDropdownAncestors( page, revealed.selector, true );
 	const rootClassState = rootClassDelta( closedRoots, await rootClasses( page ) );
-	const css = await rulesAddedSinceActivation( page );
+	const addedRules = await rulesAddedSinceActivation( page );
 	const baselineRules = await baselineRulesStyling( page, revealed.selector );
-	const bounded = boundHtml( snapshot.html );
 	// The controlled form can be an in-flow wrapper around a fixed lightbox.
 	const presentation = await page.locator( revealed.selector ).evaluate( panel => {
 		const overlay = [ panel, ...panel.querySelectorAll( '*' ) ].some( element => {
@@ -813,6 +817,10 @@ export async function captureControlledDisclosure( page: Page, selector: string 
 		} );
 		return overlay ? 'overlay' as const : getComputedStyle( panel ).position === 'static' ? 'in-place' as const : 'dropdown' as const;
 	} );
+	// A clipped panel is the page's own content, sized by what it holds.
+	const followed = clipped ? undefined : await withFollowedHeights( page, { html: snapshot.html, rules: addedRules }, { selector: revealed.selector, activate: selector, controlled: true } );
+	const bounded = boundHtml( followed?.html ?? snapshot.html );
+	const css = ( followed?.rules ?? addedRules ).join( '\n' );
 	// A panel that opened below the fold changes nothing inside the viewport, so
 	// that footprint would call it closed at once. Watch its rendered boxes then.
 	const offscreen = ! clipped && baselinePanel !== undefined && await panelFootprintRestored( page, baselinePanel );
@@ -1349,7 +1357,7 @@ export async function captureTriggeredDialogs(
 				await closeCapturedDialog( page, dialog.selector, trigger.probeSelector );
 				return;
 			}
-			const addedCss = await rulesAddedSinceActivation( page );
+			const addedRules = await rulesAddedSinceActivation( page );
 			const baselineRules = await baselineRulesStyling( page, dialog.selector );
 			// A modal can be shown by a class its runtime adds to an ancestor, such
 			// as an open-menu class on the body. Record that only when opening it
@@ -1366,6 +1374,9 @@ export async function captureTriggeredDialogs(
 				const added = row.added.filter( token => openRoots[row.root].includes( token ) );
 				return added.length ? [ { root: row.root, removed: [], added } ] : [];
 			} ) : [];
+			const followed = await withFollowedHeights( page, { html: dialog.html, rules: addedRules }, { selector: dialog.selector, activate: trigger.probeSelector, triggerSelector: trigger.probeSelector, before } );
+			const addedCss = ( followed?.rules ?? addedRules ).join( '\n' );
+			const followedHtml = followed && boundHtml( followed.html );
 			const closeControl = await clickAuthoredCloseControl( page, dialog.selector );
 			await closeCapturedDialog( page, dialog.selector, trigger.probeSelector );
 			const rootsRestored = await rootClassesRestored( page, rootClassState, DIALOG_WAIT_MS );
@@ -1379,6 +1390,7 @@ export async function captureTriggeredDialogs(
 			const restingCandidate = await rememberRestingPanel( page, trigger.probeSelector, dialog.selector );
 			const capturedDialog: NonNullable< CapturedDialogInteraction[ 'dialog' ] > = {
 				...surface,
+				...( followedHtml ? { html: followedHtml.html, htmlBytes: followedHtml.bytes, htmlTruncated: followedHtml.truncated } : {} ),
 				...( addedCss ? { css: addedCss } : {} ),
 				...( baselineRules.length ? { baselineRules } : {} ),
 				...( closeControl ? { closeControl } : {} ),
@@ -1386,6 +1398,7 @@ export async function captureTriggeredDialogs(
 				...( restoredAncestorState ? { ancestorState: restoredAncestorState } : {} ),
 				...( rootsRestored && rootClassState.length ? { rootClassState } : {} ),
 			};
+			if ( followed ) htmlBeforeFollowing.set( capturedDialog, surface.html );
 			states.push( { status: 'captured', trigger: triggerRecord( trigger ), dialog: capturedDialog, ...( incomplete ? { error: incomplete } : {} ) } );
 			if ( restingCandidate !== undefined ) restingPanels.push( { candidate: restingCandidate, dialog: capturedDialog } );
 			if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
@@ -1572,7 +1585,7 @@ async function opensRecordedDialog( page: Page, probeSelector: string, { selecto
  */
 async function stateToShare( page: Page, states: readonly CapturedDialogInteraction[], opened: NonNullable< CapturedDialogInteraction[ 'dialog' ] > ): Promise< CapturedDialogInteraction | undefined > {
 	const same = states.filter( ( { status, error, dialog, sharedTriggers } ) => status === 'captured' && ! error && dialog && ! dialog.htmlTruncated &&
-		dialog.presentation === 'modal' && opened.presentation === 'modal' && dialog.selector === opened.selector && dialog.html === opened.html &&
+		dialog.presentation === 'modal' && opened.presentation === 'modal' && dialog.selector === opened.selector && ( htmlBeforeFollowing.get( dialog ) ?? dialog.html ) === opened.html &&
 		( sharedTriggers?.length ?? 0 ) < MAX_TRIGGERS_PER_PANEL - 1 );
 	for ( const state of same ) {
 		if ( await page.evaluate( selector => {
@@ -1824,7 +1837,7 @@ async function findCloseControl(
 export interface DroppedDialogRules { style: HTMLStyleElement; resting: string; opened: string; rules: string[] }
 
 /** Rules present now that were not present when the trigger was activated. */
-async function rulesAddedSinceActivation( page: Page ): Promise< string > {
+async function rulesAddedSinceActivation( page: Page ): Promise< string[] > {
 	const sheets = await page.evaluate( async () => {
 		const before = new Set( ( globalThis as unknown as { __dlaRulesBefore?: string[] } ).__dlaRulesBefore ?? [] );
 		// A rule an earlier opening left belongs to the dialog it styles, not to whichever opens first.
@@ -1862,9 +1875,9 @@ async function rulesAddedSinceActivation( page: Page ): Promise< string > {
 	const css = sheets.flatMap( ( { rules, added, source } ) => {
 		// Repeated selectors are paired by position, so the whole sheet is repaired before the added rules are picked.
 		const repaired = source ? projectStylesheet( () => parseCss( repairShorthandVarCollapse( rules.join( '\n' ), source ) ).nodes.map( String ), () => undefined ) : undefined;
-		return added.map( index => ( repaired?.length === rules.length ? repaired : rules )[ index ] );
-	} ).join( '\n' );
-	return Buffer.byteLength( css ) <= MAX_DIALOG_HTML_BYTES ? css : '';
+		return added.map( index => ( repaired?.length === rules.length ? repaired : rules )[ index ]! );
+	} );
+	return Buffer.byteLength( css.join( '\n' ) ) <= MAX_DIALOG_HTML_BYTES ? css : [];
 }
 
 /**
@@ -2363,12 +2376,13 @@ async function snapshotDialog(
 	page: Page,
 	selector: string,
 	triggerSelector?: string,
-	inPlace = false
-): Promise< DialogDescriptor | undefined > {
+	inPlace = false,
+	following: ReadonlyArray< OpenedLength & { css: string } > = []
+): Promise< DialogDescriptor & { followedHtml?: string } | undefined > {
 	const snapshot = await page
 		.locator( selector )
 		.first()
-		.evaluate( ( dialog, { capturedSelector, triggerSelector, attribute, properties, observerSource, maxNodes, inPlace } ) => {
+		.evaluate( ( dialog, { capturedSelector, triggerSelector, attribute, properties, observerSource, maxNodes, inPlace, following } ) => {
 			const clone = dialog.cloneNode( true ) as HTMLElement;
 			// A fresh clone pairs with its source by position until nodes are removed below.
 			const sources = [ dialog, ...Array.from( dialog.querySelectorAll( '*' ) ) ];
@@ -2443,6 +2457,14 @@ async function snapshotDialog(
 			}
 			const retained = window.__dlaPage.replayContent( clone );
 			const html = clone.outerHTML;
+			for ( const [ element, source ] of following.length ? sourceOf : [] ) {
+				for ( const { place, property, value, css } of following ) {
+					const style = ( element as HTMLElement ).style;
+					// The copy can carry its own value, such as the display it opened with.
+					if ( source && sources[ place as number ] === source && style.getPropertyValue( property ).trim() === value ) style.setProperty( property, css, style.getPropertyPriority( property ) );
+				}
+			}
+			const followedHtml = following.length ? clone.outerHTML : undefined;
 			// Only the detached clone is numbered, after its markup is taken, so
 			// neither the page nor the recorded markup changes.
 			const tags = retained.map( element => element.localName );
@@ -2472,12 +2494,79 @@ async function snapshotDialog(
 					? { ariaLabel: dialog.getAttribute( 'aria-label' )! }
 					: {} ),
 				html,
+				...( followedHtml ? { followedHtml } : {} ),
 			};
-		}, { capturedSelector: selector, triggerSelector, attribute: NODE_ID_ATTRIBUTE, properties: BOX_TREE_STYLES, observerSource: observeBoxTree.toString(), maxNodes: MAX_PANEL_BOX_NODES, inPlace }, { timeout: DIALOG_WAIT_MS } )
+		}, { capturedSelector: selector, triggerSelector, attribute: NODE_ID_ATTRIBUTE, properties: BOX_TREE_STYLES, observerSource: observeBoxTree.toString(), maxNodes: MAX_PANEL_BOX_NODES, inPlace, following }, { timeout: DIALOG_WAIT_MS } )
 		.catch( orElse( undefined ) );
 	if ( ! snapshot ) return undefined;
 	const { boxes, ...dialog } = snapshot;
 	return { ...dialog, boxTree: panelBoxTree( boxes, page.viewportSize() ) };
+}
+
+/** What a recorded dialog's markup was before its lengths were tied to the window: a repeated opening shows that. */
+const htmlBeforeFollowing = new WeakMap< object, string >();
+
+/**
+ * The opened panel with the lengths that follow the window height stored as
+ * following it, or undefined when it is stored as captured.
+ *
+ * Only a panel declaring a length equal to the window height is probed: the
+ * window is made shorter, then taller, and put back, with the panel open. The
+ * answer counts only when the panel is then what it was: open, with the same
+ * markup and rules. A panel the resize closed is opened again, because the
+ * caller still observes how it closes.
+ */
+async function withFollowedHeights(
+	page: Page,
+	captured: { html: string; rules: string[] },
+	{ selector, activate, triggerSelector, before = [], controlled = false }: { selector: string; activate: string; triggerSelector?: string; before?: string[]; controlled?: boolean }
+): Promise< { html: string; rules: string[] } | undefined > {
+	const viewport = page.viewportSize();
+	const probe = viewport && await page.evaluateHandle( createOpenedHeightProbe, { selector, rules: captured.rules } ).catch( orElse( undefined ) );
+	if ( ! viewport || ! probe ) return undefined;
+	try {
+		const rest = await probe.evaluate( collectOpenedLengths );
+		const lengths = rest.lengths.filter( length => holdsWindowHeight( length.value, rest.height ) );
+		if ( ! lengths.length ) return undefined;
+		const readings = [ { height: rest.height, values: lengths.map( length => length.value ) } ];
+		const following = () => lengths.flatMap( ( length, index ) => {
+			const css = followWindowHeight( readings.map( ( { height, values } ) => ( { height, value: values[ index ]! } ) ) );
+			return css ? [ { ...length, css } ] : [];
+		} );
+		const resize = async ( height: number ) => {
+			await page.setViewportSize( { width: viewport.width, height } );
+			await settleDocument( page, 'dialog-content', { selector, quietMs: PROBE_QUIET_MS, timeoutMs: DIALOG_WAIT_MS, animations: true } );
+		};
+		try {
+			for ( const change of [ -VIEWPORT_HEIGHT_PROBE_PX, VIEWPORT_HEIGHT_PROBE_PX ] ) {
+				await resize( viewport.height + change );
+				readings.push( await probe.evaluate( readOpenedLengths, lengths ) );
+				if ( ! following().length ) break;
+			}
+		} finally {
+			await resize( viewport.height );
+		}
+		if ( ! await panelIntersectsViewport( page, selector ) ) {
+			await activateTrigger( page, activate );
+			const deadline = Date.now() + DIALOG_WAIT_MS;
+			while ( ! await firstNewVisibleDialog( page, before, activate, controlled ) && Date.now() < deadline ) await page.waitForTimeout( 100 );
+			await waitForDialogContentStable( page, selector );
+			return undefined;
+		}
+		const followed = following();
+		if ( ! followed.length ) return undefined;
+		const restored = await probe.evaluate( readOpenedLengths, lengths );
+		const snapshot = await snapshotDialog( page, selector, triggerSelector, false, followed.filter( length => typeof length.place === 'number' ) );
+		const rules = new Set( await rulesAddedSinceActivation( page ) );
+		if ( restored.height !== rest.height || restored.values.some( ( value, index ) => value !== lengths[ index ]!.value ) ||
+			snapshot?.html !== captured.html || captured.rules.some( rule => ! rules.has( rule ) ) ) return undefined;
+		const texts = await probe.evaluate( rulesWithLengths, followed.map( ( { css, ...length } ) => ( { ...length, value: css } ) ) );
+		return { html: snapshot.followedHtml ?? snapshot.html, rules: captured.rules.map( rule => texts[ rule ] ?? rule ) };
+	} catch ( error ) {
+		return orElse( undefined )( error );
+	} finally {
+		await probe.dispose().catch( orElse( undefined ) );
+	}
 }
 
 function boundHtml( html: string ): { html: string; bytes: number; truncated: boolean } {
