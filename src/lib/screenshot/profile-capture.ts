@@ -32,6 +32,7 @@ import type { FailureEntry, ManifestEntry, ProfileDiagnostic } from './manifest-
 import { observeMotionHold } from './motion-hold.js';
 import { planArtifacts, type ArtifactPlan } from './output-layout.js';
 import { dismissOverlays, namesEvaluateTimeout, reportReadiness, waitForStable } from './page-helpers.js';
+import { observeStaticPageQuiet } from './static-page-quiet.js';
 import { guardPageErrors, PAGE_ERROR_STORM } from './page-error-guard.js';
 import { createPhaseLedger, type PhaseLedger } from './phase-ledger.js';
 import { capturePerViewport } from './profile-pass.js';
@@ -204,6 +205,7 @@ async function openProfilePage( run: CaptureRun, url: string, state: ProfileStat
 	await context.addInitScript( observeFramedStills );
 	await context.addInitScript( observeStylesheetLoadErrors );
 	const page = await context.newPage();
+	if ( pageConfig.staticFiles ) await observeStaticPageQuiet( page );
 	trackStylesheetLoads( page );
 	trackScriptLoads( page );
 	await pageConfig.initScript?.( page ).catch( orElse( undefined ) );
