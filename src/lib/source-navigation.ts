@@ -136,6 +136,11 @@ const handedResponses = new WeakMap<Page, Map<string, RenderedResponse>>();
 /** Hints that let a source answer each viewport of one identity differently. */
 const VIEWPORT_VARIANCE = /\b(?:sec-ch-)?(?:viewport-width|viewport-height|width|dpr)\b|\*/i;
 
+/** A handed response sets no cookies: the session it belongs to already moved on. */
+function withoutSetCookie(response: RenderedResponse): RenderedResponse {
+	return { ...response, headers: Object.fromEntries(Object.entries(response.headers).filter(([name]) => name !== 'set-cookie')) };
+}
+
 /**
  * Let `target`'s next navigation render the source responses `source` was
  * rendered from, instead of asking the source for the same route again. Both
@@ -148,9 +153,39 @@ const VIEWPORT_VARIANCE = /\b(?:sec-ch-)?(?:viewport-width|viewport-height|width
 export function reuseSourceDocument(source: Page, target: Page): void {
 	const responses = [...pageResponses.get(source) ?? []];
 	if (!responses.length || responses.some(([, response]) => VIEWPORT_VARIANCE.test(response.headers.vary ?? ''))) return;
-	// The session already moved on from the cookies these responses set.
-	handedResponses.set(target, new Map(responses.map(([url, response]) => [url, { ...response, headers: Object.fromEntries(Object.entries(response.headers).filter(([name]) => name !== 'set-cookie')) }])));
+	handedResponses.set(target, new Map(responses.map(([url, response]) => [url, withoutSetCookie(response)])));
 }
+
+/** The document each page's own late reload fetched: what the source serves once it knows this viewport. */
+const reloadedDocuments = new WeakMap<Page, RenderedResponse>();
+
+/** Whether the page's own script replaced its document while capture prepared or observed it. */
+export function sourceReloaded(page: Page): boolean { return reloadedDocuments.has(page); }
+
+/**
+ * Let `target`'s next navigation render the document `source` reloaded itself
+ * to. The source chose that document for this profile's viewport, so its
+ * script has no reason to reload again, even when parallel pages keep changing
+ * what the source remembers about their shared session.
+ */
+export function reuseReloadedDocument(source: Page, target: Page): void {
+	const response = reloadedDocuments.get(source);
+	if (response) handedResponses.set(target, new Map([[response.url, withoutSetCookie(response)]]));
+}
+
+/** Pages whose current document capture has shown at another size. */
+const resizedDocuments = new WeakSet<Page>();
+/** Record capture's own resizes of `page`; a new navigation starts unresized. */
+export function trackCaptureResizes(page: Page): void {
+	if (!page.setViewportSize) return;
+	const setViewportSize = page.setViewportSize.bind(page);
+	page.setViewportSize = async size => {
+		const current = page.viewportSize();
+		if (current?.width !== size.width || current.height !== size.height) resizedDocuments.add(page);
+		await setViewportSize(size);
+	};
+}
+export function captureResized(page: Page): boolean { return resizedDocuments.has(page); }
 
 function takeHandedResponse(route: Route, url: string): RenderedResponse | undefined {
 	const handed = handedResponses.get(route.request().frame().page());
@@ -251,7 +286,9 @@ export async function replaySourceReload(route: Route, url: string, timeoutMs: n
 	if (inspected.boundary || inspected.finalUrl !== url || inspected.status >= 400 || nonHtmlDocumentError(inspected.response?.headers['content-type'], inspected.response?.body)) throw new Error('Source reload changed its document identity or response outcome');
 	await route.fulfill({status: rendered!.status, headers: decodedHeaders(rendered!.headers), body: rendered!.body});
 	// What the page shows now came from its reload, which a fresh page may not repeat.
-	pageResponses.delete(route.request().frame().page());
+	const page = route.request().frame().page();
+	pageResponses.delete(page);
+	reloadedDocuments.set(page, rendered!);
 }
 
 /** Interpret only explicit response declarations. A script changing location is not an alias. */
@@ -448,6 +485,8 @@ async function navigateSourceDocumentAttempt(page: Page, requestedUrl: string, o
 	const publicOnly = options.publicUrlsOnly ?? false;
 	safeTarget(requestedUrl, publicOnly);
 	pageResponses.delete(page);
+	reloadedDocuments.delete(page);
+	resizedDocuments.delete(page);
 	let expected = documentRequestUrl(requestedUrl);
 	let boundary: BoundaryObservation | undefined;
 	let redirectedTo: string | undefined;
@@ -590,6 +629,8 @@ async function navigateSourceDocumentAttempt(page: Page, requestedUrl: string, o
 		// through the guard, exactly as it did while navigation awaited `load`.
 		const loaded = await withinBudget(Math.max(1, Math.min(deadline - now(), options.loadWaitMs ?? Infinity)), timeout => page.waitForLoadState('load', {timeout})).then(() => true, () => false);
 		if (failure) throw failure;
+		// Reloads that settled here interrupted nothing.
+		reloadedDocuments.delete(page);
 		return {response, ...(mobileRedirects.length ? {mobileRedirects} : {}), ...(loaded ? {} : {loadIncomplete: true as const}), ...(rendered && !boundary ? {navigationUrl: navigationDocumentUrl(requestedUrl, finalUrl, finalUrl !== requestedUrl)} : {}), ...(boundary ? {boundary} : {}), ...(redirectedTo ? {redirectedTo} : {}), ...(scriptNavigationUrl ? {scriptNavigationUrl} : {}), ...(scriptRedirectUrl ? {scriptRedirectUrl} : {})};
 	} catch (error) {
 		// A `goto` timeout can precede the guard's own bounded outcome; report

@@ -3,9 +3,10 @@
  *
  *   attempt: open context → profile pass (profile-pass.ts) → record profile → settle and close context
  *   retry:   a crashed renderer, client error shell, stalled page, page that
- *            never played its entrances, failed stylesheet, empty linked render or phone document lost to an
- *            evaluate timeout gets one fresh context (after a browser relaunch when
- *            the browser itself disconnected)
+ *            never played its entrances, failed stylesheet, empty linked render, phone document lost to an
+ *            evaluate timeout or pass that saved no document after its page reloaded
+ *            itself gets one fresh context (after a browser relaunch when the
+ *            browser itself disconnected)
  */
 import { observeWindowOpens } from './probe-guards.js';
 import { rmSync } from 'node:fs';
@@ -16,7 +17,7 @@ import { isSignInGateRender, SourceLoginRequiredError } from '../access-gate.js'
 import { createSourceContext, sourceContextOptions } from '../browser-kit/index.js';
 import { attributeSourceDocuments, attributeSourcePhase, forgetSourceDocument } from '../browser-kit/source-traffic.js';
 import { isIntegrityError, orElse } from '../failure-class.js';
-import { navigateSourceDocument, SOURCE_NAVIGATION_LIMITS } from '../source-navigation.js';
+import { navigateSourceDocument, reuseReloadedDocument, SOURCE_NAVIGATION_LIMITS, sourceReloaded, trackCaptureResizes } from '../source-navigation.js';
 import { documentRequestUrl } from '../url/route-key.js';
 import { observeViewportEntrances } from '../viewport-entrances.js';
 import { isSourceCaptureUrl } from './absent-document.js';
@@ -62,6 +63,8 @@ interface ProfileState {
 	additional: boolean;
 	profileEntry: ManifestEntry;
 	failures: FailureEntry[];
+	/** The previous attempt's page, when it reloaded itself during the pass. */
+	reloadedPage?: Page;
 	identity?: ReturnType< typeof replayBrowserIdentity >;
 	contextOptions?: BrowserContextOptions;
 	playerSwaps?: PlayerSwaps;
@@ -103,6 +106,9 @@ export async function captureProfile( run: CaptureRun, route: RouteCapture, view
 		if ( lifecycle.retired( url ) ) return undefined;
 		if ( attemptFailures( state, attempt ).some( failure => failure.error.startsWith( STYLESHEET_LOAD_FAILURE ) ) ) discardProfileArtifacts( state, slug );
 		if ( ! await retryProfile( run, route, state, attempt ) ) break;
+		// The first pass may have recorded both documents. Its files stay: the
+		// retry overwrites its own, and the route's other profile writes beside them.
+		if ( state.reloadedPage && ! savedDocument( state ) ) resetProfileEntry( state, slug );
 		state.failures.length = attempt.failuresBefore;
 		state.profileEntry.blockLosses = undefined;
 		state.playerSwaps = undefined;
@@ -149,7 +155,11 @@ async function runAttempt( run: CaptureRun, route: RouteCapture, state: ProfileS
 	try {
 		const page = await openProfilePage( run, url, state, attempt );
 		try {
-			await capturePerViewport( profilePassArgs( run, route, state, attempt, page ) );
+			try {
+				await capturePerViewport( profilePassArgs( run, route, state, attempt, page ) );
+			} finally {
+				state.reloadedPage = sourceReloaded( page ) ? page : undefined;
+			}
 			const stylesheetFailure = await stylesheetLoadFailure( page );
 			if ( stylesheetFailure && ! state.failures.some( failure => failure.error === stylesheetFailure ) ) {
 				state.failures.push( { url, viewport: viewport.id, stage: 'content', error: stylesheetFailure, timestamp: capturedAt(), attempt: 1 } );
@@ -206,6 +216,8 @@ async function openProfilePage( run: CaptureRun, url: string, state: ProfileStat
 	const page = await context.newPage();
 	trackStylesheetLoads( page );
 	trackScriptLoads( page );
+	trackCaptureResizes( page );
+	if ( state.reloadedPage ) reuseReloadedDocument( state.reloadedPage, page );
 	await pageConfig.initScript?.( page ).catch( orElse( undefined ) );
 	attempt.errorGuard = guardPageErrors( page, reason => {
 		attempt.diagnostics.push( { code: PAGE_ERROR_STORM, reason } );
@@ -442,9 +454,17 @@ function markAttemptFailures( url: string, state: ProfileState, attempt: Profile
 /** A stylesheet failure leaves nothing of this attempt behind: no artifact and no partial entry. */
 function discardProfileArtifacts( state: ProfileState, slug: string ): void {
 	for ( const path of Object.values( state.plan.paths ) ) rmSync( path, { force: true } );
+	resetProfileEntry( state, slug );
+}
+
+/** Forget everything this profile recorded. */
+function resetProfileEntry( state: ProfileState, slug: string ): void {
 	for ( const key of Object.keys( state.profileEntry ) ) delete ( state.profileEntry as unknown as Record<string, unknown> )[ key ];
 	Object.assign( state.profileEntry, { slug, capturedAt: capturedAt() } );
 }
+
+/** A pass that saved its document outlived the reload: a later failure must not cost the route that document. */
+const savedDocument = ( { profileEntry }: ProfileState ): boolean => Boolean( profileEntry.html || profileEntry.mobileHtml );
 
 const EMPTY_RENDER_FAILURE = 'rendered document is empty';
 /** Failures a second load can clear. A busy machine or a slow widget can stall one page for a few seconds. */
@@ -466,7 +486,8 @@ async function retryProfile( run: CaptureRun, route: RouteCapture, state: Profil
 	const lostDocument = state.plan.captureMobileHtml && ! state.profileEntry.mobileHtml;
 	const reason = attempt.rendererCrashed ? 'renderer crashed'
 		: RETRIED_FAILURES.find( prefix => failures.some( failure => failure.error.startsWith( prefix ) ) ) ??
-			( lostDocument ? failures.find( namesEvaluateTimeout )?.error : undefined );
+			( lostDocument ? failures.find( namesEvaluateTimeout )?.error : undefined ) ??
+			( state.reloadedPage && ! savedDocument( state ) ? 'source reloaded its document' : undefined );
 	if ( ! reason ) return false;
 	// The source governor retains Retry-After admission deadlines. Add
 	// the normal first-attempt backoff for failures it does not pace.
