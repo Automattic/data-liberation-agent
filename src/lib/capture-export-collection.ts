@@ -48,7 +48,7 @@ import { inspectSourceInteractivity, type SourceInteractivityPage } from './sour
 import type { HttpExportInput } from './http-export-input.js';
 import { projectEmbeddedRegions, projectRuntimePresentation, mergeResponsiveEmbeddedRegions, loadEmbeddedDocuments } from './embedded-documents.js';
 import { markEmbeddedDocumentFrames, type EmbeddedDocumentLookup } from './embedded-document-assets.js';
-import { lowerScriptedLinks } from './screenshot/scripted-links.js';
+import { lowerScriptedLinks, shareScriptedLinks } from './screenshot/scripted-links.js';
 import { MIDDLE_PROFILE_ID, type MiddleLayout, type DeviceMode } from './screenshot/device-mode.js';
 import { decideResponsiveStrategy } from './responsive-strategy/decisions.js';
 import { withoutPlatformDefaultIcons } from './platform-default-icons.js';
@@ -486,13 +486,25 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 		}
 	}
 	const acquiredDesktopHtml = readFileSync(capturedHtmlPath, 'utf8');
+	const mobileHtmlPath = resolve( outputDir, entry.mobileHtml ?? entry.html.replace( /^html[\\/]/, 'html-mobile/' ) );
+	// A route whose phone identity was sent elsewhere has no phone document,
+	// even if an earlier run left one at the conventional path.
+	const acquiredMobileHtml =
+		! entry.phoneSentTo && ( siteDeviceMode === 'reflow-only' || hasHttpInput ? Boolean( entry.mobileHtml ) : true ) && pathWithin( outputDir, mobileHtmlPath ) && existsSync( mobileHtmlPath )
+			? readFileSync( mobileHtmlPath, 'utf8' )
+			: undefined;
+	const deviceHtml = Object.entries( entry.profiles ?? {} ).flatMap( ( [ key, { html } ] ) => {
+		const path = html && key !== 'desktop' && key !== 'mobile' ? resolve( outputDir, html ) : undefined;
+		return path && pathWithin( outputDir, path ) && existsSync( path ) ? [ [ key, readFileSync( path, 'utf8' ) ] as const ] : [];
+	} );
+	const scriptedLinks = shareScriptedLinks( entry.scriptedLinks, { desktop: acquiredDesktopHtml, mobile: acquiredMobileHtml, ...Object.fromEntries( deviceHtml ) } );
 	const desktopHash = createHash('sha256').update(acquiredDesktopHtml).digest('hex');
 	let rawDesktopHtml = embedded && input ? projectRuntimePresentation(projectEmbeddedRegions(acquiredDesktopHtml, url, input.desktopVariant, desktopHash, embedded.receipt.regions), url, input.desktopVariant, desktopHash, embedded.receipt) : acquiredDesktopHtml;
 	rawDesktopHtml = resolveDocumentReferences(markFrames( rawDesktopHtml, 'desktop' ), entry.documents?.desktop?.url ?? url, entry.documents?.desktop?.baseUrl, documentReferences);
 	// A builder's own logo is not the site's icon; owner-uploaded icons stay.
 	rawDesktopHtml = withoutPlatformDefaultIcons(rawDesktopHtml, entry.documents?.desktop?.url ?? url);
 	// Apply each profile's own observed scripted destinations and button actions.
-	rawDesktopHtml = lowerScriptedLinks(rawDesktopHtml, entry.scriptedLinks?.desktop, entry.scriptedLinks);
+	rawDesktopHtml = lowerScriptedLinks(rawDesktopHtml, scriptedLinks?.desktop, scriptedLinks);
 	rawDesktopHtml = withRecordedEntranceStartup(outputDir, url, 'desktop', rawDesktopHtml);
 	const sourceInteractivity = inspectSourceInteractivity( rawDesktopHtml, url, outputDir, resourceManifest );
 	// A client-routed SPA answers every route with HTTP 200 and renders its
@@ -515,17 +527,10 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 		}
 	}
 	if ( entry.phoneSentTo ) result.diagnostics.push( { code: 'phone_redirect_desktop_only', url, unit: 'profile', profile: 'mobile', severity: 'warning', reason: `The phone identity is sent to ${ entry.phoneSentTo } while desktop renders this route; the route ships its desktop document, reflowed at phone widths` } );
-	const mobileHtmlPath = resolve( outputDir, entry.mobileHtml ?? entry.html.replace( /^html[\\/]/, 'html-mobile/' ) );
-	// A route whose phone identity was sent elsewhere has no phone document,
-	// even if an earlier run left one at the conventional path.
-	const acquiredMobileHtml =
-		! entry.phoneSentTo && ( siteDeviceMode === 'reflow-only' || hasHttpInput ? Boolean( entry.mobileHtml ) : true ) && pathWithin( outputDir, mobileHtmlPath ) && existsSync( mobileHtmlPath )
-			? readFileSync( mobileHtmlPath, 'utf8' )
-			: undefined;
 	const mobileHash = acquiredMobileHtml === undefined ? undefined : createHash('sha256').update(acquiredMobileHtml).digest('hex');
 	let rawMobileHtml = embedded && input?.mobileVariant && acquiredMobileHtml !== undefined ? projectRuntimePresentation(projectEmbeddedRegions(acquiredMobileHtml, url, input.mobileVariant, mobileHash!, embedded.receipt.regions), url, input.mobileVariant, mobileHash!, embedded.receipt) : acquiredMobileHtml;
 	if (rawMobileHtml !== undefined) rawMobileHtml = withoutPlatformDefaultIcons(resolveDocumentReferences(markFrames( rawMobileHtml, 'mobile' ), entry.documents?.mobile?.url ?? url, entry.documents?.mobile?.baseUrl, documentReferences), entry.documents?.mobile?.url ?? url);
-	if (rawMobileHtml !== undefined) rawMobileHtml = withRecordedEntranceStartup(outputDir, url, 'mobile', lowerScriptedLinks(rawMobileHtml, entry.scriptedLinks?.mobile, entry.scriptedLinks));
+	if (rawMobileHtml !== undefined) rawMobileHtml = withRecordedEntranceStartup(outputDir, url, 'mobile', lowerScriptedLinks(rawMobileHtml, scriptedLinks?.mobile, scriptedLinks));
 	const sourceDocuments: Record<string, string> = { desktop: rawDesktopHtml, ...( rawMobileHtml === undefined ? {} : { mobile: rawMobileHtml } ) };
 	// Each document's measured paint, from the box tree bound to its captured file.
 	const paintedNodes: Record<string, PaintedNodes> = {
@@ -538,7 +543,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 		if ( ! pathWithin( outputDir, path ) || ! existsSync( path ) ) throw new IntegrityError( `Device document is missing or outside capture: ${ key }` );
 		paintedNodes[ key ] = capturedPaintedNodes( outputDir, path );
 		const documentUrl = entry.documents?.[ key ];
-		sourceDocuments[ key ] = withRecordedEntranceStartup( outputDir, url, key, lowerScriptedLinks( withoutPlatformDefaultIcons( resolveDocumentReferences( markFrames( readFileSync( path, 'utf8' ), key ), documentUrl?.url ?? url, documentUrl?.baseUrl, documentReferences ), documentUrl?.url ?? url ), entry.scriptedLinks?.[ key ], entry.scriptedLinks ) );
+		sourceDocuments[ key ] = withRecordedEntranceStartup( outputDir, url, key, lowerScriptedLinks( withoutPlatformDefaultIcons( resolveDocumentReferences( markFrames( readFileSync( path, 'utf8' ), key ), documentUrl?.url ?? url, documentUrl?.baseUrl, documentReferences ), documentUrl?.url ?? url ), scriptedLinks?.[ key ], scriptedLinks ) );
 	}
 	const selection = resolveDocumentSelection?.( sourceDocuments );
 	const defaultDocument = selection?.kind === 'device' ? selection.defaultDocument : 'desktop';

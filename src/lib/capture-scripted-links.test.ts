@@ -3,14 +3,15 @@ import { installReadOnlyProbeGuard, observeWindowOpens, suppressProbeWindows, wi
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as cheerio from 'cheerio';
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { captureWebsite } from '../index.js';
 import { exportWebsiteCapture } from './capture-export.js';
 import { captureScreenshots } from './screenshot/screenshotter.js';
 import { readResolvedPage } from './site-includes.js';
 import { it as browserTest } from '../../test/browser.js';
 import { useShippedSettleWindows } from '../../test/settle-windows.js';
-import { confirmMediaPresses, lowerScriptedLinks, markInertFooterButtons, probeInertFooterButtons, probeScriptedLinks, stampScriptedLinkCandidates } from './screenshot/scripted-links.js';
+import { confirmMediaPresses, lowerScriptedLinks, markInertFooterButtons, probeInertFooterButtons, probeScriptedLinks, shareScriptedLinks, stampScriptedLinkCandidates } from './screenshot/scripted-links.js';
+import type { ScriptedLinkEvidence } from './screenshot/scripted-links.js';
 
 // A client-routed site whose links are scripted click targets (#1465): the
 // router renders from its own state, so a cancelled pushState still replaces
@@ -722,4 +723,32 @@ browserTest( 'only stamps a bounded number of distinct plain buttons', async ( {
 	const stamp = 'data-blocks-engine-capture-scripted-link';
 	expect( await page.locator( `button[aria-label="Repeated"][${ stamp }]` ).count() ).toBe( 1 );
 	expect( await page.locator( `[role="link"][${ stamp }]` ).count() ).toBe( 1 );
+} );
+
+describe( 'scripted links of every device', () => {
+	const button = ( index: number, name: string, extra = '' ) => `<button class="share" aria-label="Share on ${ name }" data-blocks-engine-node-id="n${ index }${ extra }" data-blocks-engine-capture-scripted-link="${ index }"><svg><path d="M0 0"></path></svg></button>`;
+	const evidence = ( links: Record< string, string >, more: Partial< ScriptedLinkEvidence > = {} ): ScriptedLinkEvidence => ( { candidates: 2, resolved: Object.keys( links ).length, unresolved: 2 - Object.keys( links ).length, links, newWindows: Object.keys( links ), ...more } );
+	const desktop = `<main>${ button( 0, 'Here' ) }${ button( 1, 'There' ) }</main>`, mobile = `<main>${ button( 0, 'There', 'm' ) }${ button( 1, 'Here', 'm' ) }</main>`;
+	const here = 'https://here.test/?u=1', there = 'https://there.test/?u=1';
+
+	it( 'gives a device whose own probe did not run the same buttons\' links', () => {
+		const shared = shareScriptedLinks( { desktop: evidence( { 0: here, 1: there }, { buttonStyles: { 0: 'padding:1px;' } } ) }, { desktop, mobile } )!;
+		expect( shared.mobile ).toMatchObject( { resolved: 2, unresolved: 0, links: { 0: there, 1: here }, buttonStyles: { 1: 'padding:1px;' } } );
+		const $ = cheerio.load( lowerScriptedLinks( mobile, shared.mobile, shared ) );
+		expect( $( 'a[target="_blank"]' ).toArray().map( link => [ $( link ).attr( 'aria-label' ), link.attribs.href ] ) ).toEqual( [ [ 'Share on There', there ], [ 'Share on Here', here ] ] );
+	} );
+
+	it( 'fills in only what a device that ran out of time did not see', () => {
+		const own = 'https://there.test/phone', shared = shareScriptedLinks( { desktop: evidence( { 0: here, 1: there } ), mobile: evidence( { 0: own }, { reasons: { budget: 1 } } ) }, { desktop, mobile } )!;
+		expect( shared.mobile!.links ).toEqual( { 0: own, 1: here } );
+	} );
+
+	it.each( [
+		[ 'the button reads otherwise', { desktop: evidence( { 0: here } ) }, { desktop, mobile: `<main>${ button( 0, 'Us' ) }</main>` } ],
+		[ 'the page holds the button twice', { desktop: evidence( { 0: here } ) }, { desktop, mobile: `<main>${ button( 0, 'Here' ) }${ button( 1, 'Here' ) }</main>` } ],
+		[ 'two devices saw it lead elsewhere', { desktop: evidence( { 0: here } ), tablet: evidence( { 0: there } ) }, { desktop, tablet: desktop, mobile } ],
+		[ 'the device saw that it does nothing', { desktop: evidence( { 1: there } ), mobile: evidence( {}, { inertControls: [ '0' ], reasons: { 'no-navigation': 1 } } ) }, { desktop, mobile } ],
+	] as Array< [ string, Record< string, ScriptedLinkEvidence >, Record< string, string > ] > )( 'takes nothing when %s', ( _case, profiles, documents ) => {
+		expect( shareScriptedLinks( profiles, documents )!.mobile?.links ?? {} ).toEqual( {} );
+	} );
 } );
