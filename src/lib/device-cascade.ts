@@ -178,7 +178,9 @@ const inlineOf = ( style: string ): Declared[] => inlineDeclarations( style ).ma
 	return { property: property.startsWith( '--' ) ? property : property.toLowerCase(), value: value.replace( /\s*!\s*important\s*$/i, '' ), important: /!\s*important\s*$/i.test( value ) };
 } );
 
-const defaultDisplay = ( { tagName }: Element ): string => tagName === 'span' || tagName.includes( '-' ) ? 'inline' : /^(?:div|section|article)$/.test( tagName ) ? 'block' : tagName;
+const defaultDisplay = ( { tagName }: Element ): string => tagName === 'span' || tagName.includes( '-' ) ? 'inline' : /^(?:div|section|article|p)$/.test( tagName ) ? 'block' : tagName;
+/** The space a tag puts above and below itself. */
+const defaultMargin = ( { tagName }: Element ): string => tagName === 'p' ? '1em' : '0';
 
 const outranks = ( left: StyleRule, leftImportant: boolean, right: StyleRule, rightImportant: boolean ): boolean =>
 	leftImportant !== rightImportant ? leftImportant : ( compareSpecificity( left.precedence, right.precedence ) || left.order - right.order ) > 0;
@@ -280,8 +282,8 @@ export function restoredCascade( styles: DeviceStyles, own: cheerio.CheerioAPI, 
 			if ( passed.length ) restored.set( index, passed.map( property => `${ property }:inherit!important` ).join( ';' ) );
 			continue;
 		}
-		const outer = defaultDisplay( element.own ), retagged = outer !== defaultDisplay( element.merged );
-		if ( ! lost[ index ]!.length && ! gained[ index ]!.length && ! retagged ) continue;
+		const outer = defaultDisplay( element.own ), retagged = outer !== defaultDisplay( element.merged ), respaced = defaultMargin( element.own ) !== defaultMargin( element.merged );
+		if ( ! lost[ index ]!.length && ! gained[ index ]!.length && ! retagged && ! respaced ) continue;
 		const inline = inlineOf( element.style );
 		// Rules that read only the element's classes reach it on both sides, and
 		// can outrank what it loses or gains.
@@ -291,8 +293,18 @@ export function restoredCascade( styles: DeviceStyles, own: cheerio.CheerioAPI, 
 			inline.some( other => covers( other.property, property ) && ( other.important || ! important ) ) ||
 			kept[ index ]!.some( other => ! other.conditional && other.state === rule.state && other.declarations.some( declared => covers( declared.property, property ) && outranks( { ...other, precedence: other[ as ] }, declared.important, rule, important ) ) );
 		const additions: Array< Declared & { rule?: StyleRule } > = [];
+		// A reset often states the same for every tag (`p{margin:0}div{margin:0}`):
+		// with another tag the element only reads it from the other rule.
+		const same = ( left: number[], right: number[] ) => ! compareSpecificity( left, right );
+		const swapped = new Set< Declared >();
+		for ( const rule of lost[ index ]! ) if ( ! rule.state && ! rule.conditional ) for ( const declared of rule.declarations ) {
+			const other = gained[ index ]!.find( candidate => ! candidate.state && ! candidate.conditional && same( candidate.precedence, rule.precedence ) && same( candidate.exported, rule.exported ) &&
+				candidate.declarations.some( ( { property, value, important } ) => property === declared.property && value === declared.value && important === declared.important ) );
+			if ( ! other || kept[ index ]!.some( against => same( against.precedence, rule.precedence ) && against.declarations.some( ( { property } ) => touches( property, declared.property ) ) ) ) continue;
+			swapped.add( declared ).add( other.declarations.find( ( { property, value, important } ) => property === declared.property && value === declared.value && important === declared.important )! );
+		}
 		for ( const rule of lost[ index ]! ) for ( const declared of rule.declarations ) {
-			if ( beaten( rule, declared ) ) continue;
+			if ( swapped.has( declared ) || beaten( rule, declared ) ) continue;
 			const contested = kept[ index ]!.some( other => other.state === rule.state && other.declarations.some( against => touches( against.property, declared.property ) && ( outranks( other, against.important, rule, declared.important ) || against.important ) ) );
 			if ( rule.state || rule.conditional || contested ) return `${ element.merged.tagName }.${ element.merged.attribs.class ?? '' } loses ${ declared.property } of ${ rule.text }`;
 			additions.push( { ...declared, rule } );
@@ -300,7 +312,7 @@ export function restoredCascade( styles: DeviceStyles, own: cheerio.CheerioAPI, 
 		additions.sort( ( a, b ) => outranks( a.rule!, a.important, b.rule!, b.important ) ? 1 : -1 );
 		if ( additions.length ) restates = true;
 		for ( const rule of gained[ index ]! ) for ( const declared of rule.declarations ) {
-			if ( beaten( rule, declared, 'exported' ) ) continue;
+			if ( swapped.has( declared ) || beaten( rule, declared, 'exported' ) ) continue;
 			if ( ! rule.state && ! declared.important && additions.some( other => covers( other.property, declared.property ) ) ) continue;
 			if ( statements && ! [ element.own, element.merged ].some( ( { tagName } ) => statements.nestedTags.has( tagName ) ) && statesNothingNew( statements, rule, declared, [ element.own, element.merged ], inline ) ) {
 				ignored ??= `${ element.merged.tagName }.${ element.merged.attribs.class ?? '' } gains ${ declared.property } of ${ rule.text }`;
@@ -313,6 +325,13 @@ export function restoredCascade( styles: DeviceStyles, own: cheerio.CheerioAPI, 
 			const displays = kept[ index ]!.filter( rule => ! rule.state && rule.declarations.some( ( { property } ) => property === 'display' ) );
 			if ( ! displays.length ) additions.push( { property: 'display', value: outer, important: false } );
 			else if ( displays.every( rule => rule.conditional ) ) return `${ element.merged.tagName } takes the display of ${ element.own.tagName } under a condition`;
+		}
+		if ( respaced ) for ( const side of [ 'margin-top', 'margin-bottom' ] ) {
+			const states = ( { property }: Declared ) => covers( property, side ) || /^margin-block/.test( property );
+			if ( [ ...inline, ...additions, ...swapped ].some( states ) ) continue;
+			const margins = kept[ index ]!.filter( rule => ! rule.state && rule.declarations.some( states ) );
+			if ( ! margins.length ) additions.push( { property: side, value: defaultMargin( element.own ), important: false } );
+			else if ( margins.every( rule => rule.conditional ) ) return `${ element.merged.tagName } takes the margin of ${ element.own.tagName } under a condition`;
 		}
 		if ( additions.length ) restored.set( index, additions.map( ( { property, value, important } ) => `${ property }:${ value }${ important ? '!important' : '' }` ).join( ';' ) );
 	}
