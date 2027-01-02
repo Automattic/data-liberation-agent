@@ -3,7 +3,7 @@ import { chromium, type BrowserContextOptions, type Page } from 'playwright';
 import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { installProbeIntrinsics } from '../browser-kit/probe-intrinsics.js';
-import { captureControlledDisclosure, captureTriggeredDialogs } from './interaction-capture.js';
+import { captureControlledDisclosure, captureTriggeredDialogs, windowHeightRuns } from './interaction-capture.js';
 
 const skipBrowser = Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() );
 const DESKTOP: BrowserContextOptions = { viewport: { width: 800, height: 600 } };
@@ -95,6 +95,30 @@ it.skipIf( skipBrowser )( 'does not open a menu again on a later page that shows
 		expect( states.find( state => state.trigger.id === 'toggle' )!.dialog!.html ).toContain( '--box: 100dvh;' );
 	}
 	expect( heights ).toEqual( [ [ 463, 737, 600 ], [] ] );
+}, 90_000 );
+
+it.skipIf( skipBrowser )( 'opens a menu again on one of two pages captured at once, and not near the end of the time budget', async ( { newContext } ) => {
+	const context = await newContext( DESKTOP );
+	await installProbeIntrinsics( context );
+	const capture = async ( id: string ) => {
+		const page = await context.newPage();
+		await page.setContent( source( id, inline( `innerHeight + 'px'` ) ) );
+		const heights = watchHeights( page );
+		const { states } = await captureTriggeredDialogs( page, 'https://fixture.test/' );
+		return { heights, box: /--box: ([^;]+);/.exec( states.find( state => state.trigger.id === 'toggle' )!.dialog!.html )![ 1 ] };
+	};
+	const both = await Promise.all( [ capture( 'atonce' ), capture( 'atonce' ) ] );
+	expect( both.map( ( { box } ) => box ) ).toEqual( [ '100dvh', '100dvh' ] );
+	expect( both.flatMap( ( { heights } ) => heights ) ).toEqual( [ 463, 737, 600 ] );
+
+	const browser = context.browser()!;
+	const run = windowHeightRuns.get( browser );
+	try {
+		windowHeightRuns.set( browser, { known: new Map(), abandonAt: Date.now() + 20_000 } );
+		expect( await capture( 'late' ) ).toEqual( { heights: [], box: '600px' } );
+	} finally {
+		windowHeightRuns.set( browser, run! );
+	}
 }, 90_000 );
 
 it.skipIf( skipBrowser )( 'stores what follows the window height in a disclosure', async ( { newPage } ) => {

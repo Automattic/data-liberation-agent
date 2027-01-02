@@ -17,6 +17,7 @@
  * Lengths of an opened panel that follow the window height are found last, by
  * `followWindowHeights`, once every panel is recorded and closed again.
  */
+import { withTimeout } from '../concurrency.js';
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { FileChooser, Page, Request, Response } from 'playwright';
 import { randomUUID } from 'node:crypto';
@@ -62,6 +63,8 @@ const MAX_DIALOG_HTML_BYTES = 512 * 1024;
 const DIALOG_WAIT_MS = 2_000;
 /** Most time one probe of a page's controls spends on lengths that follow the window height. */
 const WINDOW_HEIGHT_PROBE_MS = 15_000;
+/** Left of the whole capture's time budget, below which no panel is opened again: a page that no longer fits loses far more than a menu height. */
+const WINDOW_HEIGHT_RESERVE_MS = 20_000;
 /** Retries that opened nothing before declared dialogs on this page stop earning one: inert controls must not spend the phase budget. */
 const MAX_FRUITLESS_RETRIES = 2;
 // Scroll-reveal transitions on real sites run well under a second.
@@ -2506,10 +2509,14 @@ interface OpenedPanel {
 export interface WindowHeightBudget { remainingMs?: () => number; spentMs?: number }
 
 /**
- * Lengths found to follow the window height, by the panel and lengths asked
- * about, for every page of one browser: the same menu opens on all of them.
+ * What one capture run knows about lengths that follow the window height, by
+ * the panel and lengths asked about: the same menu opens on all of its pages,
+ * also on several at once. An answer is undefined when it could not be found
+ * out there. Routes still running at `abandonAt` are given up.
  */
-const knownFollowed = new WeakMap< object, Map< string, Map< string, string > > >();
+export interface WindowHeightRun { known: Map< string, Promise< Map< string, string > | undefined > >; abandonAt?: number }
+/** The run each browser belongs to. */
+export const windowHeightRuns = new WeakMap< object, WindowHeightRun >();
 
 /**
  * Store the lengths of recorded panels that follow the window height as
@@ -2525,63 +2532,79 @@ const knownFollowed = new WeakMap< object, Map< string, Map< string, string > > 
  */
 async function followWindowHeights( page: Page, panels: readonly OpenedPanel[], budget: WindowHeightBudget = {} ): Promise< void > {
 	const startedAt = Date.now();
-	const deadline = startedAt + Math.min( WINDOW_HEIGHT_PROBE_MS, ( budget.remainingMs?.() ?? Infinity ) / 4 );
-	for ( const panel of panels ) await followPanelHeight( page, panel, deadline ).catch( orElse( undefined ) );
+	const browser = page.context().browser() ?? page;
+	const run: WindowHeightRun = windowHeightRuns.get( browser ) ?? { known: new Map() };
+	windowHeightRuns.set( browser, run );
+	const deadline = Math.min( startedAt + Math.min( WINDOW_HEIGHT_PROBE_MS, ( budget.remainingMs?.() ?? Infinity ) / 4 ), ( run.abandonAt ?? Infinity ) - WINDOW_HEIGHT_RESERVE_MS );
+	for ( const panel of panels ) await followPanelHeight( page, panel, run.known, deadline ).catch( orElse( undefined ) );
 	budget.spentMs = ( budget.spentMs ?? 0 ) + Date.now() - startedAt;
 }
 
-async function followPanelHeight( page: Page, panel: OpenedPanel, deadline: number ): Promise< void > {
-	const { dialog, activate } = panel;
+async function followPanelHeight( page: Page, panel: OpenedPanel, known: WindowHeightRun[ 'known' ], deadline: number ): Promise< void > {
+	const { dialog } = panel;
 	const viewport = page.viewportSize();
 	const lengths = readLengths( dialog );
 	if ( ! viewport || ! lengths.size || dialog.htmlTruncated ) return;
 	const rest = await page.evaluate( () => ( { height: innerHeight, left: scrollX, top: scrollY } ) );
 	const candidates = [ ...lengths ].filter( ( [ , value ] ) => holdsWindowHeight( value, rest.height ) );
 	if ( ! candidates.length ) return;
-	const browser = page.context().browser() ?? page;
-	const known = knownFollowed.get( browser ) ?? new Map< string, Map< string, string > >();
-	knownFollowed.set( browser, known );
 	// An id names the same panel on every page; its content can differ, as the current page's link does.
 	const key = JSON.stringify( [ dialog.selector.startsWith( '#' ) ? dialog.selector : dialog.html, viewport, rest.height, candidates ] );
-	let followed = known.get( key );
-	if ( ! followed ) {
-		// Its trigger is concealed with the menu or details holding it, or toggles a panel that rests open.
-		if ( ! await page.locator( activate ).first().isVisible() || await page.locator( dialog.selector ).count() && await panelIntersectsViewport( page, dialog.selector ) ) return;
-		const readings: OpenedReading[] = [ { height: rest.height, panel: dialog } ];
-		let slowest = DIALOG_WAIT_MS;
-		const reopenAt = async ( height: number ) => {
-			const started = Date.now();
-			await page.setViewportSize( { width: viewport.width, height } );
-			await settleDocument( page, 'window-height', { quietMs: 300, timeoutMs: DIALOG_WAIT_MS, animations: true } );
-			const reading = await reopenPanel( page, panel );
-			slowest = Math.max( slowest, Date.now() - started );
-			return reading;
-		};
-		try {
-			for ( const change of [ -VIEWPORT_HEIGHT_PROBE_PX, VIEWPORT_HEIGHT_PROBE_PX ] ) {
-				// Opening it at the recorded height again must fit too.
-				if ( Date.now() + 2 * slowest > deadline ) return;
-				const reading = await reopenAt( viewport.height + change );
-				if ( reading ) readings.push( reading );
-				followed = reading ? followedLengths( readings ) : new Map();
-				if ( ! followed.size ) break;
-			}
-		} finally {
-			const last = readings.length > 1 ? readLengths( readings.at( -1 )!.panel ) : undefined;
-			if ( last && candidates.some( ( [ at, value ] ) => last.get( at ) !== value ) ) await reopenAt( viewport.height );
-			else if ( page.viewportSize()?.height !== viewport.height ) {
-				await page.setViewportSize( viewport );
-				await settleDocument( page, 'window-height', { quietMs: 300, timeoutMs: DIALOG_WAIT_MS, animations: true } );
-			}
-			await page.evaluate( ( { left, top } ) => scrollTo( { left, top, behavior: 'instant' } ), rest );
-		}
-		if ( ! followed ) return;
-		known.set( key, followed );
+	let followed: Map< string, string > | undefined;
+	for ( let asked = known.get( key ); asked && ! followed; asked = known.get( key ) ) {
+		// Another page is finding it out, or has; one that could not leaves it to the next.
+		followed = await withTimeout( asked, Math.max( 1, deadline - Date.now() ), 'window height of the same panel' ).catch( orElse( undefined ) );
+		if ( ! followed && Date.now() >= deadline ) return;
 	}
-	if ( ! followed.size ) return;
+	if ( ! followed ) {
+		const asked = followedAtOtherHeights( page, panel, candidates, viewport, rest, deadline ).catch( orElse( undefined ) ).then( found => {
+			if ( ! found ) known.delete( key );
+			return found;
+		} );
+		known.set( key, asked );
+		followed = await asked;
+	}
+	if ( ! followed?.size ) return;
 	const { html, css, baselineRules } = withLengths( dialog, followed );
 	const bounded = boundHtml( html );
 	Object.assign( dialog, { html: bounded.html, htmlBytes: bounded.bytes, htmlTruncated: bounded.truncated, ...( css ? { css } : {} ), ...( baselineRules ? { baselineRules } : {} ) } );
+}
+
+/** The candidate lengths that follow the window height, or undefined when the panel could not be asked. */
+async function followedAtOtherHeights( page: Page, panel: OpenedPanel, candidates: ReadonlyArray< [ string, string ] >, viewport: { width: number; height: number }, rest: { height: number; left: number; top: number }, deadline: number ): Promise< Map< string, string > | undefined > {
+	const { dialog, activate } = panel;
+	let followed: Map< string, string > | undefined;
+	// Its trigger is concealed with the menu or details holding it, or toggles a panel that rests open.
+	if ( ! await page.locator( activate ).first().isVisible() || await page.locator( dialog.selector ).count() && await panelIntersectsViewport( page, dialog.selector ) ) return undefined;
+	const readings: OpenedReading[] = [ { height: rest.height, panel: dialog } ];
+	let slowest = DIALOG_WAIT_MS;
+	const reopenAt = async ( height: number ) => {
+		const started = Date.now();
+		await page.setViewportSize( { width: viewport.width, height } );
+		await settleDocument( page, 'window-height', { quietMs: 300, timeoutMs: DIALOG_WAIT_MS, animations: true } );
+		const reading = await reopenPanel( page, panel );
+		slowest = Math.max( slowest, Date.now() - started );
+		return reading;
+	};
+	try {
+		for ( const change of [ -VIEWPORT_HEIGHT_PROBE_PX, VIEWPORT_HEIGHT_PROBE_PX ] ) {
+			// Opening it at the recorded height again must fit too.
+			if ( Date.now() + 2 * slowest > deadline ) return undefined;
+			const reading = await reopenAt( viewport.height + change );
+			if ( reading ) readings.push( reading );
+			followed = reading ? followedLengths( readings ) : new Map();
+			if ( ! followed.size ) break;
+		}
+	} finally {
+		const last = readings.length > 1 ? readLengths( readings.at( -1 )!.panel ) : undefined;
+		if ( last && candidates.some( ( [ at, value ] ) => last.get( at ) !== value ) ) await reopenAt( viewport.height );
+		else if ( page.viewportSize()?.height !== viewport.height ) {
+			await page.setViewportSize( viewport );
+			await settleDocument( page, 'window-height', { quietMs: 300, timeoutMs: DIALOG_WAIT_MS, animations: true } );
+		}
+		await page.evaluate( ( { left, top } ) => scrollTo( { left, top, behavior: 'instant' } ), rest );
+	}
+	return followed;
 }
 
 /** Open a recorded panel once more, read it as it was recorded, and close it. Undefined when nothing opened. */
