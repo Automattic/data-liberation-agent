@@ -3,6 +3,7 @@ import type { AnyNode, Element } from 'domhandler';
 import type { Rule } from 'postcss';
 import selectorParser from 'postcss-selector-parser';
 import { parseCss, parseSelectorList } from './css-scope.js';
+import { addInherited, addStatements, emptyStatements, statesNothingNew, withoutRoots, type Statements } from './device-initial-values.js';
 import { deviceSelector, elementShape, type ElementShape } from './device-selector.js';
 import type { LinkedStylesheetReader } from './responsive-stylesheets.js';
 import { inlineDeclarations } from './viewport-correspondence.js';
@@ -32,12 +33,16 @@ interface StyleRule {
 	conditional: boolean;
 	declarations: Declared[];
 	precedence: number[];
+	/** The precedence left in the export, which takes the weight of what names the page's root. */
+	exported: number[];
 	order: number;
 	text: string;
 	/** The classes and ids it selects: a rule that names none of a component's cannot single it out. */
 	names: string[];
 }
 export type DeviceStyles = StyleRule[];
+/** What the sheets behind the rules state about properties a reset can name. */
+const statementsOf = new WeakMap< DeviceStyles, Statements >();
 
 interface SourceMatches {
 	queries: Map< StyleRule, WeakMap< Element, boolean > >;
@@ -58,14 +63,19 @@ const INHERITED = /^(?:--|color$|cursor$|direction$|font(?:-|$)|letter-spacing$|
 
 /** Read a device document's rules; undefined when a linked sheet was not captured. */
 export function deviceStyles( $: cheerio.CheerioAPI, read: LinkedStylesheetReader | undefined ): DeviceStyles | undefined {
-	const rules: DeviceStyles = [];
+	const rules: DeviceStyles = [], statements = emptyStatements();
+	statementsOf.set( rules, statements );
+	const rootNames = new Set( ( $( 'html,body' ).toArray() as Element[] ).flatMap( ( { attribs } ) => [ attribs.id ?? '', ...( attribs.class ?? '' ).split( /\s+/ ) ] ).filter( Boolean ) );
+	for ( const node of $( '[style*="inherit" i]' ).toArray() as Element[] ) addInherited( statements, inlineOf( node.attribs.style ?? '' ) );
 	for ( const node of $( 'style,link[rel~="stylesheet"]' ).toArray() as Element[] ) {
 		const css = node.tagName === 'style' ? $( node ).text() : read?.( node.attribs.href ?? '' );
 		if ( css === undefined ) return undefined;
 		const media = ( node.attribs.media ?? '' ).trim().toLowerCase();
 		let root;
-		try { root = parseCss( css ); } catch { continue; } // Browsers and the assembly both skip an unparseable sheet.
+		try { root = parseCss( css ); } catch { statements.incomplete = true; continue; } // Browsers and the assembly both skip an unparseable sheet.
+		const orders = new Map< Rule, number >();
 		root.walkRules( rule => {
+			orders.set( rule, rules.length );
 			let conditional = media !== '' && media !== 'all', keyframe = false, nested = false;
 			for ( let parent = rule.parent; parent && parent.type !== 'root'; parent = parent.parent as typeof parent ) {
 				if ( parent.type === 'rule' ) nested = true;
@@ -87,9 +97,10 @@ export function deviceStyles( $: cheerio.CheerioAPI, read: LinkedStylesheetReade
 				selector.walk( node => { if ( node.type === 'class' || node.type === 'id' || ( node.type === 'attribute' && [ 'class', 'id' ].includes( node.attribute ) ) ) names.push( node.value ?? '' ); } );
 				const rank = specificity( selector );
 				const cleaned = nested || ! rank ? undefined : cleanSelector( selector );
-				rules.push( { selector: cleaned?.selector, matcher: deviceSelector( cleaned?.selector ), sensitive: cleaned?.sensitive ?? true, state: cleaned?.state ?? '', conditional, declarations, precedence: rank ?? [], order: rules.length, text: selector.toString(), names } );
+				rules.push( { selector: cleaned?.selector, matcher: deviceSelector( cleaned?.selector ), sensitive: cleaned?.sensitive ?? true, state: cleaned?.state ?? '', conditional, declarations, precedence: rank ?? [], exported: rank && specificity( withoutRoots( selector, rootNames ) ) || rank || [], order: rules.length, text: selector.toString(), names } );
 			}
 		} );
+		addStatements( statements, root, specificity, rule => orders.get( rule ) ?? 0, rootNames );
 	}
 	return rules;
 }
@@ -104,6 +115,8 @@ function specificity( selector: selectorParser.Selector ): number[] | undefined 
 		else if ( part.type === 'nesting' ) return undefined;
 		else if ( part.type === 'pseudo' ) {
 			const name = part.value.toLowerCase();
+			// `:lang()` counts like a class; it is read as this list.
+			if ( /^:where\(\[lang\|="[\w-]+"\],\[lang\|="[\w-]+"\] \*\)$/.test( part.toString().trim() ) ) counts[ 1 ]++;
 			if ( name === ':where' ) continue;
 			if ( /^:(?:is|not|has|matches|-webkit-any|-moz-any)$/.test( name ) ) {
 				const nested = part.nodes.map( specificity );
@@ -240,6 +253,7 @@ export function restoredCascade( styles: DeviceStyles, own: cheerio.CheerioAPI, 
 	const ownIndex = new Map( elements.flatMap( ( { own: node }, index ) => node ? [ [ node, index ] as const ] : [] ) );
 	const mergedIndex = new Map( elements.map( ( { merged: node }, index ) => [ node, index ] ) );
 	const ownTests = documentTests( own, ownIndex ), mergedTests = documentTests( merged, mergedIndex );
+	const statements = statementsOf.get( styles );
 	for ( const rule of styles ) {
 		if ( ! rule.sensitive ) continue;
 		let before, after;
@@ -257,6 +271,8 @@ export function restoredCascade( styles: DeviceStyles, own: cheerio.CheerioAPI, 
 		for ( const index of keptPositions ) gained[ index ]!.push( rule );
 	}
 	const restored = new Map< number, string >();
+	// A reset is ignored only where the new tags cost no element anything else.
+	let ignored: string | undefined, restates = false;
 	for ( const [ index, element ] of elements.entries() ) {
 		if ( ! element.own ) {
 			// A wrapper without a box only passes on what its children inherit.
@@ -271,9 +287,9 @@ export function restoredCascade( styles: DeviceStyles, own: cheerio.CheerioAPI, 
 		// can outrank what it loses or gains.
 		const shape = elementShape( element.merged );
 		for ( const rule of styles ) if ( ! rule.sensitive && ( elementTest( merged, rule, shape ) ?? merged( element.merged ).is( rule.selector! ) ) ) kept[ index ]!.push( rule );
-		const beaten = ( rule: StyleRule, { property, important }: Declared ): boolean =>
+		const beaten = ( rule: StyleRule, { property, important }: Declared, as: 'precedence' | 'exported' = 'precedence' ): boolean =>
 			inline.some( other => covers( other.property, property ) && ( other.important || ! important ) ) ||
-			kept[ index ]!.some( other => ! other.conditional && other.state === rule.state && other.declarations.some( declared => covers( declared.property, property ) && outranks( other, declared.important, rule, important ) ) );
+			kept[ index ]!.some( other => ! other.conditional && other.state === rule.state && other.declarations.some( declared => covers( declared.property, property ) && outranks( { ...other, precedence: other[ as ] }, declared.important, rule, important ) ) );
 		const additions: Array< Declared & { rule?: StyleRule } > = [];
 		for ( const rule of lost[ index ]! ) for ( const declared of rule.declarations ) {
 			if ( beaten( rule, declared ) ) continue;
@@ -282,9 +298,14 @@ export function restoredCascade( styles: DeviceStyles, own: cheerio.CheerioAPI, 
 			additions.push( { ...declared, rule } );
 		}
 		additions.sort( ( a, b ) => outranks( a.rule!, a.important, b.rule!, b.important ) ? 1 : -1 );
+		if ( additions.length ) restates = true;
 		for ( const rule of gained[ index ]! ) for ( const declared of rule.declarations ) {
-			if ( beaten( rule, declared ) ) continue;
+			if ( beaten( rule, declared, 'exported' ) ) continue;
 			if ( ! rule.state && ! declared.important && additions.some( other => covers( other.property, declared.property ) ) ) continue;
+			if ( statements && ! [ element.own, element.merged ].some( ( { tagName } ) => statements.nestedTags.has( tagName ) ) && statesNothingNew( statements, rule, declared, [ element.own, element.merged ], inline ) ) {
+				ignored ??= `${ element.merged.tagName }.${ element.merged.attribs.class ?? '' } gains ${ declared.property } of ${ rule.text }`;
+				continue;
+			}
 			return `${ element.merged.tagName }.${ element.merged.attribs.class ?? '' } gains ${ declared.property } of ${ rule.text }`;
 		}
 		if ( retagged && ! [ ...inline, ...additions ].some( ( { property } ) => property === 'display' ) ) {
@@ -295,7 +316,7 @@ export function restoredCascade( styles: DeviceStyles, own: cheerio.CheerioAPI, 
 		}
 		if ( additions.length ) restored.set( index, additions.map( ( { property, value, important } ) => `${ property }:${ value }${ important ? '!important' : '' }` ).join( ';' ) );
 	}
-	return restored;
+	return ignored && restates ? ignored : restored;
 }
 
 /** The value an element's rules give `property`: undefined when none does, null when a condition or a wider property decides. */
