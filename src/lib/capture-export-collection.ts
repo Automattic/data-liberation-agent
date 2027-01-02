@@ -21,13 +21,14 @@ import { IntegrityError, isIntegrityError } from './failure-class.js';
 import type { SourceDataScript } from './source-data.js';
 import { sameHttpSite } from './screenshot/same-origin.js';
 import { normalizedUrl, documentRequestUrl } from './url/route-key.js';
-import { budgetOmittedRoutes, platformOmittedRoutes } from './capture-usability.js';
+import { budgetOmittedRoutes, isExportTimeOmission, platformOmittedRoutes } from './capture-usability.js';
 import { OMITTED_ROUTE_REASON } from './route-budget.js';
 import { routeInScope, scopedRouteKey } from './url/route-scope.js';
 import type { SiteRouteScope, StructuredContentSource, StructuredContentEntry } from '../platform/types.js';
 import { indexPortableMediaReferences, mediaReferenceMatched, type PortableMediaCandidate } from './portable-media-plan.js';
 import { assembleResponsiveCapture, DEFAULT_SWITCH_WIDTH, DESKTOP_DOCUMENT_CLASS, MOBILE_DOCUMENT_CLASS, responsiveMovedBodyClasses, type ResponsiveVariantEvidence } from './responsive-assembly.js';
 import { MediaStubStore } from './resume-state/index.js';
+import { exportEntrypointRoutes, hasExportableDocument, type ExportTimeBudget } from './capture-export-time-budget.js';
 import { failuresAreAbsentDocument, isAbsentDocumentRender, isSourceCaptureUrl } from './screenshot/absent-document.js';
 import type { InteractionStatesReport } from './screenshot/interaction-capture.js';
 import type { ScrollStatesReport } from './screenshot/scroll-state-capture.js';
@@ -742,7 +743,8 @@ export function tryCollectCapturedRoute( url: string, entry: CaptureManifestEntr
 	}
 }
 
-export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failures, structuredEntries, deviceMode, input, resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput, siteSwitchWidth, phoneSwitchWidth, stagedHtmlDir, resourceManifest, routeFailureReasons, maxFileBytes, budget, exclusions, precollected, collectionCacheDir, embeddedDocumentLookup }: {
+export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failures, structuredEntries, deviceMode, input, resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput, siteSwitchWidth, phoneSwitchWidth, stagedHtmlDir, resourceManifest, routeFailureReasons, maxFileBytes, budget, exclusions, precollected, collectionCacheDir, embeddedDocumentLookup, exportTimeBudget }: {
+ exportTimeBudget?: ExportTimeBudget;
  embeddedDocumentLookup?: EmbeddedDocumentLookup;
  entries: ScreenshotManifest['entries']; sourceUrl: string; routeScope?: SiteRouteScope; failures: Array<{ url: unknown; error: unknown }>; structuredEntries?: StructuredContentEntry[];
  deviceMode?: DeviceMode; input?: HttpExportInput; resolveDocumentSelection?: ( documents: Readonly<Record<string, string>> ) => DocumentSelection | undefined;
@@ -769,15 +771,18 @@ export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failure
 	const responsiveBodyClassProjections: CapturedRoutes['responsiveBodyClassProjections'] = new Map();
 	const collapsedBodyClassProjections: CapturedRoutes['collapsedBodyClassProjections'] = new Map();
 	const routesToCollect = Object.entries( entries );
-	for ( const [ ordinal, [ url, entry ] ] of routesToCollect.entries() ) {
+	const entrypoints = exportTimeBudget && exportEntrypointRoutes( routesToCollect, sourceUrl );
+	const collect = ( ordinal: number, url: string, entry: CaptureManifestEntry ) => {
 		// The total budget only ever drops a route an earlier build exported, never the entrypoint.
 		const budgetDropped = exclusions.routes.get( url );
-		if ( budgetDropped !== undefined && ! isSourceCaptureUrl( url, sourceUrl ) ) {
-			routeCaptureDiagnostics.push( routeExceedsTotalBudget( url, budgetDropped, budget ) );
-			continue;
-		}
-		const stagedPath = join( stagedHtmlDir, `${ capturedEntries.length }.html` );
+		if ( exportTimeBudget?.finding( url ) || ( budgetDropped !== undefined && ! isSourceCaptureUrl( url, sourceUrl ) ) ) return undefined;
 		const workerRoute = precollected?.get( url );
+		const pageBudget = exportTimeBudget && ! workerRoute && hasExportableDocument( entry ) && routeMatchesSourceOrigin( url, sourceUrl ) && routeInScope( url, routeScope ) ? exportTimeBudget : undefined;
+		if ( pageBudget && ! pageBudget.fits( entrypoints!.has( url ) ) ) {
+			pageBudget.omit( url );
+			return undefined;
+		}
+		const started = pageBudget?.now();
 		const snapshotPath = join( collectionCacheDir, `${ ordinal }.bin` );
 		const snapshot = ! workerRoute && existsSync( snapshotPath ) ? deserialize( readFileSync( snapshotPath ) ) as RouteSnapshot : undefined;
 		let route: CollectedRoute | FailedRouteCollection;
@@ -819,6 +824,28 @@ export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failure
 			// Snapshot before projection mutates the result; V8 preserves its Maps.
 			writeFileSync( snapshotPath, serialize( { route, frames } satisfies RouteSnapshot ) );
 		}
+		if ( started !== undefined ) pageBudget!.collected( pageBudget!.now() - started );
+		return route;
+	};
+	// Only hold the entrypoint result out of order. Project the rest as they
+	// arrive so large captures don't accumulate a second set of staged data.
+	const early = new Map< string, ReturnType< typeof collect > >();
+	if ( entrypoints ) for ( const [ ordinal, [ url, entry ] ] of routesToCollect.entries() ) {
+		if ( entrypoints.has( url ) ) early.set( url, collect( ordinal, url, entry ) );
+	}
+	for ( const [ ordinal, [ url, entry ] ] of routesToCollect.entries() ) {
+		const route = early.has( url ) ? early.get( url ) : collect( ordinal, url, entry );
+		early.delete( url );
+		const omitted = exportTimeBudget?.finding( url );
+		if ( omitted ) {
+			routeCaptureDiagnostics.push( omitted );
+			continue;
+		}
+		if ( ! route ) {
+			routeCaptureDiagnostics.push( routeExceedsTotalBudget( url, exclusions.routes.get( url )!, budget ) );
+			continue;
+		}
+		const stagedPath = join( stagedHtmlDir, `${ capturedEntries.length }.html` );
 		// One route's non-integrity failure drops that route, not the capture. Integrity
 		// errors still fail closed; a dropped entrypoint fails when routes are allocated.
 		if ( 'failed' in route ) {
@@ -857,8 +884,9 @@ export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failure
 	return { capturedEntries, interactionPages, scrollStatesPages, excludedRoutes, redirectAliases, switchWidths, deviceSelections, widthSelections, fluidReports, responsiveBodyClassProjections, collapsedBodyClassProjections, diagnostics: routeCaptureDiagnostics };
 }
 
-export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl: siteUrl, mediaStubs, resourceManifest, exclusions, maxFileBytes, catalogImages = [] }: {
+export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl: siteUrl, mediaStubs, resourceManifest, exclusions, maxFileBytes, catalogImages = [], keepAssetReference }: {
  retainedEntries: CaptureEntry[]; outputDir: string; sourceUrl: string; mediaStubs: MediaStubStore; resourceManifest: CapturedResourceManifest; exclusions: ExportBudgetExclusions; maxFileBytes: number; catalogImages?: string[];
+ keepAssetReference?: ( documentUrl: string ) => boolean;
 } ): MediaCandidates {
 	const sourceDenied = new Set( resourceManifest.failures.filter( failure => failure.error === 'HTTP 403' ).map( failure => failure.url ) );
 	const routeCaptureDiagnostics: RouteDiagnostic[] = [];
@@ -869,6 +897,9 @@ export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl:
 		retainedMediaFamilies.set(family, [...new Set([...(retainedMediaFamilies.get(family) ?? []), url])]);
 	}
 	const imageAssets = readAssets( outputDir );
+	if ( keepAssetReference ) for ( const asset of imageAssets ) {
+		asset.references = asset.references.filter( reference => keepAssetReference( reference.document_url ) );
+	}
 	const imageByUrl = new Map( imageAssets.flatMap( record => record.source_urls.map( url => [ url, record ] as const ) ) );
 	const seenImageAssets = new Set<AssetRecord>();
 	const mediaFamilies = new Map< string, MediaCandidate[] >();
@@ -1084,8 +1115,9 @@ export function collectRouteLinks( { retainedEntries, routePathOf, structuredCon
 		if ( portableRouteLinks.has( aliasKey ) ) continue;
 		portableRouteLinks.set( aliasKey, `/${ routePath }` );
 	}
+	const leftOut = new Set( routeCaptureDiagnostics.filter( isExportTimeOmission ).map( row => scopedRouteKey( row.url, routeScope ) ) );
 	for ( const { url, canonicalUrl } of retainedEntries ) {
-		if ( ! canonicalUrl ) continue;
+		if ( ! canonicalUrl || leftOut.has( scopedRouteKey( canonicalUrl, routeScope ) ) ) continue;
 		const canonicalKey = documentRequestUrl( canonicalUrl );
 		if ( portableRouteLinks.has( canonicalKey ) ) continue;
 		const routePath = routePathOf( url );
@@ -1145,7 +1177,8 @@ export function collectRouteLinks( { retainedEntries, routePathOf, structuredCon
 	const linkedCoverageDiagnostics = existsSync( linkedCoveragePath )
 		? ( JSON.parse( readFileSync( linkedCoveragePath, 'utf8' ) ) as { diagnostics?: Array< { code?: unknown; url?: unknown } > } ).diagnostics ?? []
 		: [];
-	const routeDiagnostics = [ ...( discoveryDiagnostics ?? [] ), ...linkedCoverageDiagnostics ];
+	const routeDiagnostics = [ ...( discoveryDiagnostics ?? [] ), ...linkedCoverageDiagnostics ].filter( row =>
+		! leftOut.size || typeof row.url !== 'string' || ! URL.canParse( row.url ) || ! leftOut.has( scopedRouteKey( row.url, routeScope ) ) );
 	const omittedRouteKeys = new Map( budgetOmittedRoutes( routeDiagnostics ).map( url => [ scopedRouteKey( url, routeScope ), OMITTED_ROUTE_REASON ] ) );
 	for ( const url of platformOmittedRoutes( routeDiagnostics ) ) omittedRouteKeys.set( scopedRouteKey( url, routeScope ), 'target route is a platform-generated page omitted from capture' );
 	// A link to a canonical alias is a link to its canonical route, omitted when that route was.

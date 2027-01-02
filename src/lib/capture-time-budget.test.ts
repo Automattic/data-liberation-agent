@@ -1,4 +1,12 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { ExportTimeBudget } from './capture-export-time-budget.js';
+import { exportWebsiteCapture } from './capture-export.js';
+import { EXPORT_PUBLICATION_OWNED } from './export-publication.js';
+import { MEDIA_QUEUE_SCHEMA } from './diagnostics/schemas.js';
+import { deferredMediaPath } from './media-queue.js';
 import { DEFAULT_CAPTURE_TIME_BUDGET_MS } from './route-budget.js';
 import { CAPTURE_BUDGET_DRAIN_MS, CAPTURE_BUDGET_MAX_GRACE_MS, captureEnrichmentDeadline, captureTimeBudgetWindow, deriveRouteDeadlineMs, ROUTE_DEADLINE_MIN_MS, RouteDeadlines, RouteTimeBudget, routeProfileTimeoutDiagnostic, routeTimeoutDiagnostic, validateRouteDeadlineMs, validateTimeBudgetMs, type RouteDeadlineAbandonment } from './capture-time-budget.js';
 import { isUsableCapture, missingRoutes } from './capture-usability.js';
@@ -25,10 +33,11 @@ describe( 'capture time budget window', () => {
 		expect( captureTimeBudgetWindow( 0, 1 ) ).toEqual( { timeBudgetMs: 1, admitUntil: 1, abandonAt: 1 } );
 	} );
 
-	it( 'accepts only a positive integer number of milliseconds', () => {
-		expect( () => validateTimeBudgetMs( undefined ) ).not.toThrow();
-		expect( () => validateTimeBudgetMs( 1 ) ).not.toThrow();
-		for ( const invalid of [ 0, -5, 1.5, Number.POSITIVE_INFINITY, '60000' ] ) expect( () => validateTimeBudgetMs( invalid ) ).toThrow( RangeError );
+	it.each( [ 'timeBudgetMs', 'exportBudgetMs' ] as const )( '%s accepts only a positive integer number of milliseconds', option => {
+		expect( () => validateTimeBudgetMs( undefined, option ) ).not.toThrow();
+		expect( () => validateTimeBudgetMs( 1, option ) ).not.toThrow();
+		for ( const invalid of [ 0, -5, 1.5, Number.POSITIVE_INFINITY, '60000' ] )
+			expect( () => validateTimeBudgetMs( invalid, option ) ).toThrow( `${ option } must be a positive integer` );
 	} );
 } );
 
@@ -296,5 +305,78 @@ describe( 'RouteDeadlines', () => {
 		deadlines.finish( 'https://example.com/a' );
 		await slot;
 		expect( settled ).toBe( true );
+	} );
+} );
+
+describe( 'export time budget', () => {
+	it.each( [
+		{ name: 'has ample time', deadline: 1_000, kept: 5 },
+		{ name: 'has room for three pages', deadline: 80, kept: 3 },
+		{ name: 'is already past', deadline: -1, kept: 1 },
+	] )( '$name', ( { deadline, kept } ) => {
+		const outputDir = mkdtempSync( join( tmpdir(), 'export-time-budget-' ) );
+		const stderr = vi.spyOn( process.stderr, 'write' );
+		try {
+			const sourceUrl = 'https://example.test/';
+			const urls = [ sourceUrl, ...[ 1, 2, 3, 4 ].map( i => `${ sourceUrl }page-${ i }/` ) ];
+			const entries = Object.fromEntries( [ 1, 2, 3, 4, 0 ].map( i => [ urls[ i ], { slug: String( i ), html: `html/${ i }.html` } ] ) );
+			for ( const dir of [ 'html', 'screenshots', 'media' ] ) mkdirSync( join( outputDir, dir ) );
+			const image = `${ sourceUrl }private.png`;
+			const queued = `${ sourceUrl }queued.png`;
+			const queuedPath = deferredMediaPath( queued );
+			mkdirSync( join( outputDir, 'deferred-media', queuedPath.split( '/' )[ 1 ] ), { recursive: true } );
+			writeFileSync( join( outputDir, queuedPath ), 'queued image bytes' );
+			writeFileSync( join( outputDir, 'media-queue.json' ), JSON.stringify( { schema: MEDIA_QUEUE_SCHEMA, entries: [ { url: queued, originalUrl: queued, path: queuedPath, status: 'done', attempts: 1, contentType: 'image/png' } ] } ) );
+			const localPath = join( outputDir, 'media', 'private.png' );
+			writeFileSync( localPath, 'image bytes' );
+			writeFileSync( join( outputDir, 'media-stubs.json' ), JSON.stringify( { version: 1, stubs: { [ image ]: { status: 'success', localPath } } } ) );
+			writeFileSync( join( outputDir, 'screenshots', 'manifest.json' ), JSON.stringify( { version: 1, entries } ) );
+			for ( const [ i, url ] of urls.entries() ) writeFileSync( join( outputDir, entries[ url ].html ),
+				`<!doctype html><html><head><title>Page ${ i }</title></head><body><main><h1>Page ${ i }</h1>${ i === 0 ? '<a href="/page-4/">Last page</a>' : '' }${ i === 4 ? `<img src="${ image }" alt="private"><img src="${ queued }" alt="queued">` : '' }</main>${ i >= 3 ? `<footer>${ 'Shared only by the dropped pages. '.repeat( 12 ) }</footer>` : '' }</body></html>` );
+			const snapshot = () => {
+				const files = new Map< string, Buffer >();
+				const visit = ( path: string ) => {
+					const full = join( outputDir, path );
+					for ( const entry of readdirSync( full, { withFileTypes: true } ) ) {
+						const child = join( path, entry.name );
+						if ( entry.isDirectory() ) visit( child );
+						else files.set( child, readFileSync( join( outputDir, child ) ) );
+					}
+				};
+				for ( const { path, kind } of EXPORT_PUBLICATION_OWNED ) {
+					if ( ! existsSync( join( outputDir, path ) ) ) continue;
+					if ( kind === 'directory' ) visit( path );
+					else files.set( path, readFileSync( join( outputDir, path ) ) );
+				}
+				return files;
+			};
+			const options = { outputDir, sourceUrl, platform: 'default', failures: [], summary: { routesDiscovered: 5, routesCaptured: 5, routesFailed: 0, routesSkipped: 0 } };
+			const baseline = kept === 5 ? ( exportWebsiteCapture( options ), snapshot() ) : undefined;
+			// Ten milliseconds per route: after collecting three, a fourth needs
+			// another 10ms plus 50ms to finish all four, beyond the 80ms deadline.
+			let now = 0;
+			const exportTimeBudget = new ExportTimeBudget( { startedAt: 0, deadline, now: () => now } );
+			const receipt = JSON.parse( readFileSync( exportWebsiteCapture( { ...options, exportTimeBudget, resolveDocumentSelection: () => { now += 10; return undefined; } } ), 'utf8' ) );
+			const files = snapshot();
+			const lines = stderr.mock.calls.map( ( [ line ] ) => String( line ) ).filter( line => line.startsWith( '[budget] export:' ) );
+			if ( baseline ) {
+				expect( files ).toEqual( baseline );
+				expect( [ ...files.keys() ].some( path => path.startsWith( 'website/parts/' ) ) ).toBe( true );
+				expect( files.has( join( 'website', queuedPath ) ) ).toBe( true );
+				expect( lines ).toEqual( [] );
+			} else {
+				expect( receipt.routes.map( ( route: { url: string } ) => route.url ).sort() ).toEqual( urls.slice( 0, kept ).sort() );
+				expect( receipt.summary ).toMatchObject( { routesCaptured: kept, routesFailed: 5 - kept, routesSkipped: 0, complete: false } );
+				expect( missingRoutes( receipt.discoveryDiagnostics ) ).toEqual( urls.slice( kept ).map( url => ( { url, code: 'route_capture_skipped_budget', reason: expect.stringContaining( 'export time budget' ) } ) ) );
+				expect( JSON.parse( readFileSync( join( outputDir, 'diagnostics.json' ), 'utf8' ) ).unresolvedAnchors ).toContainEqual( { sourceUrl, url: urls[ 4 ], reason: 'target route was not captured' } );
+				expect( [ ...files.keys() ].filter( path => path.startsWith( 'website/' ) && path.endsWith( '.html' ) ).sort() ).toEqual( [ 'website/index.html', ...urls.slice( 1, kept ).map( url => `website${ new URL( url ).pathname }index.html` ) ] );
+				expect( [ ...files.keys() ].some( path => path.includes( 'private.png' ) || path.includes( queuedPath ) ) ).toBe( false );
+				expect( receipt.media ).toBeUndefined();
+				expect( lines ).toEqual( [ expect.stringMatching( new RegExp( `^\\[budget\\] export: ${ 5 - kept } of 5 routes left out after \\d+ms\\n$` ) ) ] );
+			}
+		} finally {
+			stderr.mockRestore();
+			rmSync( outputDir, { recursive: true, force: true } );
+		}
 	} );
 } );

@@ -79,9 +79,9 @@ export function validateRouteDeadlineMs( routeDeadlineMs: unknown ): void {
 		throw new RangeError( 'routeDeadlineMs must be a non-negative integer number of milliseconds (0 disables the deadline)' );
 }
 
-export function validateTimeBudgetMs( timeBudgetMs: unknown ): void {
-	if ( timeBudgetMs !== undefined && ( typeof timeBudgetMs !== 'number' || ! Number.isSafeInteger( timeBudgetMs ) || timeBudgetMs < 1 ) )
-		throw new RangeError( 'timeBudgetMs must be a positive integer number of milliseconds' );
+export function validateTimeBudgetMs( value: unknown, option: 'timeBudgetMs' | 'exportBudgetMs' = 'timeBudgetMs' ): void {
+	if ( value !== undefined && ( typeof value !== 'number' || ! Number.isSafeInteger( value ) || value < 1 ) )
+		throw new RangeError( `${ option } must be a positive integer number of milliseconds` );
 }
 
 export function validateRouteReserveMs( routeReserveMs: unknown ): void {

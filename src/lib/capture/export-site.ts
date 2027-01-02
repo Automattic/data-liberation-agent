@@ -8,7 +8,10 @@
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { ExportTimeBudget } from '../capture-export-time-budget.js';
 import type { ExportCaptureOptions } from '../capture-export.js';
+import { isExportTimeOmission } from '../capture-usability.js';
+import { scopedRouteKey } from '../url/route-scope.js';
 import type { RouteDiagnostic } from '../capture-export-routes.js';
 import type { CaptureManifestEntry, ScreenshotManifest } from '../capture-export-collection.js';
 import { assertEntrypointHasContent } from '../source-content.js';
@@ -29,7 +32,7 @@ export interface ExportedSite {
 	};
 }
 
-async function writeWebsite( config: CompletionConfig, source: EntrySource, plan: RoutePlan, pass: BrowserPass, outcome: CaptureOutcome ): Promise< string > {
+async function writeWebsite( config: CompletionConfig, source: EntrySource, plan: RoutePlan, pass: BrowserPass, outcome: CaptureOutcome, exportStartedAt: number ): Promise< string > {
 	const { adapter, sourceUrl } = source;
 	const { screenshotResult } = pass;
 	const { contentSource, contentEntries, structuredContent } = plan;
@@ -58,6 +61,7 @@ async function writeWebsite( config: CompletionConfig, source: EntrySource, plan
 		failures: outcome.failures,
 		discoveryDiagnostics: outcome.captureDiagnostics,
 		limits: config.limits,
+		exportTimeBudget: config.exportDeadline === undefined ? undefined : new ExportTimeBudget( { deadline: config.exportDeadline, startedAt: exportStartedAt } ),
 		provenance: plan.provenance,
 	};
 	const precollected = await precollectCapturedRoutes( exportOptions );
@@ -80,7 +84,7 @@ async function homepagePreview( outputDir: string ) {
 }
 
 /** Engagement stats for every shipped route, unless the time budget is spent. */
-async function engagementStats( config: CompletionConfig, source: EntrySource, pass: BrowserPass, outcome: CaptureOutcome ) {
+async function engagementStats( config: CompletionConfig, source: EntrySource, pass: BrowserPass, outcome: CaptureOutcome, kept: ( url: string ) => boolean ) {
 	const { adapter } = source;
 	if ( ! adapter.engagementStats || outcome.blockedClient ) return undefined;
 	const engagementStartedAt = Date.now();
@@ -89,7 +93,7 @@ async function engagementStats( config: CompletionConfig, source: EntrySource, p
 		process.stderr.write( '[budget] engagement stats skipped: capture time budget spent\n' );
 		return undefined;
 	}
-	const reading = await adapter.engagementStats( [ ...pass.screenshotResult.urls, ...outcome.derivedUrls ], { deadline } ).catch( () => undefined );
+	const reading = await adapter.engagementStats( [ ...pass.screenshotResult.urls, ...outcome.derivedUrls ].filter( kept ), { deadline } ).catch( () => undefined );
 	const record = reading && ( reading.pages.length || reading.unavailable.length )
 		? ( await import( '../engagement-stats.js' ) ).engagementStatsRecord( reading, new Date( engagementStartedAt ).toISOString() )
 		: undefined;
@@ -101,7 +105,7 @@ async function engagementStats( config: CompletionConfig, source: EntrySource, p
  * `commerce-catalog.json` beside the receipt, from the captured documents and
  * the source's public catalog endpoints. Never fails the capture.
  */
-async function commerceCatalog( config: CompletionConfig, source: EntrySource ) {
+async function commerceCatalog( config: CompletionConfig, source: EntrySource, kept: ( url: string ) => boolean ) {
 	const startedAt = Date.now();
 	const { writeCommerceCatalog, commerceCatalogTiming } = await import( '../commerce-catalog/index.js' );
 	let entries: Record< string, CaptureManifestEntry > = {};
@@ -109,7 +113,7 @@ async function commerceCatalog( config: CompletionConfig, source: EntrySource ) 
 		entries = ( JSON.parse( readFileSync( join( config.outputDir, 'screenshots', 'manifest.json' ), 'utf8' ) ) as ScreenshotManifest ).entries ?? {};
 	} catch { /* No captured documents: network extractors may still find the catalog. */ }
 	const pages = Object.entries( entries )
-		.filter( ( [ , entry ] ) => entry.html && ! entry.redirectedTo && ! entry.sourceAbsentStatus )
+		.filter( ( [ url, entry ] ) => kept( url ) && entry.html && ! entry.redirectedTo && ! entry.sourceAbsentStatus )
 		.map( ( [ url, entry ] ) => ( { url, html: () => readFileSync( join( config.outputDir, entry.html! ), 'utf8' ) } ) );
 	const record = await writeCommerceCatalog( config.outputDir, {
 		sourceUrl: source.sourceUrl, detectedPlatform: source.detection.platform, pages, deadline: capturedPagesDeadline( config ), cancelAtDeadline: Boolean( config.timeBudget?.routeReserveMs ),
@@ -121,7 +125,7 @@ async function commerceCatalog( config: CompletionConfig, source: EntrySource ) 
 export async function exportSite( config: CompletionConfig, source: EntrySource, plan: RoutePlan, pass: BrowserPass, derivation: TemplateDerivation, outcome: CaptureOutcome, templateClustersDecision: TemplateClustersDecision, exportStartedAt: number ): Promise< ExportedSite > {
 	const { outputDir } = config;
 	const { screenshotResult } = pass;
-	const captureReceiptPath = await writeWebsite( config, source, plan, pass, outcome );
+	const captureReceiptPath = await writeWebsite( config, source, plan, pass, outcome, exportStartedAt );
 	process.stderr.write( `[timing] export ${ Date.now() - exportStartedAt }ms\n` );
 	assertEntrypointHasContent( outputDir, config.entryUrl, source.sourceUrl );
 	const previewStartedAt = Date.now();
@@ -138,11 +142,18 @@ export async function exportSite( config: CompletionConfig, source: EntrySource,
 		// derived and on what cluster verdict, hashed into the fidelity reference.
 		( await import( '../template-grouping/transplant.js' ) ).writeTemplateClusters( outputDir, derivation.derived.receipt );
 	}
-	if ( screenshotResult.deviceMode ) receipt.deviceMode = screenshotResult.deviceMode;
-	if ( screenshotResult.sharedChrome ) receipt.sharedChrome = screenshotResult.sharedChrome;
-	const engagement = await engagementStats( config, source, pass, outcome );
+	const omitted = new Set( ( receipt.discoveryDiagnostics as RouteDiagnostic[] | undefined )?.filter( isExportTimeOmission ).map( row => scopedRouteKey( row.url, source.routeScope ) ) );
+	const kept = ( url: string ) => ! omitted.size || ! omitted.has( scopedRouteKey( url, source.routeScope ) );
+	const { deviceMode, sharedChrome } = screenshotResult;
+	if ( deviceMode ) receipt.deviceMode = omitted.size && deviceMode.routes ? {
+		...deviceMode, routes: { ...deviceMode.routes, dual: deviceMode.routes.dual.filter( row => kept( row.url ) ) },
+	} : deviceMode;
+	if ( sharedChrome ) receipt.sharedChrome = omitted.size ? {
+		...sharedChrome, routes: { ...sharedChrome.routes, probedInPlace: sharedChrome.routes.probedInPlace.filter( row => kept( row.url ) ) },
+	} : sharedChrome;
+	const engagement = await engagementStats( config, source, pass, outcome, kept );
 	if ( engagement ) receipt.engagementStats = engagement;
-	( await import( '../commerce-catalog/index.js' ) ).recordCommerceCatalog( receipt, await commerceCatalog( config, source ) );
+	( await import( '../commerce-catalog/index.js' ) ).recordCommerceCatalog( receipt, await commerceCatalog( config, source, kept ) );
 	writeFileSync( captureReceiptPath, `${ JSON.stringify( receipt, null, 2 ) }\n` );
 	process.stderr.write( `[timing] homepage-preview ${ Date.now() - previewStartedAt }ms\n` );
 	return { captureReceiptPath, receipt };
