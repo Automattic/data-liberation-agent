@@ -7,7 +7,7 @@ import { safeCapturedPageHtml } from './captured-page-html.js';
 import { cascadedValue, deviceStyles, restoredCascade } from './device-cascade.js';
 import { deviceSources, mergeDeviceCopies } from './device-copy-merge.js';
 import { reconcileDeviceDocuments } from './device-reconciliation.js';
-import type { DeviceDocumentSelection } from './document-selection.js';
+import { assembleDeviceDocuments, type DeviceDocumentSelection } from './document-selection.js';
 import { RUNTIME_STATE_CLASSES } from './screenshot/initial-document.js';
 import { VIEWPORT_ENTRANCE_ATTRIBUTE as ENTRANCE, withViewportEntrances } from './viewport-entrances.js';
 
@@ -100,6 +100,41 @@ describe( 'device component reconciliation', () => {
 			expect( $( '[data-blocks-engine-capture-device-only],[data-blocks-engine-capture-device-hide]' ).length ).toBe( 0 );
 			expect( $( '#details p' ).toArray().map( node => $( node ).html() ) ).toEqual( [ 'Registration 123456789', 'Phone: 0123456789, weekdays', `Phone: ${ link }, weekdays` ] );
 		}
+	} );
+
+	it.each( [
+		[ 'school year', '2026-2027', '', false, false ],
+		[ 'date', '12-7-2023', '', false, false ],
+		[ 'price', '19.99', '', false, false ],
+		[ 'phone-only real number', '202-555-0100', '', false, true ],
+		[ 'number linked on both', '202-555-0100', '', true, true ],
+		[ 'date linked on both', '12-7-2023', '', true, true ],
+		[ 'link with author attributes', '2026-2027', ' class="call"', false, true ],
+	] as const )( 'exports a %s with its original words', ( _name, words, attributes, desktopLink, phoneLink ) => {
+		const href = `tel:${ words }`;
+		const link = `<a href="${ href }"${ attributes }>${ words }</a>`;
+		const page = ( text: string ) => document( `<p id="details">Before <span>${ text }</span> after</p>` );
+		const { body, reconciled } = reconcileDeviceDocuments( { desktop: page( desktopLink ? link : words ), phone: page( link ) }, { ...selection, documents: [ 'desktop', 'phone' ] }, () => '' );
+		expect( reconciled.has( 'phone' ) ).toBe( true );
+		for ( const [ key, linked ] of [ [ 'desktop', desktopLink ], [ 'phone', phoneLink ] ] as const ) {
+			const $ = cheerio.load( body );
+			$( `[data-blocks-engine-capture-device-hide~="${ key }"],[data-blocks-engine-capture-device-only]:not([data-blocks-engine-capture-device-only="${ key }"])` ).remove();
+			expect( $( 'p[id^="details"]' ).text() ).toBe( `Before ${ words } after` );
+			expect( $( 'p[id^="details"] a' ).attr( 'href' ) ).toBe( linked ? href : undefined );
+		}
+	} );
+
+	it( 'unwraps a detector link even when the phone document ships separately', () => {
+		const page = ( text: string, frame = '' ) => `<head><meta name="viewport" content="width=device-width"></head><body><p id="term">Term ${ text } begins soon</p>${ frame }</body>`;
+		const desktop = page( '2026-2027' );
+		const mobile = page( '<a href="tel:2026-2027"><strong>2026-2027</strong></a>', '<iframe data-blocks-engine-capture-embedded-document src="/frame.html"></iframe>' );
+		const { html, evidence } = assembleDeviceDocuments( { desktop, mobile }, { ...selection, documents: [ 'desktop', 'mobile' ], rules: [] } );
+		expect( evidence?.devices.mobile.outcome ).toBe( 'dual-structural' );
+		const $ = cheerio.load( html );
+		expect( $( 'a[href^="tel:"]' ) ).toHaveLength( 0 );
+		const phone = $( '[data-blocks-engine-capture-device-document="mobile"]' );
+		expect( phone.find( 'p' ).text() ).toBe( 'Term 2026-2027 begins soon' );
+		expect( phone.find( 'strong' ).text() ).toBe( '2026-2027' );
 	} );
 
 	it( 'shows a frame only on the device that has it', () => {

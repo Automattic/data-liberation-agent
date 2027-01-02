@@ -17,14 +17,16 @@ it.each( [ 'running', 'fixed' ] )( 'captures a shared-region picker with a %s pa
 		win.Date.now = clock === 'fixed' ? () => 1_800_000_000_000 : () => Date.now();
 		win.HTMLElement.prototype.getBoundingClientRect = () => new win.DOMRect( 0, 0, 100, 20 );
 		win.HTMLElement.prototype.scrollIntoView = () => {};
-		win.setTimeout = ( ( ...args: Parameters<typeof setTimeout> ) => setTimeout( ...args ) ) as typeof win.setTimeout;
+		win.setTimeout = ( ( ...args: Parameters<typeof setTimeout> ) => setTimeout( ...args ) ) as unknown as typeof win.setTimeout;
 		win.eval( `for (const button of document.querySelectorAll('button')) button.onclick = () => {
 			for (const peer of document.querySelectorAll('button')) peer.setAttribute('aria-pressed', String(peer === button));
 			document.querySelector('#results').textContent = button.id === 'bread' ? 'Fresh rolls' : 'Chocolate cake with candied orange and hazelnut praline';
 		};` );
 		// Execute the real serialized page collectors in the DOM's own realm.
 		function run( code: string | Function, ...args: unknown[] ) {
-			return typeof code === 'string' ? win.eval( code ) : win.eval( `(${ code.toString() })` )( ...args );
+			if ( typeof code === 'string' ) return win.eval( code );
+			const collector = win.eval( `(${ code.toString() })` ) as ( ...args: unknown[] ) => unknown;
+			return collector( ...args );
 		}
 		function handle( value: unknown ) {
 			return {
