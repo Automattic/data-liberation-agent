@@ -801,7 +801,9 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			// The recaptured document learns its entrances' startup pose at each
 			// width from these cells (collectViewportEntranceStartup), so a width
 			// that is not observed again would replay without one.
-			const recaptured = recapturedMotion || recapturedProfiles.has( JSON.stringify( [ url, device ] ) );
+			// An interrupted run can have frozen a page without saving its document.
+			// Only a page captured again gets here, so its cells are replaced too.
+			const recaptured = recapturedMotion || options.resume?.interrupted === true || recapturedProfiles.has( JSON.stringify( [ url, device ] ) );
 			// Otherwise a resumed stage keeps its ready cells and replaces only the rest.
 			const sameCell = ( entry: ReferenceEntry, cell: ReferenceCell ) => entry.sourceUrl === cell.sourceUrl && entry.profile === cell.profile && entry.viewport === cell.viewport;
 			const referenceCells = [ ...cells.values() ].filter( cell => cell.sourceUrl === url && cell.profile === device && ! ( ( options.handoff || options.resume || reobserving ) && ! recaptured && entries.some( entry => entry.readiness.ready && ! motionMismatch( entry ) && sameCell( entry, cell ) ) ) );
