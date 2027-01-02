@@ -172,7 +172,7 @@ export async function captureRunConfig( options: CaptureOptions ): Promise< Capt
 	const deferReference = acquisition === 'browser' && ( options.deferReference === true || options.referenceSample === undefined );
 	const routeLimit = options.routeLimit === 'all' ? undefined : options.routeLimit;
 	const timeBudgetMs = options.timeBudgetMs ?? ( acquisition !== 'http' && options.routeLimit === undefined ? DEFAULT_CAPTURE_TIME_BUDGET_MS : undefined );
-	const timeBudget: CaptureTimeBudget | undefined = timeBudgetMs === undefined ? undefined : { ...captureTimeBudgetWindow( startedAt, timeBudgetMs, options.routeReserveMs ), projectAdmission: options.routeLimit === undefined, checkpoint: options.checkpoint };
+	const timeBudget: CaptureTimeBudget | undefined = timeBudgetMs === undefined ? undefined : { ...captureTimeBudgetWindow( startedAt, timeBudgetMs, options.routeReserveMs ), projectAdmission: options.routeLimit === undefined, checkpoint: options.checkpoint, suppliedFiles: options.staticFiles };
 	let exportDeadline: number | undefined;
 	if ( options.exportBudgetMs !== undefined ) {
 		if ( ! timeBudget ) throw new RangeError( 'exportBudgetMs requires a capture time budget' );

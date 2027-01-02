@@ -127,10 +127,12 @@ export async function exportSite( config: CompletionConfig, source: EntrySource,
 	const { screenshotResult } = pass;
 	const captureReceiptPath = await writeWebsite( config, source, plan, pass, outcome, exportStartedAt );
 	process.stderr.write( `[timing] export ${ Date.now() - exportStartedAt }ms\n` );
-	assertEntrypointHasContent( outputDir, config.entryUrl, source.sourceUrl );
+	const receipt = JSON.parse( readFileSync( captureReceiptPath, 'utf8' ) );
+	if ( ! receipt.routes.some( ( route: { path: string; source?: string } ) => route.path === 'website/index.html' && route.source === 'supplied_file' ) ) {
+		assertEntrypointHasContent( outputDir, config.entryUrl, source.sourceUrl );
+	}
 	const previewStartedAt = Date.now();
 	const preview = await homepagePreview( outputDir );
-	const receipt = JSON.parse( readFileSync( captureReceiptPath, 'utf8' ) );
 	receipt.source.detection = source.detection;
 	receipt.preview = preview;
 	receipt.reference = { status: config.deferReference ? 'pending' : 'complete' };

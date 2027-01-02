@@ -134,7 +134,7 @@ function commitPartialRoute( run: CaptureRun, route: RouteCapture, abandonment: 
 	const { manifest } = run.artifacts;
 	lifecycle.partialCommitWrites.push( ( async () => {
 		for ( const failure of failures ) await manifest.recordFailure( failure );
-		await manifest.updateEntry( url, committed );
+		await manifest.updateEntry( url, { ...committed, source: undefined } );
 	} )() );
 	tally.captured++;
 	tally.completed++;
@@ -320,7 +320,7 @@ async function recordRoute( run: CaptureRun, route: RouteCapture ): Promise< voi
 	for ( const f of failures ) {
 		await run.artifacts.manifest.recordFailure( f );
 	}
-	await run.artifacts.manifest.updateEntry( url, entry );
+	await run.artifacts.manifest.updateEntry( url, entry.html ? { ...entry, source: undefined } : entry );
 }
 
 function reportRoute( run: CaptureRun, route: RouteCapture ): void {
