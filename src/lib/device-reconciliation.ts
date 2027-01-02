@@ -428,7 +428,7 @@ function reconcileDevices( documents: Record<string, string>, selection: DeviceD
 		const component = indexedNodes( merged, mergedIds, id );
 		const node = component[ 0 ];
 		if ( component.length !== 1 || node.attribs[ NODE ] === undefined || context.island.has( node ) || context.hidden.has( node ) || context.chrome.has( node ) ||
-			component.find( `[${ RESPONSIVE_FRAGMENT }]` ).length || component.find( '[id]' ).toArray().some( node => apart.has( node.attribs.id! ) ) ) continue;
+			component.find( `[${ RESPONSIVE_FRAGMENT }]` ).length ) continue;
 		const stored = repeatedTexts( merged, component );
 		const union = stored && mergeDeviceCopies( base, id, selection.defaultDocument, [ ...reconciled ], reconciled, sources, baseIds );
 		if ( ! union || repeatedTexts( cheerio.load( union.html ) ) >= stored ) continue;
