@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -17,6 +17,7 @@ import { normalizeImageKey } from './fidelity/score.js';
 import { CapturedResourceStore } from './screenshot/resource-capture.js';
 import { capture as adapterCapture } from '../adapters/wix/capture.js';
 import { withEvaluateTimeout } from './screenshot/page-helpers.js';
+import { boundedResponsiveRenditions, MAX_PORTABLE_MEDIA_BYTES } from './portable-media-limits.js';
 
 // Export consumes verified inventory records, not unchecked resource-manifest bytes.
 function verifiedRendition( source: string, path: string, bytes: Buffer ) {
@@ -74,6 +75,61 @@ describe( 'selected same-path srcset export', () => {
 				expect( imageSize( bytes ) ).toMatchObject( { width: profile.width, height: profile.height } );
 				expect( bytes ).toEqual( profile.bytes );
 			}
+		} finally { rmSync( directory, { recursive: true, force: true } ); }
+	} );
+	it.each( [
+		{ box: 1920, widths: [ 1200, 2400 ], drawn: 2400, expected: [ 1200, 2400 ] },
+		{ box: 600, widths: [ 1200, 2400 ], drawn: 2400, expected: [ 1200 ] },
+		{ box: 1920, widths: [ 1200, 2048, 4000 ], drawn: 4000, expected: [ 1200, 2048 ] },
+		{ box: 1920, widths: [ 1200, 2200, 2400 ], drawn: 2400, overBytes: true, expected: [ 1200, 2200 ] },
+	] )( 'exports widths $expected for a $box px box that selected $drawn', ( { box, widths, drawn, overBytes, expected } ) => {
+		const directory = mkdtempSync( join( tmpdir(), 'liberation-wide-srcset-' ) );
+		try {
+			for ( const folder of [ 'html', 'screenshots', 'resources' ] ) mkdirSync( join( directory, folder ) );
+			const source = 'https://example.test/';
+			const files = widths.map( width => {
+				const sourceUrl = `${ source }image-${ width }.png`;
+				const path = `resources/image-${ width }.png`;
+				// Uncompressed, 2400 × 600 RGBA exceeds the 5 MiB limit that
+				// applies when the family has just one dimension-bounded file.
+				const png = new PNG( { width, height: width / 4 } );
+				const bytes = PNG.sync.write( png, overBytes && width === drawn ? { deflateLevel: 0 } : undefined );
+				writeFileSync( join( directory, path ), bytes );
+				return { ...verifiedRendition( sourceUrl, path, bytes ), width, bytes: bytes.length };
+			} );
+			const [ smallest, ...renditions ] = files;
+			const urls = files.map( file => file.resolved_original );
+			const drawnIndex = widths.indexOf( drawn );
+			if ( overBytes ) expect( files[ drawnIndex ].bytes ).toBeGreaterThan( MAX_PORTABLE_MEDIA_BYTES );
+			const drawnUrl = urls[ drawnIndex ];
+			const selectedWidths = { [ drawnUrl ]: box };
+			const renditionWidths = Object.fromEntries( files.map( file => [ file.resolved_original, file.width ] ) );
+			const captured = boundedResponsiveRenditions( urls.slice( 1 ), renditionWidths, new Set( [ drawnUrl ] ), undefined, {
+				representative: urls[ 0 ], renderedWidths: selectedWidths,
+				files: new Map( files.map( file => [ file.resolved_original, { width: file.width, height: file.original.height, fits: file.bytes <= MAX_PORTABLE_MEDIA_BYTES } ] ) ),
+			} );
+			expect( captured ).toEqual( urls.slice( 1 ).filter( ( url, index ) => expected.includes( widths[ index + 1 ] ) || ( overBytes && url === drawnUrl ) ) );
+			const media = MediaStubStore.load( directory );
+			for ( const url of urls ) media.markSuccess( url, join( directory, smallest.local_path ) );
+			media.flush();
+			const resources = Object.fromEntries( files.map( file => [ file.resolved_original, { path: file.local_path, contentType: 'image/png' } ] ) );
+			writeFileSync( join( directory, 'resources/manifest.json' ), JSON.stringify( { version: 1, resources, failures: [], selectedWidths } ) );
+			writeFileSync( join( directory, 'image-assets.json' ), JSON.stringify( { images: [ {
+				...smallest, local_path: join( directory, smallest.local_path ), source_urls: urls, renditions,
+				rendition_widths: renditionWidths,
+			} ] } ) );
+			writeFileSync( join( directory, 'html/home.html' ), `<img src="${ urls[ 0 ] }" srcset="${ files.map( file => `${ file.resolved_original } ${ file.width }w` ).join( ', ' ) }" sizes="${ box === 1920 && drawn === 2400 && !overBytes ? '100vw' : `${ drawn }px` }" style="width:min(100vw, ${ box }px)">` );
+			writeFileSync( join( directory, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries: { [ source ]: { html: 'html/home.html' } } } ) );
+			exportWebsiteCapture( { outputDir: directory, sourceUrl: source, platform: 'generic', summary: {}, failures: [] } );
+			const out = join( directory, 'website' );
+			const $ = cheerio.load( readFileSync( join( out, 'index.html' ), 'utf8' ) );
+			const candidates = $( 'img' ).attr( 'srcset' )!.split( ',' ).map( value => value.trim().split( /\s+/ ) );
+			for ( const width of expected ) {
+				const path = candidates.find( ( [ , descriptor ] ) => descriptor === `${ width }w` )?.[ 0 ];
+				expect( path ).toMatch( /^\/media\// );
+				expect( imageSize( readFileSync( join( out, path!.split( '?' )[ 0 ] ) ) ).width ).toBe( width );
+			}
+			expect( readdirSync( join( out, 'media' ) ).map( file => imageSize( readFileSync( join( out, 'media', file ) ) ).width ).sort( ( a, b ) => a - b ) ).toEqual( expected );
 		} finally { rmSync( directory, { recursive: true, force: true } ); }
 	} );
 	it( 'keeps each document’s painted rendition and natural dimensions', () => {

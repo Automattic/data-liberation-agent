@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { cssUrlTokens } from './css-url-escapes.js';
 import { IntegrityError } from './failure-class.js';
 import { sameMediaAspectRatio } from './media-aspect-ratio.js';
-import { MAX_PORTABLE_MEDIA_BYTES, MAX_PORTABLE_MEDIA_DIMENSION } from './portable-media-limits.js';
+import { MAX_PORTABLE_MEDIA_BYTES, MAX_PORTABLE_MEDIA_DIMENSION, MAX_PORTABLE_RESPONSIVE_MEDIA_BYTES, responsiveCoverageRendition } from './portable-media-limits.js';
 
 /**
  * Portable media selection plan. One pass records which known reference strings
@@ -17,8 +17,6 @@ import { MAX_PORTABLE_MEDIA_BYTES, MAX_PORTABLE_MEDIA_DIMENSION } from './portab
  * existing rendition limits.
  */
 
-const MAX_PORTABLE_RESPONSIVE_MEDIA_BYTES = 8 * 1024 * 1024;
-
 export interface PortableMediaCandidate {
 	imageAsset?: import('./image-assets.js').AssetRecord;
 	sourceUrl: string;
@@ -29,6 +27,8 @@ export interface PortableMediaCandidate {
 	dimension: number;
 	/** Largest observed rendered edge, when capture has geometry for this family. */
 	renderedDimension?: number;
+	/** Widest 1x responsive image box in which the source selected this URL. */
+	drawnWidth?: number;
 	/** Gallery frame assets may use the existing larger responsive-image byte bound. */
 	galleryFrame?: boolean;
 	/** Same-crop captured resize retained only for aggregate-budget fallback. */
@@ -227,7 +227,7 @@ function selectMediaCandidate(
 	)[ 0 ];
 }
 
-function selectMediaCandidates( candidates: PortableMediaCandidate[], allEligible = false ): PortableMediaCandidate[] {
+function selectMediaCandidates( candidates: PortableMediaCandidate[], allEligible = false, coverage: PortableMediaCandidate[] = [] ): PortableMediaCandidate[] {
 	const dimensionBounded = candidates.filter( withinDimensionLimit );
 	const responsiveFamily =
 		dimensionBounded.filter( ( candidate ) => candidate.exactReferences.length > 0 ).length > 1;
@@ -283,7 +283,25 @@ function selectMediaCandidates( candidates: PortableMediaCandidate[], allEligibl
 				sameMediaAspectRatio( chosen.imageAsset.original, candidate.imageAsset!.original! ) )
 		)
 		: [];
-	return [ ...selected, ...uncoveredCrops ].sort(
+	const kept = [ ...selected, ...uncoveredCrops, ...coverage ];
+	if ( allEligible ) {
+		// Budget-only files cannot cover an ordinary export's measured boxes.
+		const coverageKept = kept.filter( candidate => !candidate.budgetFallback );
+		for ( const owner of [ ...candidates ].sort( ( a, b ) => ( b.drawnWidth ?? 0 ) - ( a.drawnWidth ?? 0 ) ) ) {
+			if ( !owner.drawnWidth || withinDimensionLimit( owner ) || !hasMeasuredCrop( owner ) ) continue;
+			const available = candidates.filter( candidate => !candidate.budgetFallback &&
+				candidate.exactReferences.length > 0 && keepsOriginal( candidate ) && canStandInFor( candidate, owner ) );
+			const choice = responsiveCoverageRendition( owner.drawnWidth,
+				coverageKept.filter( candidate => canStandInFor( candidate, owner ) ), available,
+				candidate => candidate.imageAsset?.original?.width ?? 0 );
+			if ( choice ) {
+				coverageKept.push( choice );
+				coverage.push( choice );
+				kept.push( choice );
+			}
+		}
+	}
+	return [ ...new Set( kept ) ].sort(
 		( a, b ) =>
 			b.dimension - a.dimension || a.bytes - b.bytes || a.sourceUrl.localeCompare( b.sourceUrl )
 	);
@@ -350,13 +368,14 @@ export function planPortableMediaFamilies(
 ): PortableMediaPlan {
 	const homepagePriority = familyHomepagePriority( families, homepageHtmlPath );
 	const ranked = families.map( ( family, index ) => {
-		const eligible = selectMediaCandidates( family.candidates, true );
+		const coverage: PortableMediaCandidate[] = [];
+		const eligible = selectMediaCandidates( family.candidates, true, coverage );
 		return {
 			index,
 			eligible,
 			// Decide limits with the whole family present. Removing budget fallbacks
 			// first can resurrect an oversized original that materialization omits.
-			preferred: selectMediaCandidates( eligible.filter( candidate => ! candidate.budgetFallback ) ),
+			preferred: selectMediaCandidates( eligible.filter( candidate => ! candidate.budgetFallback ), false, coverage ),
 			homepagePriority: homepagePriority[ index ],
 			reserved: family.reserved === true,
 		};
