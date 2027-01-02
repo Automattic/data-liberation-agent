@@ -33,6 +33,8 @@ const CLASS = 'data-blocks-engine-capture-device-class';
 /** On a `<picture>` the merge writes: its sources hold the files of one device each. */
 const SOURCES = 'data-blocks-engine-capture-device-sources';
 const SEGMENT = 'data-blocks-engine-capture-fluid-segment';
+/** The jump target an element stands for on the devices that show it. */
+const FRAGMENT = 'data-blocks-engine-capture-responsive-fragment';
 const SOURCE_SELECTOR = 'data-blocks-engine-capture-source-selector';
 const UNRENDERED = new Set( [ 'script', 'style', 'link', 'meta', 'noscript', 'template' ] );
 /** Elements that are one piece of content, whatever they hold. */
@@ -40,6 +42,8 @@ const ATOMIC = new Set( [ 'img', 'svg', 'canvas', 'video', 'audio', 'iframe', 'e
 /** Containers without a box or meaning of their own. */
 const PLAIN = new Set( [ 'div', 'span', 'section', 'article' ] );
 const plain = ( node: Element ): boolean => PLAIN.has( node.tagName ) || node.tagName.includes( '-' );
+/** A box of text: one device can write in a paragraph what another writes in a container. */
+const textBox = ( node: Element ): boolean => node.tagName === 'p' || plain( node );
 /** Attributes that name a generated id or repeat what a wrapper states. */
 const INCIDENTAL = /^(?:class|style|id|role|tabindex|data-.*|aria-(?:controls|labelledby|describedby|owns))$/;
 
@@ -160,11 +164,12 @@ interface Unit { node: AnyNode; key: string; within: string }
 /**
  * The text and media of a component in order. Each is named with the meaningful
  * elements around it: a link, a list or a control cannot lose its box, so equal
- * words inside different ones are not one piece of content.
+ * words inside different ones are not one piece of content. `boxes` are the
+ * elements that do not count.
  */
-function unitsOf( root: AnyNode, children = ( node: AnyNode ) => contentNodes( childNodes( node ) ), within = '', units: Unit[] = [] ): Unit[] {
+function unitsOf( root: AnyNode, children = ( node: AnyNode ) => contentNodes( childNodes( node ) ), boxes = plain, within = '', units: Unit[] = [] ): Unit[] {
 	if ( isText( root ) || ( isElementNode( root ) && ATOMIC.has( root.tagName ) ) ) units.push( { node: root, key: `${ within } ${ outline( root ) }`, within } );
-	else for ( const child of children( root ) ) unitsOf( child, children, isElementNode( root ) && ! plain( root ) ? `${ within } ${ root.tagName }` : within, units );
+	else for ( const child of children( root ) ) unitsOf( child, children, boxes, isElementNode( root ) && ! boxes( root ) ? `${ within } ${ root.tagName }` : within, units );
 	return units;
 }
 
@@ -173,15 +178,22 @@ function unitsOf( root: AnyNode, children = ( node: AnyNode ) => contentNodes( c
  * their content, where the device has another (cards a desktop stacks in
  * columns and a phone lists row by row).
  */
-function siblingOrder( mine: readonly Unit[], component: Element, { $, styles }: DeviceSource ): Map< Element, Element[] > {
+function siblingOrder( mine: readonly Unit[], component: Element, { $, styles }: DeviceSource, boxes = plain, samePicture: ( mine: AnyNode, theirs: AnyNode ) => boolean = () => false ): Map< Element, Element[] > {
 	const ranks = new Map< AnyNode, number >(), orders = new Map< Element, Element[] >();
 	const once = ( units: readonly Unit[] ) => {
 		const nodes = new Map< string, AnyNode | undefined >();
 		for ( const { key, node } of units ) nodes.set( key, nodes.has( key ) ? undefined : node );
 		return nodes;
 	};
-	const own = once( mine ), theirs = once( unitsOf( component ) );
+	const units = unitsOf( component, undefined, boxes ), own = once( mine ), theirs = once( units );
 	mine.forEach( ( { key }, index ) => { if ( own.get( key ) && theirs.get( key ) ) ranks.set( theirs.get( key )!, index ); } );
+	// A device can load a picture in a file of its own.
+	const pictures = units.filter( ( { key } ) => ! own.has( key ) );
+	mine.forEach( ( unit, index ) => {
+		if ( theirs.has( unit.key ) ) return;
+		const found = pictures.filter( other => other.within === unit.within && samePicture( unit.node, other.node ) );
+		if ( found.length === 1 && ! ranks.has( found[ 0 ]!.node ) ) ranks.set( found[ 0 ]!.node, index );
+	} );
 	type Span = { first: number; last: number };
 	const visit = ( node: AnyNode ): Span | undefined => {
 		const rank = ranks.get( node );
@@ -258,6 +270,21 @@ function place( node: AnyNode, parent: Element, next?: AnyNode ): void {
 	if ( after ) Object.assign( after, { prev: node } );
 }
 
+const namedIds = new WeakMap< cheerio.CheerioAPI, Set< string > >();
+/** The ids a document's links, labels and accessible relations point to. */
+function referencedIds( $: cheerio.CheerioAPI ): Set< string > {
+	let ids = namedIds.get( $ );
+	if ( ! ids ) {
+		namedIds.set( $, ids = new Set() );
+		for ( const { attribs } of $( '[href*="#"],[usemap],[for],[form],[list],[headers],[aria-controls],[aria-labelledby],[aria-describedby],[aria-owns],[aria-details],[aria-activedescendant],[popovertarget],[commandfor]' ).toArray() as Element[] ) {
+			for ( const [ name, value ] of Object.entries( attribs ) ) {
+				if ( name === 'href' || name === 'usemap' ) { const at = value.indexOf( '#' ); if ( at >= 0 ) ids.add( value.slice( at + 1 ) ); } else if ( /^(?:for|form|list|headers|popovertarget|commandfor|aria-)/.test( name ) ) for ( const id of value.split( /\s+/ ) ) ids.add( id );
+			}
+		}
+	}
+	return ids;
+}
+
 class Unmergeable extends Error {
 	/** The device whose rendering could not join. */
 	device?: string;
@@ -288,7 +315,7 @@ class ComponentUnion {
 	/** Ids another element of the device's component names: the panel a button opens. */
 	private theirNamed: ReadonlySet< string > = new Set();
 
-	constructor( base: cheerio.CheerioAPI, component: Element, private readonly defaultKey: string, defaultOwn: Element, private readonly sources: DeviceSources, private readonly joining: readonly string[] ) {
+	constructor( base: cheerio.CheerioAPI, component: Element, private readonly defaultKey: string, defaultOwn: Element, private readonly sources: DeviceSources, private readonly joining: readonly string[], private readonly boxes: ( node: Element ) => boolean, private readonly named?: ( id: string ) => boolean ) {
 		this.devices = [ defaultKey ];
 		const body = base( 'body' ).get( 0 ) as Element;
 		const copy = cheerio.load( base.html( component ), null, false );
@@ -317,16 +344,17 @@ class ComponentUnion {
 
 	/** Adds one device's rendering of the component. */
 	add( key: string, component: Element, source: DeviceSource ): void {
-		const mine = unitsOf( this.root );
-		for ( const [ container, children ] of siblingOrder( mine, component, source ) ) {
+		for ( const [ container, children ] of siblingOrder( unitsOf( this.root, undefined, this.boxes ), component, source, this.boxes, ( a, b ) => this.samePicture( a, b, key ) ) ) {
 			this.sequences.set( container, children );
 			contentNodes( childNodes( container ) ).forEach( ( child, index ) => this.order.set( child as Element, index ) );
 		}
-		const theirs = unitsOf( component, node => this.children( node ) );
+		const theirs = unitsOf( component, node => this.children( node ), this.boxes );
+		this.takeOrder( theirs, key );
+		const mine = unitsOf( this.root, undefined, this.boxes );
 		const spans = new Map< AnyNode, [ number, number ] >();
 		// Equal text can stand twice (a page's title and the link to it).
 		const alike = surroundings( this.root, component );
-		align( mine, theirs, ( a, b ) => a.key === b.key || ( a.within === b.within && ( this.picture( a.node, b.node ) || this.ownFiles( a.node, b.node, key ) || this.recompressed( a.node, b.node ) ) ) ? 1 + a.key.length / 1000 + alike( a.node, b.node ) / 2 : 0 ).forEach( ( [ i, j ], index ) => {
+		align( mine, theirs, ( a, b ) => a.key === b.key || ( a.within === b.within && this.samePicture( a.node, b.node, key ) ) ? 1 + a.key.length / 1000 + alike( a.node, b.node ) / 2 : 0 ).forEach( ( [ i, j ], index ) => {
 			for ( const node of [ mine[ i ]!.node, theirs[ j ]!.node ] ) for ( let current: AnyNode | null = node; current; current = current.parent ) {
 				const span = spans.get( current );
 				if ( span ) span[ 1 ] = index; else spans.set( current, [ index, index ] );
@@ -337,6 +365,37 @@ class ComponentUnion {
 		this.theirIds = idsIn( component );
 		this.theirNamed = new Set( cheerio.load( '' )( component ).find( '*' ).toArray().flatMap( node => ( node.attribs[ 'aria-controls' ] ?? '' ).split( /\s+/ ) ) );
 		this.pair( this.root, component, key, spans );
+	}
+
+	/**
+	 * Puts the children of the tree's own flex and grid containers in the order
+	 * a device has their content where that device cannot take the tree's order
+	 * (a desktop card stores the author after the title and shows him above it,
+	 * a phone stores him first). The devices already in the tree keep what they
+	 * show with CSS `order`.
+	 */
+	private takeOrder( theirs: readonly Unit[], key: string ): void {
+		const inTree = new Map( [ ...this.own ].flatMap( ( [ node, devices ] ) => devices.has( this.defaultKey ) ? [ [ devices.get( this.defaultKey )!, node ] as const ] : [] ) );
+		const ordered = siblingOrder( theirs, this.own.get( this.root )!.get( this.defaultKey )!, this.sources( this.defaultKey )!, this.boxes, ( a, b ) => inTree.has( b as Element ) && this.samePicture( inTree.get( b as Element )!, a, key ) );
+		for ( const [ container, children ] of ordered ) {
+			const node = inTree.get( container ), sequence = children.map( child => inTree.get( child ) );
+			if ( ! node ) continue;
+			const held = contentNodes( childNodes( node ) );
+			if ( childNodes( node ).some( child => isElementNode( child ) && child.attribs[ ONLY ] !== undefined ) || held.length !== sequence.length || ! sequence.every( child => child && held.includes( child ) ) ) continue;
+			const shown = this.devices.map( key => ( { key, own: this.own.get( node )!.get( key ), source: this.sources( key )! } ) );
+			const keeps = shown.every( ( { key, own, source: { $, styles } } ) => own && /^(?:inline-)?(?:flex|grid)$/.test( cascadedValue( styles, $, own, 'display' ) ?? '' ) &&
+				held.every( child => {
+					const theirOwn = this.own.get( child as Element )?.get( key );
+					return theirOwn ? this.order.has( theirOwn ) || cascadedValue( styles, $, theirOwn, 'order' ) === undefined : this.hiddenOn( child as Element, key );
+				} ) );
+			if ( ! keeps ) continue;
+			for ( const { key } of shown ) held.forEach( ( child, index ) => {
+				const theirOwn = this.own.get( child as Element )!.get( key );
+				if ( theirOwn && ! this.order.has( theirOwn ) ) this.order.set( theirOwn, index );
+			} );
+			this.$( node ).append( sequence as Element[] );
+			this.restructured = true;
+		}
 	}
 
 	private children( node: AnyNode ): AnyNode[] {
@@ -353,6 +412,11 @@ class ComponentUnion {
 	private picture( mine: AnyNode, theirs: AnyNode ): string[] | undefined {
 		const own = isElementNode( mine ) ? this.own.get( mine )?.get( this.defaultKey ) : undefined;
 		return own && isElementNode( theirs ) && own.attribs.src !== theirs.attribs.src ? sharedPicture( own, theirs ) : undefined;
+	}
+
+	/** Whether an image of the tree and one of a device show the same picture, from whatever files. */
+	private samePicture( mine: AnyNode, theirs: AnyNode, key: string ): boolean {
+		return !! ( this.picture( mine, theirs ) || this.ownFiles( mine, theirs, key ) || this.recompressed( mine, theirs ) );
 	}
 
 	/** Whether the default's file of an image of the tree serves a device too. */
@@ -466,13 +530,14 @@ class ComponentUnion {
 		const tokens = ( node: Element ) => ( node.attribs.class ?? '' ).split( /\s+/ ).filter( Boolean );
 		const likeness = ( a: AnyNode, b: AnyNode ): number => {
 			if ( ! isElementNode( a ) || ! isElementNode( b ) ) return a.type === b.type ? 10_000 : 0;
-			if ( a.tagName !== b.tagName && ! ( plain( a ) && plain( b ) ) ) return 0;
+			if ( a.tagName !== b.tagName && ! ( this.boxes( a ) && this.boxes( b ) ) ) return 0;
 			if ( ATOMIC.has( a.tagName ) ) return 10_000;
 			const known = this.own.get( a ), base = known?.get( this.defaultKey );
 			if ( a.attribs.id && a.attribs.id === b.attribs.id ) return 1_000;
 			if ( a.attribs.id && b.attribs.id && ! ( base && /\d{6}|[0-9a-f]{12}/.test( a.attribs.id ) ) ) return 0;
 			const shared = tokens( a ).filter( token => tokens( b ).includes( token ) ).length;
-			return ( a.tagName === b.tagName ? 3 : 1 ) + ( tokens( a ).join() === tokens( b ).join() ? 50 : 10 * Math.min( shared, 4 ) );
+			// What cannot lose its box has to pair: it goes before every likeness of containers.
+			return ( plain( a ) && plain( b ) ? 0 : 100 ) + ( a.tagName === b.tagName ? 3 : 1 ) + ( tokens( a ).join() === tokens( b ).join() ? 50 : 10 * Math.min( shared, 4 ) );
 		};
 		const lefts = run( left ), rights = run( right );
 		const pairs = align( lefts, rights, likeness );
@@ -486,7 +551,10 @@ class ComponentUnion {
 	/** Leaves a container only one side has without a box on the other. */
 	private boxless( node: AnyNode, other: ReadonlySet< string > ): void {
 		if ( ! isElementNode( node ) || ! plain( node ) ) throw new Unmergeable( `<${ isElementNode( node ) ? node.tagName : 'text' }> cannot lose its box` ); // failure-class: representability:block
-		if ( node.attribs.id && other.has( node.attribs.id ) ) throw new Unmergeable( `#${ node.attribs.id } holds other content` ); // failure-class: representability:block
+		// Each device can have a box of this id around other content (a section that
+		// holds only the form on a phone, form and address on a desktop). That is
+		// two boxes, and the default's keeps the id, where nothing refers to it.
+		if ( node.attribs.id && other.has( node.attribs.id ) && ( this.named?.( node.attribs.id ) ?? true ) ) throw new Unmergeable( `#${ node.attribs.id } holds other content` ); // failure-class: representability:block
 	}
 
 	/** A container only `key` has, around nodes the tree already holds. */
@@ -494,6 +562,9 @@ class ComponentUnion {
 		this.boxless( source, this.myIds );
 		this.restructured = true;
 		const attributes = Object.fromEntries( Object.entries( source.attribs ).filter( ( [ name, value ] ) => ! [ NODE_ID_ATTRIBUTE, 'role', 'tabindex' ].includes( name ) && ( name !== 'id' || this.theirNamed.has( value ) ) ) );
+		// The default's box keeps an id both have. Another page can link to it by
+		// name, and on this device that box does not exist: the jump lands here.
+		if ( source.attribs.id && this.myIds.has( source.attribs.id ) && /^[a-z]+(?:[-_][a-z]+)*$/i.test( source.attribs.id ) ) attributes[ FRAGMENT ] = source.attribs.id;
 		const shell = this.$( `<${ source.tagName }>` ).attr( attributes ).get( 0 ) as Element;
 		place( shell, run[ 0 ]!.parent as Element, run[ 0 ]! );
 		for ( const node of run ) place( node, shell );
@@ -566,6 +637,8 @@ class ComponentUnion {
 		const { sources } = this, root = this.offerFiles();
 		// Only a device's own shell can repeat an id the page has outside the component.
 		for ( const [ node, devices ] of this.own ) if ( node.attribs.id && ! devices.has( this.defaultKey ) && taken( node.attribs.id ) ) delete node.attribs.id;
+		// A paragraph one device writes as a container cannot take a box into it.
+		for ( const [ node, devices ] of this.own ) if ( node.tagName === 'p' && [ ...devices.values() ].some( own => own.tagName !== 'p' ) && this.$( node ).find( 'div,section,article,p,ul,ol,table,h1,h2,h3,h4,h5,h6' ).length ) throw Object.assign( new Unmergeable( 'a paragraph holds a box' ), { device: this.devices.at( -1 ) } ); // failure-class: representability:block
 		const shared = [ ...this.own.keys() ], nodes = [ ...shared, ...this.islands.keys() ];
 		const inline = new Map< Element, Map< string, string > >( shared.map( node => [ node, new Map() ] ) );
 		const trimmed = ( style: string ) => style.trim().replace( /;+$/, '' );
@@ -653,28 +726,38 @@ export interface MergedCopies {
 /**
  * Merges the renderings `devices` have of the component `id` into the default
  * one, leaving out devices that cannot join. Undefined when none can, or when
- * one of `required` cannot.
+ * one of `required` cannot. With `sameIdApart`, a box of one id that holds other
+ * content on two devices may be two boxes.
  */
-export function mergeDeviceCopies( base: cheerio.CheerioAPI, id: string, defaultKey: string, devices: readonly string[], required: ReadonlySet< string >, sources: DeviceSources, baseIds: ReadonlyMap<string, Element[]> = indexElements( base( '[id]' ), node => node.attribs.id ) ): MergedCopies | undefined {
+export function mergeDeviceCopies( base: cheerio.CheerioAPI, id: string, defaultKey: string, devices: readonly string[], required: ReadonlySet< string >, sources: DeviceSources, baseIds: ReadonlyMap<string, Element[]> = indexElements( base( '[id]' ), node => node.attribs.id ), sameIdApart = false ): MergedCopies | undefined {
 	const unique = ( found: Element[] | undefined ) => found?.length === 1 ? found[ 0 ] : undefined;
 	const find = ( key: string ) => unique( sources( key )?.ids.get( id ) );
 	const component = unique( baseIds.get( id ) );
 	const own = find( defaultKey );
 	if ( ! component || ! own || ( ATOMIC.has( component.tagName ) && component.tagName !== 'img' ) ) return undefined;
-	let joining = devices.filter( find );
-	while ( joining.length && [ ...required ].every( key => joining.includes( key ) ) ) {
-		let current: string | undefined;
-		try {
-			const union = new ComponentUnion( base, component, defaultKey, own, sources, joining );
-			for ( current of joining ) union.add( current, find( current )!, sources( current )! );
-			current = undefined;
-			return { ...union.finish( value => baseIds.has( value ) ), devices: joining };
-		} catch ( error ) {
-			if ( ! ( error instanceof Unmergeable ) ) throw error; // failure-class: programmer
-			const device = current ?? error.device!;
-			if ( device === defaultKey ) return undefined;
-			joining = joining.filter( key => key !== device );
+	const all = devices.filter( find );
+	const merge = ( boxes: ( node: Element ) => boolean, named?: ( id: string ) => boolean ): MergedCopies | undefined => {
+		let joining = all;
+		while ( joining.length && [ ...required ].every( key => joining.includes( key ) ) ) {
+			let current: string | undefined;
+			try {
+				const union = new ComponentUnion( base, component, defaultKey, own, sources, joining, boxes, named );
+				for ( current of joining ) union.add( current, find( current )!, sources( current )! );
+				current = undefined;
+				return { ...union.finish( value => baseIds.has( value ) ), devices: joining };
+			} catch ( error ) {
+				if ( ! ( error instanceof Unmergeable ) ) throw error; // failure-class: programmer
+				const device = current ?? error.device!;
+				if ( device === defaultKey ) return undefined;
+				joining = joining.filter( key => key !== device );
+			}
 		}
-	}
-	return undefined;
+		return undefined;
+	};
+	const merged = merge( textBox );
+	if ( merged?.devices.length === all.length ) return merged;
+	const most = ( left: MergedCopies | undefined, right: MergedCopies | undefined ) => right && right.devices.length > ( left?.devices.length ?? 0 ) ? right : left;
+	const strict = most( merged, merge( plain ) );
+	if ( ! sameIdApart || strict?.devices.length === all.length ) return strict;
+	return most( strict, merge( textBox, name => [ defaultKey, ...all ].some( key => referencedIds( sources( key )!.$ ).has( name ) ) ) );
 }

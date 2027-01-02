@@ -554,6 +554,26 @@ describe( 'device component reconciliation', () => {
 			expect( shownOn( body, 'tablet' )( 'h2' ).find( 'span,img' ).length ).toBe( cheerio.load( phone )( 'span,img' ).length );
 		} );
 
+		describe( 'behind the section that holds it on the desktop', () => {
+			const form = '<div id="form"><p>Write to us</p></div>', address = '<div id="address"><p>Market street 4</p></div>';
+			const pages = ( more = '' ) => [ `<section id="contact"><div id="left">${ form }</div><div id="right">${ address }</div></section>${ photo }${ more }`, `<section id="contact">${ form }</section>${ address }${ photo }${ more }` ] as const;
+
+			it( 'is stored once, and the phone keeps its own section around the form', () => {
+				const body = merge( ...pages() ), phone = shownOn( body, 'tablet' );
+				expect( [ 'Write to us', 'Market street 4' ].map( text => cheerio.load( body )( `p:contains("${ text }")` ).length ) ).toEqual( [ 1, 1 ] );
+				expect( cheerio.load( body )( '[id="contact"]' ) ).toHaveLength( 1 );
+				expect( phone( 'section:contains("Write to us")' ).last().text() ).not.toContain( 'Market street' );
+				expect( shownOn( body, 'desktop' )( '#contact #right' ).text() ).toBe( 'Market street 4' );
+				// A link from another page to #contact lands on the box the phone shows.
+				const target = cheerio.load( body )( '[data-blocks-engine-capture-responsive-fragment="contact"]' );
+				expect( [ target.length, target.text().includes( 'Write to us' ), target.text().includes( 'Market street' ) ] ).toEqual( [ 1, true, false ] );
+			} );
+
+			it( 'is stored per device when a link leads to that section', () => {
+				expect( cheerio.load( merge( ...pages( '<a id="jump" href="#contact">Contact</a>' ) ) )( 'p:contains("Market street 4")' ) ).toHaveLength( 2 );
+			} );
+		} );
+
 		it( 'is stored once in the order of each device', () => {
 			const card = ( name: string ) => `<div id="${ name }"><p>About ${ name }</p></div>`, names = [ 'bread', 'cake', 'pie' ];
 			const body = merge( `<div id="stack" class="stack">${ names.map( card ).join( '' ) }</div>`, `<div id="stack" class="stack">${ [ 'pie', 'bread', 'cake' ].map( card ).join( '' ) }</div>` );
@@ -570,6 +590,49 @@ describe( 'device component reconciliation', () => {
 			const $ = shownOn( merge( `<div class="column"><div>${ pin }${ text }</div></div>${ photo }`, `${ pin }${ text }${ photo }` ), 'tablet' );
 			expect( $( '.outer' ).attr( 'style' ) ).toContain( '#b18637' );
 			expect( $( '.dot' ).attr( 'style' ) ?? '' ).not.toContain( '#b18637' );
+		} );
+	} );
+
+	describe( 'a card that shows its author above the title and stores him below it', () => {
+		const title = '<a href="/bread/"><h2>Fresh bread</h2></a>', author = '<div class="author"><span>Anna</span></div>', text = 'Out of the oven at seven';
+		const reset = 'div{margin:0;padding:0}p{margin:0;padding:0}', turned = '.turned{display:flex;flex-direction:column-reverse}';
+		const merge = ( css: string, tag = 'p' ) => reconcileDeviceDocuments( {
+			desktop: document( `<div id="card"><div class="turned"><div id="words" class="words">${ title }<div class="text">${ text }</div></div>${ author }</div></div>` ),
+			tablet: document( `<div id="card">${ author }<div id="words" class="narrow">${ title.replace( 'Fresh bread', '<span>Fresh bread</span>' ) }<div><${ tag } class="excerpt">${ text }</${ tag }></div></div></div>` ),
+		}, selection, () => css ).body;
+		const copies = ( body: string ) => [ 'h2', '.author', `#card *:contains("${ text }")` ].map( found => cheerio.load( body )( found ).filter( ( _i, node ) => ! cheerio.load( node )( node ).children( 'div,p' ).length ).length );
+
+		it( 'is stored once, in the order both devices show', () => {
+			const body = merge( reset + turned ), $ = cheerio.load( body );
+			expect( copies( body ) ).toEqual( [ 1, 1, 1 ] );
+			expect( $( '#card' ).text() ).toMatch( /^Anna.*Fresh bread.*Out of the oven/s );
+			for ( const device of [ 'desktop', 'tablet' ] ) expect( shownOn( body, device )( '#card' ).text() ).toBe( `AnnaFresh bread${ text }` );
+			// The desktop still lays its children out from the bottom, title first.
+			const order = ( device: string, found: string ) => /order:(\d+)/.exec( shownOn( body, device )( found ).attr( 'style' ) ?? '' )?.[ 1 ];
+			expect( [ order( 'desktop', '.words' ), order( 'desktop', '.author' ) ] ).toEqual( [ '0', '1' ] );
+			expect( [ order( 'tablet', '.narrow' ), order( 'tablet', '.author' ) ] ).toEqual( [ undefined, undefined ] );
+		} );
+
+		it.each( [
+			[ 'shows them in the stored order', reset ],
+			[ 'already orders them', `${ reset }${ turned }.author{order:-1}` ],
+		] )( 'is stored per device when the desktop %s', ( _case, css ) => {
+			expect( copies( merge( css ) )[ 0 ] ).toBe( 2 );
+		} );
+
+		it.each( [
+			[ 'nothing when every tag has the same reset', reset, undefined ],
+			[ 'the margins of a paragraph when no rule sets any', '', 'margin-top:1em;margin-bottom:1em' ],
+			[ 'the rule only paragraphs have', 'p{margin:3px}', 'margin:3px' ],
+		] )( 'gives the text a phone writes in a paragraph %s', ( _case, css, style ) => {
+			const body = merge( css + turned );
+			expect( copies( body ) ).toEqual( [ 1, 1, 1 ] );
+			expect( shownOn( body, 'tablet' )( '.excerpt' ).attr( 'style' ) ).toBe( style );
+			expect( shownOn( body, 'desktop' )( '.text' ).attr( 'style' ) ).toBeUndefined();
+		} );
+
+		it( 'keeps the text per device when a width decides its margin', () => {
+			expect( copies( merge( `@media (min-width:900px){.excerpt{margin:9px}}${ turned }` ) )[ 2 ] ).toBe( 2 );
 		} );
 	} );
 
@@ -628,6 +691,21 @@ describe( 'device component reconciliation', () => {
 		// The phone still loads the file its own document loads.
 		expect( $( 'source' ).toArray().map( node => node.attribs.srcset ) ).toEqual( [ rendition( phone ) ] );
 	} );
+	it( 'stores a picture column once when a phone puts it last and each device loads a file of its own', () => {
+		const picture = ( quality: string ) => `<div id="picture"><img id="photo" alt="Cake" src="${ rendition( `fit/w_1920,h_1920,al_c,q_${ quality }` ) }" style="width:100%;height:100%;object-fit:cover"></div>`, words = '<div id="words"><h2>Fresh cake</h2></div>';
+		const pages = { desktop: [ picture( '85' ), words ], tablet: [ picture( '90' ), words ], phone: [ words, picture( '80' ) ] };
+		const documents = Object.fromEntries( Object.entries( pages ).map( ( [ device, columns ] ) => [ device, document( `<section id="row"><div id="columns" class="columns">${ columns.join( '' ) }</div></section>` ) ] ) );
+		const css = `p{margin:0}.columns{display:flex}`;
+		const { body, reconciled } = reconcileDeviceDocuments( documents, { ...selection, documents: [ 'desktop', 'phone', 'tablet' ] }, () => css );
+		expect( [ ...reconciled ] ).toEqual( [ 'phone', 'tablet' ] );
+		expect( cheerio.load( body )( 'img' ) ).toHaveLength( 1 );
+		for ( const device of [ 'desktop', 'tablet', 'phone' ] ) {
+			const $ = shownOn( body, device ), place = ( id: string, index: number ) => Number( /order:(\d+)/.exec( $( `#${ id }` ).attr( 'style' ) ?? '' )?.[ 1 ] ?? index );
+			const stored = $( '#columns' ).children().toArray().map( ( node, index ) => [ node.attribs.id!, place( node.attribs.id!, index ) ] as const );
+			expect( stored.sort( ( left, right ) => left[ 1 ] - right[ 1 ] ).map( ( [ id ] ) => id ) ).toEqual( device === 'phone' ? [ 'words', 'picture' ] : [ 'picture', 'words' ] );
+		}
+	} );
+
 
 	it.each( [
 		[ 'once when the phone stacks the two columns', {}, 1 ],
@@ -656,17 +734,22 @@ describe( 'device component reconciliation', () => {
 		expect( phone( 'heading' ) ).toMatch( /left:5px.*grid-area:1 \/ 1 \/ 2 \/ 2;align-self:start;margin-top:-31px;margin-bottom:1px$/ );
 	} );
 
+	it( 'renders each device\'s own layout when one moves a shared item out of a box along with the wrapper around it', () => {
+		const pages = {
+			desktop: '<div id="column"><div><p id="title">Our shop</p></div><div id="box" class="box"><p id="city">Old town</p><div><i id="mark">*</i></div></div></div>',
+			tablet: '<div id="column"><div><p id="title">Our shop</p></div><div id="box" class="box"><p id="city">Old town</p></div><div><i id="mark">*</i></div></div>',
+		};
+		const { body } = reconcileDeviceDocuments( { desktop: document( pages.desktop ), tablet: document( pages.tablet ) }, selection, () => 'p{margin:0}' );
+		// Two boxes share the id, so only the desktop's has it.
+		for ( const device of [ 'desktop', 'tablet' ] as const ) expect( shownOn( body, device )( '#column' ).prop( 'outerHTML' )!.replace( ' id="box"', '' ) ).toBe( pages[ device ].replace( ' id="box"', '' ) );
+		expect( cheerio.load( body )( '#mark,[id="box"]' ) ).toHaveLength( 2 );
+	} );
+
 	it.each( [
 		{
 			kind: 'into a card only it has, in another section',
 			desktop: '<section id="welcome"><h2 id="greeting">Fresh bread</h2><div class="cell"><a id="order" href="/order/">Order</a></div></section><section id="breads"><p id="list">Our breads</p></section>',
 			tablet: '<section id="breads"><p id="list">Our breads</p><div id="card" aria-describedby="order"><p id="offer">Today only</p><a id="order" href="/order/">Order</a></div></section>',
-		},
-		{
-			// Left in the box, the item's own wrapper would hold open the space the item had.
-			kind: 'out of a box along with the wrapper around it',
-			desktop: '<div id="column"><div><p id="title">Our shop</p></div><div id="box" class="box"><p id="city">Old town</p><div><i id="mark">*</i></div></div></div>',
-			tablet: '<div id="column"><div><p id="title">Our shop</p></div><div id="box" class="box"><p id="city">Old town</p></div><div><i id="mark">*</i></div></div>',
 		},
 	] )( 'renders each device\'s own layout when one moves a shared item $kind', ( { desktop, tablet } ) => {
 		const documents = { desktop: document( desktop ), tablet: document( tablet ) };
