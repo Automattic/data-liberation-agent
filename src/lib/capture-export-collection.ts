@@ -889,6 +889,7 @@ export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl:
  keepAssetReference?: ( documentUrl: string ) => boolean;
 } ): MediaCandidates {
 	const sourceDenied = new Set( resourceManifest.failures.filter( failure => failure.error === 'HTTP 403' ).map( failure => failure.url ) );
+	const drawnWidth = ( url: string ) => Math.max( resourceManifest.selectedWidths?.[ url ] ?? 0, resourceManifest.coverageWidths?.[ url ] ?? 0 );
 	const routeCaptureDiagnostics: RouteDiagnostic[] = [];
 	const { rendered: renderedMediaReferences, retained: retainedMediaFamilies, dimensions: renderedMediaDimensions } =
 		retainedMediaReferenceInventory( retainedEntries );
@@ -1012,6 +1013,7 @@ export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl:
 			exactReferences: [ ...exactReferences, ...( interactionMediaReferences.get( family ) ?? [] ) ],
 			...( interactionMediaReferences.has( family ) ? { galleryFrame: true } : {} ),
 			bytes,
+			drawnWidth: drawnWidth( imageAsset?.original?.source_url ?? sourceUrl ),
 			renderedDimension: Math.max( renderedMediaDimensions.get( family ) ?? 0,
 				...( imageAsset?.source_urls ?? [] ).map( url => renderedMediaDimensions.get( mediaFamily( url ) ) ?? 0 ) ),
 			dimension: imageAsset?.original ? Math.max( imageAsset.original.width ?? 0, imageAsset.original.height ?? 0 ) : mediaDimension( sourceUrl ),
@@ -1057,7 +1059,8 @@ export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl:
 				for ( const reference of renditionReferences ) selectedReferences.add( reference );
 				capturedRenditions.push( {
 					sourceUrl: url, localPath: path, imageAsset: rendition, references: renditionReferences, exactReferences: exact,
-					bytes: renditionBytes, dimension: imageAsset.rendition_widths?.[ url ] ?? mediaDimension( url ),
+					bytes: renditionBytes, dimension: Math.max( rendition.original.width ?? 0, rendition.original.height ?? 0 ) || ( imageAsset.rendition_widths?.[ url ] ?? mediaDimension( url ) ),
+					drawnWidth: drawnWidth( url ),
 					renderedDimension: candidate.renderedDimension,
 				} );
 			}
@@ -1071,7 +1074,7 @@ export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl:
 			const dimension = Math.max( rendition.original.width ?? 0, rendition.original.height ?? 0 );
 			if ( renditionBytes >= bytes || renditionBytes > maxFileBytes || dimension >= candidate.dimension ) return [];
 			return [ { ...candidate, sourceUrl: rendition.original.source_url, localPath: rendition.local_path,
-				bytes: renditionBytes, dimension,
+				bytes: renditionBytes, dimension, drawnWidth: undefined,
 				references: rendition.source_urls.flatMap( url => mediaReferences( url, siteUrl ) ),
 				imageAsset: rendition,
 			} ];

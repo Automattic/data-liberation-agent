@@ -10,7 +10,7 @@ import { metadataImageReferences } from '../identity-resources.js';
 import { resourceContentType } from '../image-assets.js';
 import { cssUrlTokens } from '../css-url-escapes.js';
 import { srcsetCandidates } from '../srcset.js';
-import { portableSrcsetRepresentative } from '../portable-media-limits.js';
+import { MAX_PORTABLE_MEDIA_DIMENSION, MAX_PORTABLE_MEDIA_BYTES, MAX_PORTABLE_RESPONSIVE_MEDIA_BYTES, portableSrcsetRepresentative } from '../portable-media-limits.js';
 import { BROWSER_IMAGE_ACCEPT, BROWSER_USER_AGENT, createSourceContext } from '../browser-kit/source-identity.js';
 import { boundFilename } from '../media-fetch/media.js';
 import { MAX_REDIRECTS, assertPublicHttpUrl, safeFetch, type SafeFetchResult } from '../media-fetch/safe-fetch.js';
@@ -219,6 +219,10 @@ export interface CapturedResourceManifest {
 	omissions?: Array< { url: string; representative: string; reason: 'redundant-srcset-rendition' } >;
 	/** Files the browser drew in a responsive image slot at the widths a copy is compared at. */
 	selected?: string[];
+	/** Maximum CSS box width at which a fresh 1x probe selected each URL. */
+	selectedWidths?: Record<string, number>;
+	/** Measured boxes transferred to an acquired srcset fallback when the selected file was unavailable. */
+	coverageWidths?: Record<string, number>;
 }
 
 export interface CapturedResourceReplay {
@@ -720,9 +724,14 @@ export class CapturedResourceStore {
 		// Widths measured before a failure are already marked resolved; probe them.
 		let measureError: unknown;
 		try {
-			for ( const width of [ 390, 768, 1440 ] ) {
+			const standardWidths = [ 390, 768, 1440 ];
+			const coverageWidths = [ 600, 1024, 1280, 1600, 1728, 1920 ];
+			let hasOversizedSrcset = false;
+			for ( const width of [ ...standardWidths, ...coverageWidths ] ) {
+				const coverageProbe = ! standardWidths.includes( width );
+				if ( coverageProbe && ! hasOversizedSrcset ) break;
 				await page.setViewportSize( { width, height: original.height } );
-				const fixture = await page.evaluate( async () => {
+				const fixture = await page.evaluate( async ( { ceiling, coverageProbe } ) => {
 					await new Promise<void>( resolve => requestAnimationFrame( () => requestAnimationFrame( () => resolve() ) ) );
 					const images = Array.from( document.querySelectorAll<HTMLImageElement>( 'img[srcset],picture img' ) );
 					const html: string[] = [];
@@ -759,12 +768,17 @@ export class CapturedResourceStore {
 						}
 						return element;
 					};
+					const advertisesOversized = ( image: HTMLImageElement ) =>
+						[ image, ...( image.parentElement?.tagName === 'PICTURE' ? image.parentElement.querySelectorAll( 'source' ) : [] ) ].some( node =>
+							[ ...( node.getAttribute( 'srcset' ) ?? '' ).matchAll( /\s(\d+)w\b/g ) ].some( match => Number( match[ 1 ] ) > ceiling ) );
+					let oversized = false;
 					for ( const image of images ) {
+						// Extra probes only measure images that advertise oversized files.
+						if ( coverageProbe && ! advertisesOversized( image ) ) continue;
 						// Lazy galleries may only lay out their small slots when visible.
-						// Measure in the source layout, not an offscreen placeholder or
-						// the detached probe's default intrinsic image dimensions.
 						image.scrollIntoView( { block: 'center', behavior: 'instant' } );
 						await new Promise<void>( resolve => requestAnimationFrame( () => requestAnimationFrame( () => resolve() ) ) );
+						oversized ||= advertisesOversized( image );
 						const copy = clean( image.cloneNode( false ) as HTMLImageElement );
 						copy.removeAttribute( 'style' );
 						copy.style.cssText = `display:block;width:${ image.getBoundingClientRect().width }px;height:auto`;
@@ -775,9 +789,13 @@ export class CapturedResourceStore {
 						picture.append( copy );
 						html.push( picture.outerHTML );
 					}
-					return { base: document.baseURI, html };
-				} );
-				if ( ! fixture.html.length ) break;
+					return { base: document.baseURI, html, oversized };
+				}, { ceiling: MAX_PORTABLE_MEDIA_DIMENSION, coverageProbe } );
+				hasOversizedSrcset ||= fixture.oversized;
+				if ( ! fixture.html.length ) {
+					if ( !coverageProbe ) break;
+					continue;
+				}
 				// Shared chrome repeats on every route and profile: probe each image once per width.
 				const pending = fixture.html.filter( html => ! this.resolvedSrcsetImages.has( JSON.stringify( [ width, html ] ) ) );
 				if ( ! pending.length ) continue;
@@ -806,8 +824,14 @@ export class CapturedResourceStore {
 						new Promise<void>( resolve => setTimeout( resolve, 2000 ) ),
 					] ) );
 				}
-				const drawn = await probe.locator( 'img' ).evaluateAll( images => images.map( image => ( image as HTMLImageElement ).currentSrc ) );
-				this.manifest.selected = [ ...new Set( [ ...this.manifest.selected ?? [], ...drawn.filter( url => /^https?:/i.test( url ) ) ] ) ].sort();
+				const drawn = await probe.locator( 'img' ).evaluateAll( images => images.map( image => ( {
+					url: ( image as HTMLImageElement ).currentSrc, width: image.getBoundingClientRect().width,
+				} ) ) );
+				const selectedWidths = this.manifest.selectedWidths ??= {};
+				for ( const { url, width } of drawn ) if ( /^https?:/i.test( url ) ) {
+					selectedWidths[ url ] = Math.max( selectedWidths[ url ] ?? 0, width );
+				}
+				this.manifest.selected = [ ...new Set( [ ...this.manifest.selected ?? [], ...Object.keys( selectedWidths ) ] ) ].sort();
 				await this.settle( probe );
 			} finally { await context.close(); }
 		} ) );
@@ -862,6 +886,7 @@ export class CapturedResourceStore {
 		const { deferMedia } = options;
 		const pending = new Map< string, string >();
 		const renditions = new Map< string, string >();
+		const responsiveCoverage: Array< { candidates: ReturnType<typeof srcsetCandidates>; representative: string; requiredWidth: number; byteCap: number } > = [];
 		const absolute = ( reference: string, base: string ): string | undefined => {
 			try {
 				const url = new URL( reference.replace( /&amp;/g, '&' ), base );
@@ -924,6 +949,17 @@ export class CapturedResourceStore {
 				const target = representative && absolute( representative.url, baseUrl );
 				if ( target ) {
 					add( target, baseUrl, true );
+					const requiredWidth = Math.max( 0, ...candidates.filter( candidate => candidate.size > MAX_PORTABLE_MEDIA_DIMENSION && ! candidate.density )
+						.map( candidate => this.manifest.selectedWidths?.[ absolute( candidate.url, baseUrl ) ?? '' ] ?? 0 ) );
+					if ( requiredWidth ) responsiveCoverage.push( {
+						candidates: candidates.flatMap( candidate => {
+							const url = absolute( candidate.url, baseUrl );
+							return url ? [ { ...candidate, url } ] : [];
+						} ),
+						representative: target, requiredWidth,
+						byteCap: candidates.filter( candidate => !candidate.density && candidate.size <= MAX_PORTABLE_MEDIA_DIMENSION ).length > 1
+							? MAX_PORTABLE_RESPONSIVE_MEDIA_BYTES : MAX_PORTABLE_MEDIA_BYTES,
+					} );
 					const references = candidates.map( candidate => candidate.url );
 					// A fallback outside the candidate list is only a rendition while
 					// every img using it agrees on the representative. Shared lazy
@@ -1076,6 +1112,39 @@ export class CapturedResourceStore {
 			};
 			fill();
 		} );
+		// Try page-named coverage candidates before recording aliases. A source
+		// response can fit capture's cap but still exceed the portable file cap.
+		for ( const { candidates, representative, requiredWidth, byteCap } of responsiveCoverage ) {
+			const fits = ( url: string ): boolean => {
+				const path = this.manifest.resources[ url ]?.path;
+				if ( !path || this.manifest.omissions?.some( omission => omission.url === url ) ) return false;
+				const file = resolve( this.resourceDir, path.replace( /^resources\//, '' ) );
+				const bytes = pathWithin( this.resourceDir, file ) ? statSync( file, { throwIfNoEntry: false } )?.size : undefined;
+				return bytes !== undefined && bytes <= byteCap;
+			};
+			const kept = candidates.filter( candidate => candidate.size <= MAX_PORTABLE_MEDIA_DIMENSION && fits( candidate.url ) );
+			const available = candidates.filter( candidate => candidate.url !== representative || fits( candidate.url ) );
+			while ( !stopped && processed.size < MAX_DOM_RESOURCE_DEPENDENCIES && Date.now() - startedAt < MAX_DOM_RESOURCE_CAPTURE_MS ) {
+				const choice = portableSrcsetRepresentative( available, requiredWidth, kept );
+				if ( !choice ) break;
+				add( choice.url, documentUrl, true );
+				if ( !pending.has( choice.url ) ) break;
+				processed.add( choice.url );
+				await this.captureUrl( choice.url );
+				if ( fits( choice.url ) ) {
+					// If the actual selection could not even be captured, carry its
+					// measured requirement on the acquired stand-in instead.
+					if ( !candidates.some( candidate => candidate.size > MAX_PORTABLE_MEDIA_DIMENSION &&
+						this.manifest.selectedWidths?.[ candidate.url ] && this.manifest.resources[ candidate.url ] &&
+						!this.manifest.omissions?.some( omission => omission.url === candidate.url ) ) ) {
+						const widths = this.manifest.coverageWidths ??= {};
+						widths[ choice.url ] = Math.max( widths[ choice.url ] ?? 0, requiredWidth );
+					}
+					break;
+				}
+				available.splice( available.indexOf( choice ), 1 );
+			}
+		}
 		// Seed export's exact-reference replacement index with the same file
 		// for each retired rendition, as portable media family selection does.
 		// Explicit dependencies (metadata, CSS, another source) take precedence.
