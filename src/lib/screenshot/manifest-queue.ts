@@ -7,6 +7,7 @@ import type { ScrollStatesReport } from './scroll-state-capture.js';
 import type { DiagnosticCode, Registered } from '../diagnostics/codes.js';
 
 export interface ManifestEntry {
+  source?: 'supplied_file';
 	/** Decoded same-document fragments with no live DOM target, by capture profile. */
 	sourceDeadFragments?: Record< string, string[] >;
   cleanup?: { policy: import('../source-cleanup.js').CleanupPolicy; reports: import('../source-cleanup.js').CleanupReport[] };

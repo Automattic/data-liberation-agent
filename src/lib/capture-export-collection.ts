@@ -60,6 +60,7 @@ import { INTERACTION_STATES_SCHEMA, LEGACY_INTERACTION_STATES_SCHEMA, SCROLL_STA
 import type { DiagnosticCode } from './diagnostics/codes.js';
 
 export interface CaptureManifestEntry {
+	source?: import('./screenshot/manifest-queue.js').ManifestEntry['source'];
 	documents?: import('./screenshot/manifest-queue.js').ManifestEntry['documents'];
 	profiles?: import('./screenshot/manifest-queue.js').ManifestEntry['profiles'];
 	nativeViewTimelines?: import('./screenshot/manifest-queue.js').ManifestEntry['nativeViewTimelines'];
@@ -339,7 +340,7 @@ export interface MediaCandidates {
  imageAssets: AssetRecord[]; referencedImageAssets: Set<AssetRecord>; imageByUrl: Map<string, AssetRecord>;
 }
 export interface RouteLinks {
- routes: Array<{ url: string; path: string; accessGate?: AccessGateEvidence }>; sourceRouteLinks: Map<string, string>; portableServedPaths: Set<string>;
+ routes: Array<{ url: string; path: string; accessGate?: AccessGateEvidence; source?: CaptureManifestEntry['source'] }>; sourceRouteLinks: Map<string, string>; portableServedPaths: Set<string>;
  unresolvedAnchors: Array<{ sourceUrl: string; reason: string; fragment?: string; targetCount?: number; url?: string }>;
  boundaryRoutes: Set<string>; capturedRouteKeys: Set<string>; absentRoutes: Set<string>; absentRouteKeys: Set<string>; omittedRouteKeys: Map<string, string>; resourceInputKeys: Set<string>;
  verifiedRouteObservations: NonNullable<InteractionStatesReport['routeNavigation']>;
@@ -498,8 +499,8 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 	// own not-found screen in JavaScript, so the HTTP-status check above
 	// (failuresAreAbsentDocument) never sees it: the entry has HTML, capture
 	// succeeded, there is no failure to inspect. Never applied to the source
-	// URL itself -- it is known good regardless of what it renders.
-	if ( ! isSourceCaptureUrl( url, sourceUrl ) ) {
+	// URL itself, or to supplied HTML that was not rendered.
+	if ( ! entry.source && ! isSourceCaptureUrl( url, sourceUrl ) ) {
 		const absentRenderReason = isAbsentDocumentRender( rawDesktopHtml )
 			? 'rendered document is the client-routed not-found screen: a heading of just "404"/"410" on an otherwise thin page'
 			: undefined;
@@ -1093,7 +1094,7 @@ export function collectRouteLinks( { retainedEntries, routePathOf, structuredCon
 	preCaptureAliases?: ReadonlyArray<{ url: string; canonicalUrl: string }>;
 	staticFiles?: boolean;
 } ): RouteLinks {
-	const routes: Array< { url: string; path: string; accessGate?: AccessGateEvidence } > = [];
+	const routes: RouteLinks['routes'] = [];
 	const portableRouteLinks = new Map< string, string >();
 	for ( const entry of retainedEntries ) {
 		const { url } = entry;
@@ -1103,6 +1104,7 @@ export function collectRouteLinks( { retainedEntries, routePathOf, structuredCon
 		routes.push( {
 			url,
 			path: `website/${ routePath }`,
+			...( entries[ url ]?.source ? { source: entries[ url ].source } : {} ),
 			...( entry.responsiveVariants ? { responsiveVariants: entry.responsiveVariants } : {} ),
 			...( entry.documentSelection ? { documentSelection: entry.documentSelection } : {} ),
 			...( entry.fluidGeometry ? { fluidGeometry: entry.fluidGeometry } : {} ),

@@ -120,6 +120,47 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'keeps distinct scripted
 	}
 }, 90_000 );
 
+it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'exports supplied files the browser budget did not reach', async ( { serve } ) => {
+	mkdirSync( '.tmp-test', { recursive: true } );
+	const root = mkdtempSync( '.tmp-test/static-budget-' );
+	const paths = [ '/', '/about.html', '/scripted.html' ];
+	try {
+		for ( const [ i, path ] of paths.entries() ) {
+			const html = [ page( 'Home', '<a href="/about.html">About</a><a href="/scripted.html">Scripted</a>' ),
+				page( 'About', '<a href="/">Home</a><img src="/mark.svg" alt="Mark">' ), '<!doctype html><main></main><script>document.querySelector("main").textContent = "Scripted"</script>' ][ i ]!;
+			writeFileSync( join( root, path === '/' ? 'index.html' : path ), html );
+		}
+		const { origin } = await serve( ( req, res ) => {
+			const path = new URL( req.url!, 'http://fixture.test' ).pathname;
+			if ( path === '/mark.svg' ) return void res.writeHead( 200, { 'Content-Type': 'image/svg+xml' } ).end( '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>' );
+			if ( ! paths.includes( path ) ) return void res.writeHead( 404 ).end();
+			res.writeHead( 200, { 'Content-Type': 'text/html' } ).end( readFileSync( join( root, path === '/' ? 'index.html' : path ) ) );
+		} );
+		for ( const staticFiles of [ true, false ] ) {
+			const outputDir = join( root, String( staticFiles ) );
+			const result = await captureWebsite( { url: `${ origin }/`, outputDir, trustedOrigins: [ origin ], staticFiles,
+				deviceMode: 'reflow-only', learnFluid: false, templateClusters: false, routeLimit: 3, timeBudgetMs: 20_000, routeReserveMs: 8_000 } );
+			const { routes } = JSON.parse( readFileSync( result.captureReceiptPath, 'utf8' ) );
+			expect( routes.map( ( route: { url: string } ) => new URL( route.url ).pathname ).sort() ).toEqual( staticFiles ? paths : [ '/' ] );
+			expect( routes.filter( ( route: { source?: string } ) => route.source === 'supplied_file' ) ).toHaveLength( staticFiles ? 2 : 0 );
+			expect( result.complete ).toBe( staticFiles );
+			expect( result.missingRoutes ).toHaveLength( staticFiles ? 0 : 2 );
+			for ( const route of routes ) {
+				const $ = readDocument( readFileSync( join( outputDir, route.path ), 'utf8' ) );
+				if ( route.url.endsWith( '/scripted.html' ) ) expect( $( 'script' ).text() ).not.toContain( 'document.querySelector' );
+				if ( route.url.endsWith( '/about.html' ) ) {
+					expect( $( 'a' ).attr( 'href' ) ).toBe( '/index.html' );
+					const asset = $( 'img' ).attr( 'src' )!;
+					expect( asset ).toMatch( /^\/(?!\/)/ );
+					expect( readFileSync( join( outputDir, 'website', asset ), 'utf8' ) ).toContain( '<rect' );
+				}
+			}
+		}
+	} finally {
+		rmSync( root, { recursive: true, force: true } );
+	}
+}, 60_000 );
+
 it( 'refuses static files unless the caller trusts the exact source origin', async () => {
 	const url = 'http://127.0.0.1:8080/';
 	const { options } = parseCliOptions( 'liberate', [ url, '--static-files' ] );

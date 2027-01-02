@@ -38,6 +38,8 @@ export interface CaptureTimeBudgetWindow {
 	checkpoint?: boolean;
 	/** Project admission from observed route cost rather than only the clock. */
 	projectAdmission?: boolean;
+	/** Projected browser omissions are still in scope when a supplied file can fill them. */
+	suppliedFiles?: boolean;
 	/**
 	 * Milliseconds of the budget held per started route for downstream work
 	 * (`CaptureOptions.routeReserveMs`), so admission closes early enough that
@@ -313,7 +315,7 @@ export class RouteTimeBudget {
 				// A reserve bounds what capture hands downstream, so a route it
 				// leaves out is a missing route like any other budget skip, not
 				// scope omission.
-				if ( this.window.projectAdmission && ! this.window.checkpoint && routeReserveMs === undefined && ! this.started.has( url ) ) rows.push( { code: ROUTE_OMITTED_BY_BUDGET, url, reason: `${ budget }: projected route cost exceeds remaining admission window` } );
+				if ( this.window.projectAdmission && ! this.window.checkpoint && ! this.window.suppliedFiles && routeReserveMs === undefined && ! this.started.has( url ) ) rows.push( { code: ROUTE_OMITTED_BY_BUDGET, url, reason: `${ budget }: projected route cost exceeds remaining admission window` } );
 				else rows.push( { code: ROUTE_CAPTURE_SKIPPED_BUDGET, url, reason, unit: 'route', severity: 'error', metrics: { timeBudgetMs } } );
 			}
 		}

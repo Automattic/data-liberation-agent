@@ -529,16 +529,16 @@ describe( 'device component reconciliation', () => {
 	describe( 'content a phone holds in other containers', () => {
 		const css = '.stack{display:flex}.column{width:50%}p{margin:0}#area>#pin .outer{fill:#b18637}';
 		const photo = '<div id="photo"><p>Our oven</p></div>';
-		const merge = ( desktop: string, phone: string ) => {
-			const documents = { desktop: document( `<section id="area">${ desktop }</section>` ), tablet: document( `<section id="area">${ phone }</section>` ) };
+		const merge = ( desktop: string, phone: string, tag = 'section' ) => {
+			const documents = { desktop: document( `<${ tag } id="area">${ desktop }</${ tag }>` ), tablet: document( `<${ tag } id="area">${ phone }</${ tag }>` ) };
 			const { body, reconciled } = reconcileDeviceDocuments( documents, selection, () => css );
 			expect( [ ...reconciled ] ).toEqual( [ 'tablet' ] );
 			return body;
 		};
 
-		it( 'is stored once when only the desktop puts a box around it', () => {
+		it.each( [ 'section', 'footer' ] )( 'is stored once when only the desktop puts a box around it, in a %s', tag => {
 			const title = '<div id="title"><h2>Opening hours</h2></div>', text = '<div id="text"><p>Every day from seven</p></div>';
-			const body = merge( `<div class="column"><div>${ title }${ text }</div></div>${ photo }`, `${ title }${ text }${ photo }` );
+			const body = merge( `<div class="column"><div>${ title }${ text }</div></div>${ photo }`, `${ title }${ text }${ photo }`, tag );
 			expect( [ 'h2', 'p:contains("seven")' ].map( found => cheerio.load( body )( found ).length ) ).toEqual( [ 1, 1 ] );
 			expect( cheerio.load( body )( '.column' ).attr( 'data-blocks-engine-capture-device-inline' ) ).toContain( 'display:contents' );
 		} );
